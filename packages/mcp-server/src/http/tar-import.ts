@@ -15,7 +15,9 @@
  * `classifyPath` is the policy: relative, forward slashes, no empty/./.. segments, no
  * control characters, no Windows-reserved names, bounded length and depth, then an
  * allowlist of what a memory is (projects/<slug>/** and a fixed list of root files, with
- * extensions .md .json .jsonl .txt). Everything else is skipped and counted.
+ * extensions .md .json .jsonl .txt, plus the exact user-scope files user/habits.json,
+ * user/corrections/<name>.json and user/corrections/_pending/<name>.json). Everything else
+ * is skipped and counted.
  */
 import { PROJECT_RE } from "./tenant-paths.js";
 
@@ -172,11 +174,30 @@ const BAD_CHARS_RE = /[\u0000-\u001f\u007f\\<>:"|?*]/;
  *  - projects/<slug>/palace/behavior-policies.json   IF-THEN behaviour policies, loaded as rules
  *  - projects/<slug>/personal/**      the corrections-derived behavioural profile
  *  - identity-card.md                 the owner identity card, loaded first at every session_start
+ *  - user/**                          user-scope rules for every project: user/habits.json and the user
+ *                                     corrections (user/corrections/*.json, user/corrections/_pending/*.json)
  */
 export function isRuleFile(segs: readonly string[]): boolean {
+  if (segs[0] === "user") return true;
   if (segs.length === 1) return segs[0] === "identity-card.md";
   if (segs[0] !== "projects") return false;
   return segs[2] === "corrections" || segs[2] === "personal" || (segs[2] === "palace" && segs.length === 4 && segs[3] === "behavior-policies.json");
+}
+
+/** The user-scope directories an import may pass through, and nothing under user/ beyond them. */
+const USER_DIRS: readonly string[] = ["user", "user/corrections", "user/corrections/_pending"];
+const USER_JSON_RE = /^[^/]+\.json$/;
+
+/**
+ * The exact user-scope files a memory has: user/habits.json, user/corrections/<name>.json and
+ * user/corrections/_pending/<name>.json (.json only, no deeper paths). Anything else under user/ is not memory.
+ */
+function isUserFile(segs: readonly string[]): boolean {
+  if (segs[0] !== "user") return false;
+  if (segs.length === 2) return segs[1] === "habits.json";
+  if (segs[1] !== "corrections") return false;
+  if (segs.length === 3) return USER_JSON_RE.test(segs[2]);
+  return segs.length === 4 && segs[2] === "_pending" && USER_JSON_RE.test(segs[3]);
 }
 
 /** Does a path segment stay safe on every common file system? */
@@ -216,7 +237,8 @@ export function classifyPath(raw: string, isDir: boolean, wrapper: string | unde
   const out = (ok: boolean): PathVerdict & { wrapperSeen?: string } =>
     ok ? { ok: true, rel, segs, wrapper: w, wrapperSeen: w, rule: isRuleFile(segs) } : { ok: false, why: "type" };
   if (segs.some((s) => s.startsWith("."))) return out(false);
-  if (isDir) return out(segs[0] === "projects" && (segs.length === 1 || PROJECT_RE.test(segs[1])) || segs.length === 0);
+  if (isDir) return out(segs[0] === "projects" && (segs.length === 1 || PROJECT_RE.test(segs[1])) || segs.length === 0 || USER_DIRS.includes(rel));
+  if (segs[0] === "user") return out(isUserFile(segs));
   if (segs.length === 1) return out(ROOT_FILES.includes(segs[0]));
   if (segs[0] !== "projects" || segs.length < 3 || !PROJECT_RE.test(segs[1])) return out(false);
   if (segs[2] === "digest") return out(false); // digests carry ids that are joined into paths when read: never imported

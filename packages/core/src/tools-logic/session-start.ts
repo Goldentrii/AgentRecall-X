@@ -15,7 +15,7 @@ import { resetOwnedFiles, getSessionId, claimSessionStartOnce } from "../storage
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
 import { bookkeep } from "../storage/deferred-bookkeeping.js";
 import { ensurePalaceInitializedForRead, listRooms, isRoomStale, countRoomEntries } from "../palace/rooms.js";
-import { DEFAULT_PALACE_ROOMS, getRoot, isTenantScoped } from "../types.js";
+import { DEFAULT_PALACE_ROOMS, getRoot, isTenantScoped, agentCorrectionsStaged, requestSessionRef } from "../types.js";
 import { readIdentity } from "../palace/identity.js";
 import { readIdentityCard } from "../storage/identity-card.js";
 import { readStateCard, stateCardHasContent, type StateCard } from "../storage/state-card.js";
@@ -137,6 +137,19 @@ export function continuityHeaderText(allCrossProject: boolean | undefined): stri
   return allCrossProject
     ? "⏪ Continuity — orientation only (recent work elsewhere; nothing yet in this project):"
     : "⏪ Continuity (recent work, other projects included):";
+}
+
+/**
+ * v3.6 hosted hygiene — the one-line empty state of a hosted (tenant-scoped) memory. A new hosted user has no CLI,
+ * and `remember` only stores notes (they never reach HARD RULES), so the first rules must go through check's
+ * structured human_correction. Behind the owner gate (agentCorrectionsStaged) they are proposals the owner approves.
+ * One line on purpose: the tray (apps/tray/src/view.ts) recognises it by the "No memory yet for <slug>: " prefix.
+ */
+export function hostedEmptyState(slug: string, staged: boolean = agentCorrectionsStaged()): string {
+  const how = staged
+    ? "then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it."
+    : "then record each one with check, passing a structured human_correction {rule, why, applies_when}.";
+  return `No memory yet for ${slug}: this is a new AgentRecall memory. Ask the user which rules every agent should follow, ${how} Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.`;
 }
 
 /**
@@ -504,6 +517,12 @@ export interface SessionStartResult {
   unclaimed_cards?: number;
   empty_state?: string;
   /**
+   * Hosted only: the server-derived session reference (TenantContext.sessionRef). An agent may pass
+   * it back to session_end to stay in this session. OMITTED when the tenant scope has none, and
+   * always outside a tenant scope, so local payloads are unchanged.
+   */
+  session_ref?: string;
+  /**
    * C4 A/B experiment — which arm this session ran.
    *
    * Present ONLY when AR_AB_ENABLED=1. When the experiment is disabled (default)
@@ -550,6 +569,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // context.
   const sessionId = getSessionId();
   const isFirstCallThisSession = claimSessionStartOnce(slug);
+  const sessionRef = requestSessionRef();
 
   // C4 A/B experiment — assign the arm FIRST so every correction-derived
   // section below can gate on it. OFF semantics (orchestrator ruling
@@ -1507,14 +1527,18 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     mirror_available: mirrorAvailable,
     // fix5: absent-when-zero — see the field's doc comment above.
     unclaimed_cards: unclaimedCount > 0 ? unclaimedCount : undefined,
-    // Hosted: a new user has no CLI, so the text names only tools the agent can call here.
+    // Hosted: a new user has no CLI, so the text names only tools the agent can call here. Rules go through
+    // check's structured human_correction (remember only stores notes, which never become HARD RULES); behind
+    // the owner gate they are proposals until the owner approves them.
     empty_state: !isEmpty ? undefined : isTenantScoped()
-      ? `No memory yet for ${slug}: this is a new AgentRecall memory. Ask the user which rules every agent should follow and save each with remember; session_end before you stop writes the first state card.`
+      ? hostedEmptyState(slug)
       : full
         ? "No memory found for this project. Try `ar bootstrap` in a terminal to import existing projects, or start working and use remember() to save decisions."
         : `No cards yet for ${slug} — session_end writes the state card; ar identity init creates the owner card.`,
     // C4: ab_arm is included only when the experiment is running (saves bytes otherwise).
     ab_arm: abArm ?? undefined,
+    // Hosted derived session (absent-when-unset: no key at all locally).
+    ...(sessionRef !== undefined ? { session_ref: sessionRef } : {}),
   };
 
   // C4: fill in the injected_count + payload_tokens in the ledger row now that

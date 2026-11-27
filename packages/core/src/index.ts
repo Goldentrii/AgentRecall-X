@@ -21,6 +21,7 @@ export {
   agentCorrectionsStaged,
   ownerReviewUrl,
   requestCredential,
+  requestSessionRef,
   CREDENTIAL_ID_RE,
   toCredentialRef,
   credentialKeyOf,
@@ -290,6 +291,9 @@ export {
   getCachedSessionEnd,
   setCachedSessionEnd,
   resetIdempotencyState,
+  idempotencyStateSize,
+  TENANT_START_CLAIMS_MAX,
+  TENANT_END_CACHE_MAX,
 } from "./storage/session.js";
 // C2 — zero-cloud lifecycle telemetry (counters only, no transcript content).
 export { recordLifecycleEvent, lifecycleStats } from "./storage/lifecycle-telemetry.js";

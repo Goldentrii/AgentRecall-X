@@ -290,6 +290,26 @@ function idempotencyKey(project: string): string {
 /** (root::sessionId::project) keys whose session_start write-phase already fired this process. */
 const sessionStartClaimed = new Set<string>();
 
+// Hosted (tenant scope): one long-lived process serves many tenants and every
+// request carries its own sid, so the local Set/Map would grow for the life of
+// the process. Tenant keys go to SEPARATE insertion-ordered stores with a hard
+// cap instead (oldest evicted; a claim/set moves its key to the newest end).
+// Keys still include the tenant root, so no state crosses tenants. The local
+// stdio path never touches these stores and is unchanged.
+export const TENANT_START_CLAIMS_MAX = 4096;
+export const TENANT_END_CACHE_MAX = 1024;
+const tenantStartClaims = new Set<string>();
+const tenantEndCache = new Map<string, { fingerprint: string; result: unknown }>();
+
+/** Drop the oldest entries of an insertion-ordered Set/Map until it holds at most `max`. */
+function evictOldest(store: Set<string> | Map<string, unknown>, max: number): void {
+  while (store.size > max) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) return;
+    store.delete(oldest);
+  }
+}
+
 /**
  * Claim the session_start write-phase (correction "retrieved" outcomes,
  * behavior-policy hit bump) for this process's session + project.
@@ -302,6 +322,13 @@ const sessionStartClaimed = new Set<string>();
  */
 export function claimSessionStartOnce(project: string): boolean {
   const key = idempotencyKey(project);
+  if (getTenantContext()) {
+    const seen = tenantStartClaims.has(key);
+    tenantStartClaims.delete(key); // re-insert: a live session stays at the newest end
+    tenantStartClaims.add(key);
+    evictOldest(tenantStartClaims, TENANT_START_CLAIMS_MAX);
+    return !seen;
+  }
   if (sessionStartClaimed.has(key)) return false;
   sessionStartClaimed.add(key);
   return true;
@@ -319,19 +346,37 @@ const sessionEndLastCall = new Map<string, { fingerprint: string; result: unknow
  * differs (genuinely new content) — the caller should proceed normally.
  */
 export function getCachedSessionEnd<T>(project: string, fingerprint: string): T | undefined {
-  const entry = sessionEndLastCall.get(idempotencyKey(project));
+  const store = getTenantContext() ? tenantEndCache : sessionEndLastCall;
+  const entry = store.get(idempotencyKey(project));
   return entry && entry.fingerprint === fingerprint ? (entry.result as T) : undefined;
 }
 
 /** Cache a session_end result so an identical repeat call can be short-circuited. */
 export function setCachedSessionEnd(project: string, fingerprint: string, result: unknown): void {
-  sessionEndLastCall.set(idempotencyKey(project), { fingerprint, result });
+  const key = idempotencyKey(project);
+  if (getTenantContext()) {
+    tenantEndCache.delete(key); // re-insert at the newest end
+    tenantEndCache.set(key, { fingerprint, result });
+    evictOldest(tenantEndCache, TENANT_END_CACHE_MAX);
+    return;
+  }
+  sessionEndLastCall.set(key, { fingerprint, result });
 }
 
-/** Clear all idempotency state. Call at test/session boundaries. */
+/** How many keys the idempotency state holds now (local + tenant stores). For tests and diagnostics. */
+export function idempotencyStateSize(): { startClaims: number; endCache: number } {
+  return {
+    startClaims: sessionStartClaimed.size + tenantStartClaims.size,
+    endCache: sessionEndLastCall.size + tenantEndCache.size,
+  };
+}
+
+/** Clear all idempotency state (local and tenant). Call at test/session boundaries. */
 export function resetIdempotencyState(): void {
   sessionStartClaimed.clear();
   sessionEndLastCall.clear();
+  tenantStartClaims.clear();
+  tenantEndCache.clear();
 }
 
 /** Reset all session state (owned files + idempotency). Call at the start of each session. */

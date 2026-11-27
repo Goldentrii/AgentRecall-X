@@ -319,6 +319,78 @@ describe("C2 lifecycle idempotency + telemetry", () => {
     fs.rmSync(TEST_ROOT, { recursive: true, force: true });
   });
 
+  // ── Test 9 (v3.6): bounded tenant idempotency stores ────────────────────────
+  // A hosted process serves many tenants and every request carries its own sid,
+  // so tenant keys live in separate, capped stores. Local behaviour is unchanged.
+
+  const randomSid = () => Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+
+  it("tenant scope: 10,000 random sids keep the idempotency state within both caps", () => {
+    const TENANT = path.join(os.tmpdir(), "ar-c2-tenant-cap-" + Date.now() + "-" + Math.random().toString(16).slice(2));
+    core.resetIdempotencyState();
+    try {
+      for (let i = 0; i < 10_000; i++) {
+        core.withTenant({ root: TENANT, sid: randomSid(), defaultProject: "main" }, () => {
+          assert.equal(core.claimSessionStartOnce("main"), true, "a fresh sid always claims");
+          core.setCachedSessionEnd("main", "fp-" + i, { n: i });
+        });
+      }
+      const size = core.idempotencyStateSize();
+      assert.ok(size.startClaims <= core.TENANT_START_CLAIMS_MAX, `startClaims ${size.startClaims} <= ${core.TENANT_START_CLAIMS_MAX}`);
+      assert.ok(size.endCache <= core.TENANT_END_CACHE_MAX, `endCache ${size.endCache} <= ${core.TENANT_END_CACHE_MAX}`);
+      assert.equal(size.startClaims, core.TENANT_START_CLAIMS_MAX, "the cap is reached, not undershot");
+      assert.equal(size.endCache, core.TENANT_END_CACHE_MAX);
+    } finally {
+      core.resetIdempotencyState();
+    }
+  });
+
+  it("tenant scope: a stable sid claims once then not, and returns its cached session_end; another tenant root shares nothing", () => {
+    const base = path.join(os.tmpdir(), "ar-c2-tenant-stable-" + Date.now() + "-" + Math.random().toString(16).slice(2));
+    const A = path.join(base, "tenants", "alice");
+    const B = path.join(base, "tenants", "bob");
+    const sid = "0123456789abcdef0123456789abcdef";
+    core.resetIdempotencyState();
+    try {
+      const inA = (fn) => core.withTenant({ root: A, sid, defaultProject: "main" }, fn);
+      const inB = (fn) => core.withTenant({ root: B, sid, defaultProject: "main" }, fn);
+      assert.equal(inA(() => core.claimSessionStartOnce("main")), true, "first claim");
+      assert.equal(inA(() => core.claimSessionStartOnce("main")), false, "repeat claim of the same sid + project");
+      inA(() => core.setCachedSessionEnd("main", "fp-stable", { ok: "alice" }));
+      assert.deepEqual(inA(() => core.getCachedSessionEnd("main", "fp-stable")), { ok: "alice" }, "cached result returned");
+      assert.equal(inA(() => core.getCachedSessionEnd("main", "fp-other")), undefined, "a different fingerprint is not a repeat");
+
+      assert.equal(inB(() => core.claimSessionStartOnce("main")), true, "same sid + project under another tenant root claims fresh");
+      assert.equal(inB(() => core.getCachedSessionEnd("main", "fp-stable")), undefined, "no cached result crosses tenants");
+    } finally {
+      core.resetIdempotencyState();
+    }
+  });
+
+  it("local (non-tenant) idempotency is unchanged and does not use the tenant stores", () => {
+    const TEST_ROOT = path.join(os.tmpdir(), "ar-c2-local-unchanged-" + Date.now() + "-" + Math.random().toString(16).slice(2));
+    process.env.AGENT_RECALL_ROOT = TEST_ROOT;
+    core.resetIdempotencyState();
+    try {
+      assert.deepEqual(core.idempotencyStateSize(), { startClaims: 0, endCache: 0 });
+      assert.equal(core.claimSessionStartOnce("local-proj"), true);
+      assert.equal(core.claimSessionStartOnce("local-proj"), false);
+      core.setCachedSessionEnd("local-proj", "fp", { local: true });
+      assert.deepEqual(core.getCachedSessionEnd("local-proj", "fp"), { local: true });
+      assert.deepEqual(core.idempotencyStateSize(), { startClaims: 1, endCache: 1 });
+      // Many local projects are not capped (the local process has one session).
+      for (let i = 0; i < 5000; i++) core.claimSessionStartOnce("local-" + i);
+      assert.equal(core.idempotencyStateSize().startClaims, 5001, "local store is not evicted");
+      // A tenant scope never sees the local entries.
+      const seen = core.withTenant({ root: path.join(TEST_ROOT, "t"), sid: "abcdefabcdef", defaultProject: "main" }, () => core.getCachedSessionEnd("local-proj", "fp"));
+      assert.equal(seen, undefined);
+    } finally {
+      core.resetIdempotencyState();
+      delete process.env.AGENT_RECALL_ROOT;
+      fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+    }
+  });
+
   // ── Test 8 (Wave 0 measurement fix): host_tier wiring ───────────────────────
   // lifecycle-telemetry.ts used to write the raw AR_HOST env value, defaulting
   // to the literal string "unknown" whenever AR_HOST was unset (effectively

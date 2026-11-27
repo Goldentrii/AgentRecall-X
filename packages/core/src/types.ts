@@ -103,6 +103,14 @@ export interface TenantContext {
    * record it as their author (PendingRecord.authored_by).
    */
   credential?: string;
+  /**
+   * Hosted only: the server-derived session reference of this request (the same value as `sid`
+   * when the server derived it from credential + project + idle window, see the server's
+   * activity.ts). Set by the server, never from tool input. When present, session_start shows it
+   * on its header line and session_end echoes it, so an agent can pass it back to stay in the
+   * same session. Absent locally and on requests without a derived session.
+   */
+  sessionRef?: string;
 }
 
 /** The shape of a credential id, as TenantContext.credential and the server's activity keys carry it. */
@@ -164,6 +172,7 @@ export function withTenant<T>(ctx: TenantContext, fn: () => T): T {
   const outer = _tenantScope.getStore();
   const stage = ctx.stageAgentCorrections === true || outer?.stageAgentCorrections === true;
   if (ctx.credential !== undefined && !CREDENTIAL_ID_RE.test(ctx.credential)) throw new Error("withTenant: credential must match " + CREDENTIAL_ID_RE);
+  if (ctx.sessionRef !== undefined && !TENANT_SID_RE.test(ctx.sessionRef)) throw new Error("withTenant: sessionRef must match " + TENANT_SID_RE);
   // Like the gate, the review URL is inherited by a nested scope that does not set its own.
   const reviewUrl = ctx.reviewUrl !== undefined ? assertReviewUrl(ctx.reviewUrl) : outer?.reviewUrl;
   return _tenantScope.run({
@@ -182,6 +191,11 @@ export function ownerReviewUrl(): string | undefined {
 /** The credential the current agent request authenticated with, when the server said so (see TenantContext.credential). */
 export function requestCredential(): string | undefined {
   return _tenantScope.getStore()?.credential;
+}
+
+/** The server-derived session reference of this request, when the server set one (see TenantContext.sessionRef). */
+export function requestSessionRef(): string | undefined {
+  return _tenantScope.getStore()?.sessionRef;
 }
 
 export function getTenantContext(): TenantContext | undefined {

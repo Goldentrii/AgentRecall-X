@@ -277,7 +277,8 @@ export function createRequestHandler(opts: ServeOptions): RequestHandler {
       }
 
       // memory only; flushed in the background
-      if (activity.record(uid, who.key, observe(body))) counts.newAgent();
+      const obs = observe(body);
+      if (activity.record(uid, who.key, obs)) counts.newAgent();
       counts.activeUser(uid);
       counts.toolCalls(toolNamesOf(body));
 
@@ -296,7 +297,12 @@ export function createRequestHandler(opts: ServeOptions): RequestHandler {
       // stageAgentCorrections: a token holder can propose a correction but never activate one (owner gate).
       // reviewUrl: where the owner approves them (the /review page exists only with OAuth on).
       const reviewUrl = oauth ? `${oauth.site.base}/review` : undefined;
-      await withTenant({ root, sid: randomUUID(), defaultProject: HOSTED_DEFAULT_PROJECT, stageAgentCorrections: true, reviewUrl, credential: who.key }, async () => {
+      // Derived session (activity.ts sessionFor): a tool call shares its session with the same credential's other calls
+      // in the same project and idle window. The client's session_ref is only a claim, checked there. No tool call, or
+      // nothing storable: a one-off random sid and no sessionRef, as before.
+      const derived = obs.toolCalls > 0 ? activity.sessionFor(uid, who.key, obs.project ?? HOSTED_DEFAULT_PROJECT, obs.sessionRef) : null;
+      const session = derived !== null ? { sid: derived, sessionRef: derived } : { sid: randomUUID() };
+      await withTenant({ root, ...session, defaultProject: HOSTED_DEFAULT_PROJECT, stageAgentCorrections: true, reviewUrl, credential: who.key }, async () => {
         const server = buildServer({ tier: "B", full: opts.full, extras: false, ambientCapture: false, redactPaths: true });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on("close", () => {

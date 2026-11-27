@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
-import { sessionEnd } from "agent-recall-core";
+import { sessionEnd, requestSessionRef } from "agent-recall-core";
 import { OVERWRITE } from "./annotations.js";
 
 const TEXT_FIELD = z.string().min(1).max(8192);
@@ -70,6 +70,10 @@ export function register(server: McpServer): void {
         open_phase: openPhaseSchema,
         state: stateInputSchema,
         project: z.string().default("auto"),
+        session_ref: z
+          .string()
+          .optional()
+          .describe("Hosted only: the session_ref value from session_start's header line, to save into that same session. Optional; an unknown or expired value is ignored and the save still happens."),
       },
     },
     async ({ summary, insights, trajectory, close_phase, open_phase, state, project }) => {
@@ -97,6 +101,8 @@ export function register(server: McpServer): void {
         pipeline_closed: result.pipeline_closed,
         pipeline_opened: result.pipeline_opened,
         state_card: result.state_card,
+        // Hosted derived session; undefined (so no key at all) outside a tenant scope with a sessionRef.
+        session_ref: requestSessionRef(),
       });
 
       // Prepend advisory quality warnings if any insights failed quality checks

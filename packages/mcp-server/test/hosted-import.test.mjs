@@ -449,6 +449,9 @@ describe("import — round trip, add, replace", () => {
       fs.writeFileSync(path.join(env.tenants("gh-14"), "projects", "keep", "a.md"), "KEEP");
       const r = await u.b.upload({ csrf: u.csrf, mode: "replace", confirm: "REPLACE" }, tarOf([{ name: "config.json", data: "{}" }]));
       assert.equal(r.status, 422);
+      // The "Nothing to import" page shows its message in clean UTF-8 (a mis-encoded save once turned "…" into mojibake).
+      assert.ok(r.text.includes("projects/&lt;name&gt;/\u2026 and the awareness, identity and insight files"), r.text.slice(0, 600));
+      assert.ok(!r.text.includes("\u00e2"), "no mojibake on the 422 page");
       assert.equal(fs.readFileSync(path.join(env.tenants("gh-14"), "projects", "keep", "a.md"), "utf8"), "KEEP");
       assert.ok(!fs.existsSync(env.trash) || fs.readdirSync(env.trash).length === 0);
     } finally { await env.close(); }
@@ -833,6 +836,99 @@ describe("import — rules are opt-in, digests never", () => {
       assert.deepEqual(snapshot(env.tenants("gh-62")), ["projects/main/journal/ok.md", ...RULE_FILES].sort());
       assert.match(r.text, /<strong>1<\/strong> always-follow correction is now active/);
       assert.ok(!/were not imported/.test(r.text));
+    } finally { await env.close(); }
+  });
+
+  // v3.6: user-scope rules (user/habits.json, user/corrections/**) are an exact allowlist and always rule files.
+  const USER_FILES = ["user/corrections/2026-01-01-u.json", "user/corrections/_pending/p.json", "user/habits.json"];
+  const USER_ARCHIVE = () => tarOf([
+    { name: "user", type: "5" },
+    { name: "user/corrections", type: "5" },
+    { name: "user/corrections/_pending", type: "5" },
+    { name: "projects/main/journal/ok.md", data: "ok" },
+    { name: "user/habits.json", data: "{}" },
+    { name: "user/corrections/2026-01-01-u.json", data: JSON.stringify({ severity: "p0", rule: "user-wide rule", active: true }) },
+    { name: "user/corrections/_pending/p.json", data: "{}" },
+    { name: "user/corrections/deep/x.json", data: "{}" },
+    { name: "user/notes.md", data: "x" },
+    { name: "user/corrections/a.md", data: "x" },
+    { name: "user/../escape.json", data: "x" },
+  ]);
+
+  it("classifyPath: only the exact user/ paths pass, all as rule files; traversal, extra depth and wrong extensions do not", async () => {
+    const { classifyPath, isRuleFile } = await load("tar-import.js");
+    const why = (p, dir = false) => { const r = classifyPath(p, dir, undefined); return r.ok ? "ok" : r.why; };
+    for (const p of USER_FILES) {
+      const v = classifyPath(p, false, undefined);
+      assert.equal(v.ok, true, p);
+      assert.equal(v.rule, true, `${p} is a rule file`);
+    }
+    assert.equal(classifyPath("agentrecall-gh-1/user/habits.json", false, undefined).rule, true, "wrapped too");
+    for (const d of ["user", "user/", "user/corrections", "user/corrections/_pending/"]) assert.equal(why(d, true), "ok", d);
+    for (const d of ["user/other", "user/corrections/deep", "user/corrections/_pending/deeper", "user/habits.json"]) assert.equal(why(d, true), "type", `dir ${d}`);
+    for (const p of [
+      "user", "user/other.json", "user/habits.md", "user/habits.JSON", "user/habits.json.bak", "user/corrections",
+      "user/corrections/a.md", "user/corrections/a.JSON", "user/corrections/a.jsonl", "user/corrections/noext",
+      "user/corrections/deep/a.json", "user/corrections/_pending/deep/a.json", "user/corrections/_pending/a.txt",
+      "user/x/corrections/a.json", "user/.hidden.json", "user/corrections/.a.json", "user/habits/x.json",
+    ]) assert.equal(why(p), "type", p);
+    for (const p of ["user/../x.json", "user/corrections/../../x.json", "user/./habits.json", "user\\habits.json", "/user/habits.json", "user//habits.json", "user/corrections/a:b.json"]) {
+      assert.equal(why(p), "path", p);
+    }
+    assert.equal(isRuleFile(["user", "anything"]), true);
+    assert.equal(isRuleFile(["user"]), true);
+  });
+
+  it("user/ rules: box off → skipped and counted; box ticked → imported and counted as always-follow", async () => {
+    const env = await startEnv();
+    try {
+      const off = await env.user(64);
+      const r1 = await off.b.upload({ csrf: off.csrf, rules: undefined }, USER_ARCHIVE());
+      assert.equal(r1.status, 200, r1.text);
+      assert.deepEqual(snapshot(env.tenants("gh-64")), ["projects/main/journal/ok.md"]);
+      assert.match(r1.text, /<strong>3<\/strong> always-follow rules were not imported/);
+      assert.match(r1.text, /<strong>0<\/strong> always-follow corrections are now active/);
+      assert.match(r1.text, /left out/, "the extra-depth / wrong-extension user/ entries are refused and counted");
+
+      const on = await env.user(65);
+      const r2 = await on.b.upload({ csrf: on.csrf, rules: "1" }, USER_ARCHIVE());
+      assert.equal(r2.status, 200, r2.text);
+      assert.deepEqual(snapshot(env.tenants("gh-65")), ["projects/main/journal/ok.md", ...USER_FILES].sort());
+      assert.match(r2.text, /<strong>1<\/strong> always-follow correction is now active/, "the user-scope p0 counts");
+      assert.ok(!/were not imported/.test(r2.text));
+      assert.ok(!fs.existsSync(path.join(env.tenants("gh-65"), "escape.json")) && !fs.existsSync(path.join(env.dataDir, "tenants", "escape.json")));
+    } finally { await env.close(); }
+  });
+
+  it("countAlwaysFollow counts active p0 files in user/corrections, not _-prefixed, not inactive, not p1", async () => {
+    const { countAlwaysFollow } = await load("import-memory.js");
+    const t = fs.mkdtempSync(path.join(root, "count-"));
+    const put = (rel, rec) => { fs.mkdirSync(path.dirname(path.join(t, rel)), { recursive: true }); fs.writeFileSync(path.join(t, rel), JSON.stringify(rec)); };
+    assert.equal(await countAlwaysFollow(t), 0, "nothing at all");
+    put("user/corrections/a.json", { severity: "p0", active: true });
+    assert.equal(await countAlwaysFollow(t), 1, "user/ only, no projects/ directory");
+    put("user/corrections/b.json", { severity: "p0" });
+    put("user/corrections/c.json", { severity: "p0", active: false });
+    put("user/corrections/d.json", { severity: "p1", active: true });
+    put("user/corrections/_e.json", { severity: "p0", active: true });
+    put("user/corrections/_pending/f.json", { severity: "p0", active: true });
+    put("projects/main/corrections/g.json", { severity: "p0", active: true });
+    assert.equal(await countAlwaysFollow(t), 3);
+  });
+
+  it("the download includes the user/ paths (export walks the whole tenant)", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(66);
+      const t = env.tenants("gh-66");
+      for (const [rel, data] of [["user/habits.json", "{}"], ["user/corrections/2026-01-01-u.json", JSON.stringify({ severity: "p0", rule: "r", active: true })], ["user/corrections/_pending/p.json", "{}"]]) {
+        fs.mkdirSync(path.dirname(path.join(t, rel)), { recursive: true });
+        fs.writeFileSync(path.join(t, rel), data);
+      }
+      const res = await fetch(env.base + "/connect/download", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: u.b.cookieFor("/connect"), "sec-fetch-site": "same-origin", connection: "close" }, body: form({ csrf: u.csrf }) });
+      assert.equal(res.status, 200);
+      const names = readTar(Buffer.from(await res.arrayBuffer())).filter((e) => e.type === "0").map((e) => e.name);
+      for (const rel of USER_FILES) assert.ok(names.includes(`agentrecall-gh-66/${rel}`), `${rel} in ${names.join(",")}`);
     } finally { await env.close(); }
   });
 

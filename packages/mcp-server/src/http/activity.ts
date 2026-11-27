@@ -10,7 +10,20 @@
  *
  * Stored per agent: client name, first/last seen, when it last made a tool call
  * (last_call: initialize and tools/list do not move it), last tool NAME, count of
- * tool calls. Never request content, arguments, IPs or tokens.
+ * tool calls, and its derived session windows (below). No request content, IPs
+ * or tokens are stored; of a tool call's arguments, only the project slug (as the
+ * session-window key).
+ *
+ * Derived sessions (v3.6): the hosted server is stateless, so each request used to
+ * get a random session id. Now a request with a tool call gets a session id derived
+ * per (uid, credential, project) and idle window: calls within SESSION_IDLE_MS of
+ * the window's last call share it (sessionFor). Stored per window: only the project
+ * slug (as the key), the window's start and last ISO times, and the derived sid
+ * (first 32 hex of a sha256 over uid, credential, project and start). At most 6
+ * projects and 2 windows each per credential. An agent may pass a window's sid back
+ * as session_end's session_ref; it is honoured only when it names a stored window of
+ * the SAME uid + credential + project younger than SESSION_REF_MAX_AGE_MS, and
+ * otherwise ignored silently.
  *
  * Writes are write-behind: recorded in memory, flushed at most once per
  * flushMs (default 60 s) and on shutdown. A failed write never fails a request
@@ -18,16 +31,29 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
 import { CREDENTIAL_ID_RE } from "agent-recall-core";
 import { UID_RE } from "./tokens.js";
+import { PROJECT_RE } from "./tenant-paths.js";
 import { writeJsonAtomic } from "./jsonfile.js";
 
 export const CLIENT_NAME_MAX = 60;
 const MAX_ENTRIES_PER_UID = 50;
 const MAX_UIDS_IN_MEMORY = 10_000;
 const DEFAULT_FLUSH_MS = 60_000;
+/** A derived session ends after this long without a tool call on it (the next call opens a new window). */
+export const SESSION_IDLE_MS = 30 * 60_000;
+/** A session_ref passed back by an agent is honoured only for a window started less than this long ago. */
+export const SESSION_REF_MAX_AGE_MS = 24 * 3600_000;
+/** Per credential: projects with stored windows, and windows kept per project (oldest by `last` evicted). */
+export const SESSION_PROJECTS_MAX = 6;
+export const SESSION_WINDOWS_MAX = 2;
+const SID_RE = /^[a-f0-9]{32}$/;
 /** The hosted tool names (tier B, with and without --full). Anything else is not recorded. */
 export const TOOL_NAMES: ReadonlySet<string> = new Set(["session_start", "session_end", "remember", "recall", "check", "check_action"]);
+
+/** One derived session window. `sid` is derived, never client-chosen. */
+export interface SessionWindow { sid: string; start: string; last: string }
 
 export interface ActivityEntry {
   client: string;
@@ -37,9 +63,19 @@ export interface ActivityEntry {
   last_call?: string;
   last_tool?: string;
   calls: number;
+  /** Derived session windows by project slug (see the file header). Absent until a tool call. */
+  sessions?: Record<string, SessionWindow[]>;
 }
 
-export interface ActivityObservation { client?: string; tool?: string; toolCalls: number }
+export interface ActivityObservation {
+  client?: string;
+  tool?: string;
+  toolCalls: number;
+  /** Project slug of the first known tool call (trimmed, lowercased, PROJECT_RE; "auto" and anything else → undefined). */
+  project?: string;
+  /** session_end's session_ref of the first known tool call, when it has the derived-sid shape. A claim only: see sessionFor. */
+  sessionRef?: string;
+}
 
 /** Zero-width, bidi, line/paragraph separator, BOM and ALM code points (built from numbers so no invisible characters live in this file). */
 const INVISIBLE = new RegExp("[" + [[0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x2069], [0xfeff, 0xfeff], [0x061c, 0x061c]]
@@ -57,9 +93,17 @@ export function sanitizeClientName(raw: unknown): string | null {
   return capped === "" ? null : capped;
 }
 
+/** A tool call's project argument as a slug, or undefined ("auto", absent, or not a valid slug → the default project). */
+function projectOf(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length > 200) return undefined;
+  const p = raw.trim().toLowerCase();
+  return p !== "auto" && PROJECT_RE.test(p) ? p : undefined;
+}
+
 /** What one parsed JSON-RPC body tells us: the client's name (initialize) and tool calls. */
 export function observe(body: unknown): ActivityObservation {
   const out: ActivityObservation = { toolCalls: 0 };
+  let first = true;
   for (const m of Array.isArray(body) ? body.slice(0, 100) : [body]) {
     if (m === null || typeof m !== "object") continue;
     const { method, params } = m as { method?: unknown; params?: unknown };
@@ -70,10 +114,60 @@ export function observe(body: unknown): ActivityObservation {
       if (name !== null) out.client = name;
     } else if (method === "tools/call") {
       out.toolCalls++;
-      if (typeof p.name === "string" && TOOL_NAMES.has(p.name)) out.tool = p.name;
+      if (typeof p.name === "string" && TOOL_NAMES.has(p.name)) {
+        out.tool = p.name;
+        if (first) {
+          // The session is decided by the first known tool call of the request.
+          first = false;
+          const args = (p.arguments !== null && typeof p.arguments === "object" ? p.arguments : {}) as Record<string, unknown>;
+          out.project = projectOf(args.project);
+          if (p.name === "session_end" && typeof args.session_ref === "string" && SID_RE.test(args.session_ref)) out.sessionRef = args.session_ref;
+        }
+      }
     }
   }
   return out;
+}
+
+const isIso = (v: unknown): v is string => typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v));
+const byLast = (a: SessionWindow, b: SessionWindow): number => Date.parse(a.last) - Date.parse(b.last);
+const newestLast = (ws: SessionWindow[]): number => Math.max(...ws.map((w) => Date.parse(w.last)));
+
+/** Enforce the caps: windows per project (oldest by `last` out), then projects (the one whose newest window is oldest out). */
+function capSessions(sessions: Record<string, SessionWindow[]>): void {
+  for (const [p, ws] of Object.entries(sessions)) {
+    ws.sort(byLast);
+    if (ws.length > SESSION_WINDOWS_MAX) ws.splice(0, ws.length - SESSION_WINDOWS_MAX);
+    if (ws.length === 0) delete sessions[p];
+  }
+  const projects = Object.keys(sessions);
+  if (projects.length > SESSION_PROJECTS_MAX) {
+    projects.sort((a, b) => newestLast(sessions[a]) - newestLast(sessions[b]));
+    for (const p of projects.slice(0, projects.length - SESSION_PROJECTS_MAX)) delete sessions[p];
+  }
+}
+
+/** Persisted session windows, keeping only well-formed ones (anything else is dropped, never trusted). */
+function parseSessions(raw: unknown): Record<string, SessionWindow[]> | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, SessionWindow[]> = {};
+  for (const [p, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!PROJECT_RE.test(p) || !Array.isArray(list)) continue;
+    const ws: SessionWindow[] = [];
+    for (const w of list.slice(0, 20)) {
+      const x = w as Partial<SessionWindow> | null;
+      if (x === null || typeof x !== "object" || typeof x.sid !== "string" || !SID_RE.test(x.sid) || !isIso(x.start) || !isIso(x.last)) continue;
+      ws.push({ sid: x.sid, start: x.start, last: x.last });
+    }
+    if (ws.length > 0) out[p] = ws;
+  }
+  capSessions(out);
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** The derived session id of a new window: first 32 hex of sha256 over the version tag, uid, credential, project and start, NUL-joined. */
+export function deriveSid(uid: string, key: string, project: string, startIso: string): string {
+  return createHash("sha256").update(["ar-sid-v1", uid, key, project, startIso].join("\0")).digest("hex").slice(0, 32);
 }
 
 function parseEntries(raw: unknown): Record<string, ActivityEntry> {
@@ -90,6 +184,7 @@ function parseEntries(raw: unknown): Record<string, ActivityEntry> {
       last_call: typeof e.last_call === "string" ? e.last_call : undefined,
       last_tool: typeof e.last_tool === "string" && TOOL_NAMES.has(e.last_tool) ? e.last_tool : undefined,
       calls: Number.isSafeInteger(e.calls) && (e.calls as number) >= 0 ? (e.calls as number) : 0,
+      sessions: parseSessions(e.sessions),
     };
   }
   return out;
@@ -188,6 +283,7 @@ export class ActivityStore {
         last_call: obs.toolCalls > 0 ? at : prev?.last_call,
         last_tool: obs.tool ?? prev?.last_tool,
         calls: (prev?.calls ?? 0) + obs.toolCalls,
+        sessions: prev?.sessions,
       };
       const keys = Object.keys(s.entries);
       if (keys.length > MAX_ENTRIES_PER_UID) {
@@ -200,6 +296,53 @@ export class ActivityStore {
     } catch (err) {
       this.complain(err);
       return false;
+    }
+  }
+
+  /**
+   * The derived session id for a tool call of credential `key` of user `uid` in `project` (see the file header).
+   *  1. `ref` names a stored window of this uid + credential + project started less than SESSION_REF_MAX_AGE_MS
+   *     ago → that window (its `last` is bumped);
+   *  2. else the newest window whose last call is at most SESSION_IDLE_MS ago → that window;
+   *  3. else a new window starting now, with a derived sid.
+   * Any other `ref` is ignored silently. Call record() first (the credential's entry must exist).
+   * Memory only (marks the slot dirty); null when nothing can be stored. Never throws.
+   */
+  sessionFor(uid: string, key: string, project: string, ref?: string): string | null {
+    try {
+      // typeof first: RegExp.test(undefined) tests the string "undefined", which is a valid slug.
+      if (typeof uid !== "string" || typeof key !== "string" || typeof project !== "string") return null;
+      if (!UID_RE.test(uid) || !CREDENTIAL_ID_RE.test(key) || !PROJECT_RE.test(project)) return null;
+      const s = this.slot(uid);
+      const entry = s?.entries[key];
+      if (!s || !entry) return null;
+      const nowMs = this.now();
+      const at = new Date(nowMs).toISOString();
+      const sessions: Record<string, SessionWindow[]> = entry.sessions ?? {};
+      const ws: SessionWindow[] = Object.hasOwn(sessions, project) ? sessions[project] : [];
+      let w: SessionWindow | undefined;
+      if (typeof ref === "string" && SID_RE.test(ref)) {
+        w = ws.find((x) => x.sid === ref && nowMs - Date.parse(x.start) < SESSION_REF_MAX_AGE_MS);
+      }
+      if (!w) {
+        const newest = [...ws].sort(byLast).pop();
+        if (newest && nowMs - Date.parse(newest.last) <= SESSION_IDLE_MS) w = newest;
+      }
+      if (w) {
+        w.last = at;
+      } else {
+        w = { sid: deriveSid(uid, key, project, at), start: at, last: at };
+        ws.push(w);
+      }
+      sessions[project] = ws;
+      capSessions(sessions);
+      entry.sessions = sessions;
+      s.dirty = true;
+      this.schedule();
+      return w.sid;
+    } catch (err) {
+      this.complain(err);
+      return null;
     }
   }
 

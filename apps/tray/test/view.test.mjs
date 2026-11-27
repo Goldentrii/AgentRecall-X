@@ -20,6 +20,12 @@ test("empty account: fresh, nothing to show, no agent instructions leak", () => 
   for (const re of AGENT_ONLY) assert.doesNotMatch(everything(d), re);
 });
 
+test("hosted header with a session_ref tail: project is the slug, nothing leaks into other", () => {
+  const d = parseMemory("AgentRecall — main   session_ref: 0123456789abcdef0123456789abcdef");
+  assert.equal(d.project, "main");
+  assert.deepEqual(d.other, []);
+});
+
 test("account with an approved rule: the rule is listed with its P0 mark", () => {
   const d = parseMemory(fx("session-start-rule.txt"));
   assert.equal(d.rules.length, 1);

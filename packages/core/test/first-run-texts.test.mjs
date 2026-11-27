@@ -54,8 +54,30 @@ describe("empty memory", () => {
       assert.doesNotMatch(text, /ar identity|bootstrap_scan/, mode);
       assert.match(text, /remember/, mode);
       assert.match(text, /session_end/, mode);
-      assert.ok(Buffer.byteLength(text) <= 320, `${mode}: stays short (${Buffer.byteLength(text)} bytes)`);
+      // v3.6: rules go through check's structured human_correction, never remember (notes never reach HARD RULES).
+      assert.match(text, /\bcheck\b/, mode);
+      assert.match(text, /human_correction \{rule, why, applies_when\}/, mode);
+      assert.doesNotMatch(text, /save each with remember/, mode);
+      assert.match(text, /Do not save rules with remember/, mode);
+      assert.match(text, /owner approves/, `${mode}: behind the owner gate it says who activates`);
+      assert.match(text, /Ask the user which rules/, mode);
+      assert.ok(text.startsWith("No memory yet for main: "), `${mode}: the tray parses this prefix`);
+      assert.doesNotMatch(text, /\n/, `${mode}: one line`);
+      assert.ok(Buffer.byteLength(text) <= 420, `${mode}: stays short (${Buffer.byteLength(text)} bytes)`);
     }
+  });
+
+  it("hosted without the owner gate: records rules with check, no approval wording", async () => {
+    const run = tenant({ stageAgentCorrections: false });
+    const res = await run(() => core.sessionStart({ project: "main", mode: "cards" }));
+    assert.equal(res.empty_state, "No memory yet for main: this is a new AgentRecall memory. Ask the user which rules every agent should follow, then record each one with check, passing a structured human_correction {rule, why, applies_when}. Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.");
+    assert.ok(Buffer.byteLength(res.empty_state) <= 420);
+  });
+
+  it("hosted behind the owner gate: the exact staged wording", async () => {
+    const run = tenant();
+    const res = await run(() => core.sessionStart({ project: "main", mode: "cards" }));
+    assert.equal(res.empty_state, "No memory yet for main: this is a new AgentRecall memory. Ask the user which rules every agent should follow, then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it. Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.");
   });
 
   it("local: cards text is unchanged; full mode no longer names the removed bootstrap_scan() tool", async () => {
@@ -68,6 +90,44 @@ describe("empty memory", () => {
       assert.doesNotMatch(full.empty_state ?? "", /bootstrap_scan\(\)/);
       assert.match(full.empty_state ?? "", /remember/);
     });
+  });
+});
+
+describe("derived session ref (v3.6)", () => {
+  const REF = "0123456789abcdef0123456789abcdef";
+
+  it("a tenant sessionRef is returned and printed at the end of the FIRST header line, both modes", async () => {
+    for (const mode of ["cards", "full"]) {
+      const run = tenant({ sessionRef: REF });
+      const res = await run(() => core.sessionStart({ project: "main", mode }));
+      assert.equal(res.session_ref, REF, mode);
+      const text = run(() => core.renderSessionStart(res));
+      const header = text.split("\n").find((l) => l.startsWith("AgentRecall — "));
+      assert.ok(header.endsWith(`   session_ref: ${REF}`), `${mode}: ${header}`);
+      assert.equal(text.split("\n").filter((l) => l.includes("session_ref")).length, 1, `${mode}: printed once`);
+    }
+  });
+
+  it("without a tenant sessionRef (and locally) there is no session_ref key and no header tail", async () => {
+    const run = tenant();
+    const hosted = await run(() => core.sessionStart({ project: "main", mode: "cards" }));
+    assert.ok(!("session_ref" in hosted));
+    assert.doesNotMatch(core.renderSessionStart(hosted), /session_ref/);
+    const root = path.join(base, "local-ref");
+    fs.mkdirSync(root, { recursive: true });
+    const local = await core.withRoot(root, () => core.sessionStart({ project: "fresh-ref", mode: "full" }));
+    assert.ok(!("session_ref" in local));
+    assert.doesNotMatch(core.renderSessionStart(local), /session_ref/);
+    assert.equal(core.requestSessionRef(), undefined);
+  });
+
+  it("a malformed sessionRef is a server bug (throws), like a malformed sid", () => {
+    const root = path.join(base, "tenants", "badref");
+    fs.mkdirSync(root, { recursive: true });
+    for (const bad of ["XYZ", "abc", "0123456789abcdef0123456789abcdeG", "a".repeat(65), "ab cd ef"]) {
+      assert.throws(() => core.withTenant({ root, sid: "e5e5e5e5", defaultProject: "main", sessionRef: bad }, () => 1), /sessionRef/, bad);
+    }
+    assert.equal(core.withTenant({ root, sid: REF, defaultProject: "main", sessionRef: REF }, () => core.requestSessionRef()), REF);
   });
 });
 

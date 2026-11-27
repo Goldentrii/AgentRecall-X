@@ -499,14 +499,17 @@ export class ImportSession {
   }
 }
 
-/** Active always-follow (p0) corrections in a tenant: projects/<slug>/corrections/*.json, not `_`-prefixed. Bounded. */
+/**
+ * Active always-follow (p0) corrections in a tenant: projects/<slug>/corrections/*.json and the user-scope
+ * user/corrections/*.json, not `_`-prefixed. Bounded.
+ */
 export async function countAlwaysFollow(root: string): Promise<number> {
   let n = 0;
   let scanned = 0;
-  let projects: string[];
-  try { projects = await fs.promises.readdir(path.join(root, "projects")); } catch { return 0; }
-  for (const p of projects) {
-    const dir = path.join(root, "projects", p, "corrections");
+  let projects: string[] = [];
+  try { projects = await fs.promises.readdir(path.join(root, "projects")); } catch { /* no projects: user/ may still have some */ }
+  const corrDirs = [...projects.map((p) => path.join(root, "projects", p, "corrections")), path.join(root, "user", "corrections")];
+  for (const dir of corrDirs) {
     let files: string[];
     try { files = await fs.promises.readdir(dir); } catch { continue; }
     for (const f of files) {

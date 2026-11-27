@@ -102,15 +102,17 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
 
   // ── Header ──────────────────────────────────────────────────────────────
   const header: string[] = [];
+  // Hosted derived session (v3.6): appended to the FIRST header line only when present, so local output is unchanged.
+  const refTail = result.session_ref ? `   session_ref: ${result.session_ref}` : "";
   if (full) {
     const sessionCount = result.resume?.sessions_count ?? 0;
     const lastDate = result.resume?.last_date ?? "—";
-    header.push(`AgentRecall — ${result.project}   sessions: ${sessionCount}   last: ${lastDate}`);
+    header.push(`AgentRecall — ${result.project}   sessions: ${sessionCount}   last: ${lastDate}${refTail}`);
     if (result.identity) header.push(`Intention: ${trunc(result.identity, 80)}`);
     // G6.4: the state card's Next IS the trajectory (session_end defaults it to the trajectory argument) — print it once.
     if (result.resume?.last_trajectory && !result.state?.next) header.push(`Trajectory: ${trunc(result.resume.last_trajectory, 120)}`);
   } else {
-    header.push(`AgentRecall — ${result.project}`);
+    header.push(`AgentRecall — ${result.project}${refTail}`);
   }
   add("header", 0, header);
 
