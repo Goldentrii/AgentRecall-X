@@ -90,7 +90,12 @@ export type PendingChannel =
   | "check_structured_incomplete" // structured form that failed completeness
   | "check_structured_unconfirmed" // COMPLETE structured form from an agent channel, awaiting the owner (owner gate)
   | "hook"                        // CLI hook-correction channel
-  | "session_end_insight";        // session_end insight that failed completeness
+  | "session_end_insight"         // session_end insight that failed completeness
+  // v3.6.1: an agent-craft outbox `premise_error` lesson (ar corrections ingest-craft).
+  // A PARTIAL capture like "hook": approved only through the normal owner review
+  // (check() structured form + pending_id) — never the by-id approval semantics
+  // of `check_structured_unconfirmed`.
+  | "craft_premise";
 
 export interface PendingRecord {
   id: string;

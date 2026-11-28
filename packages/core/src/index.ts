@@ -452,6 +452,19 @@ export type { SecretScanResult, SecretScrubFormat } from "./storage/content-guar
 export { exportCorrections, CORRECTION_EXPORT_SCHEMA_VERSION } from "./tools-logic/export-corrections.js";
 export type { CorrectionExport, ExportCorrectionsOptions } from "./tools-logic/export-corrections.js";
 
+// Tools-logic — v3.6.1 agent-craft outbox ingest (`ar corrections ingest-craft`)
+export {
+  ingestCraftOutbox,
+  validateCraftOutboxLine,
+  craftSemanticKey,
+  CRAFT_OUTBOX_SCHEMA,
+  CRAFT_INGEST_SUMMARY_SCHEMA,
+  CRAFT_OUTBOX_MAX_BYTES,
+  CRAFT_LESSON_MAX_CHARS,
+} from "./tools-logic/ingest-craft.js";
+export type { IngestCraftSummary, IngestCraftOptions, CraftOutboxType } from "./tools-logic/ingest-craft.js";
+export { craftIngestDir, craftIngestConsumedPath, CRAFT_INGEST_DIRNAME } from "./storage/paths.js";
+
 // Helpers
 export {
   listJournalFiles,
@@ -848,6 +861,11 @@ export {
   LOOSE_VIOLATION,
   OWNER_RECORRECTION_PREFIX,
   isAdjudicatedEvidence,
+  // v3.6.1 craft synergy — evidence-prefix tiers for agent-craft outbox ingest.
+  CRAFT_DISPATCH_PREFIX,
+  CRAFT_SELF_REPORT_PREFIX,
+  CRAFT_INDEPENDENT_VERIFIER_PREFIX,
+  isCraftWeakEvidence,
 } from "./storage/heed-tiers.js";
 export type {
   HeedTierEvent,

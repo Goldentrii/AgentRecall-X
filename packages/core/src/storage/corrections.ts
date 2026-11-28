@@ -15,7 +15,12 @@ import { withLock, LockContentionError } from "./filelock.js";
 import { scrubForCloud } from "./content-guard.js";
 import { tokenizeWords, HAN_RUN_RE } from "../helpers/tokenize.js";
 import { credentialKeyOf, type Confidence, type CredentialRef, type DecayClass } from "../types.js";
-import { OWNER_RECORRECTION_PREFIX as OWNER_RECORRECTION_PREFIX_LOCAL } from "./heed-tiers.js";
+import {
+  OWNER_RECORRECTION_PREFIX as OWNER_RECORRECTION_PREFIX_LOCAL,
+  CRAFT_DISPATCH_PREFIX as CRAFT_DISPATCH_PREFIX_LOCAL,
+  CRAFT_SELF_REPORT_PREFIX as CRAFT_SELF_REPORT_PREFIX_LOCAL,
+  CRAFT_INDEPENDENT_VERIFIER_PREFIX as CRAFT_INDEPENDENT_VERIFIER_PREFIX_LOCAL,
+} from "./heed-tiers.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1738,7 +1743,14 @@ export function readP0Corrections(project: string, preloaded?: CorrectionRecord[
  * `recurred` outcome carrying it is classified ADJUDICATED (recurred_verified)
  * by heed-tiers.ts's classifyEvent, exactly like a dream-audit verdict.
  */
-export { OWNER_RECORRECTION_PREFIX, isAdjudicatedEvidence } from "./heed-tiers.js";
+export {
+  OWNER_RECORRECTION_PREFIX,
+  isAdjudicatedEvidence,
+  CRAFT_DISPATCH_PREFIX,
+  CRAFT_SELF_REPORT_PREFIX,
+  CRAFT_INDEPENDENT_VERIFIER_PREFIX,
+  isCraftWeakEvidence,
+} from "./heed-tiers.js";
 
 export interface RetractCorrectionResult {
   success: boolean;
@@ -1855,6 +1867,26 @@ export async function recordOutcome(outcome: CorrectionOutcome): Promise<void> {
     throw new Error(
       `recordOutcome: evidence prefix "${OWNER_RECORRECTION_PREFIX_LOCAL}" is only valid on kind "recurred" (got "${outcome.kind}").`,
     );
+  }
+
+  // v3.6.1 craft-synergy single-producer gates (same shape as the E3 gate
+  // above). The craft prefixes carry tier meaning in heed-tiers.ts, so each
+  // may only ride on its one legal kind:
+  //   "craft-dispatch:"             → retrieved only (delivery record, weak)
+  //   "craft-self-report:"          → recurred only  (LOOSE violation)
+  //   "craft-independent-verifier:" → recurred only  (ADJUDICATED violation)
+  const evidenceLc = (outcome.evidence ?? "").toLowerCase();
+  if (evidenceLc.startsWith(CRAFT_DISPATCH_PREFIX_LOCAL) && outcome.kind !== "retrieved") {
+    throw new Error(
+      `recordOutcome: evidence prefix "${CRAFT_DISPATCH_PREFIX_LOCAL}" is only valid on kind "retrieved" (got "${outcome.kind}").`,
+    );
+  }
+  for (const prefix of [CRAFT_SELF_REPORT_PREFIX_LOCAL, CRAFT_INDEPENDENT_VERIFIER_PREFIX_LOCAL]) {
+    if (evidenceLc.startsWith(prefix) && outcome.kind !== "recurred") {
+      throw new Error(
+        `recordOutcome: evidence prefix "${prefix}" is only valid on kind "recurred" (got "${outcome.kind}").`,
+      );
+    }
   }
 
   const dir = correctionsDir(outcome.project);

@@ -175,6 +175,11 @@ DIAGNOSTICS:
       Soft-constraint ladder (gate/nudge/watch) — cross-project. Dry-run by DEFAULT (reports the full
       tier table + proposal lists, writes nothing); --write persists via the locked record-write path.
       Demotion is automatic; archive/promote-to-gate stay proposal lists ONLY (never applied/deleted).
+  ar corrections ingest-craft <outbox-path> [--json]
+      Consume an agent-craft outbox (craft-outbox/v1 JSONL, ≤5MB, read-only): delivered → retrieved
+      (craft-dispatch:), violated → recurred (craft-independent-verifier: only when independent===true,
+      else craft-self-report:), premise_error → pending pool only (owner review). Idempotent via
+      <root>/craft-ingest/consumed.jsonl; prints delivered/weak/adjudicated/pending/duplicate/invalid/unknown counts.
   ar embeddings setup|rebuild|status   OPT-IN local semantic recall (fix7). \`setup\` installs the local ONNX
       runtime + downloads the model once (nothing ships in this package; zero cloud inference, no telemetry);
       \`rebuild\` (re)builds the content-hash-keyed vector index incrementally (--project <slug>, --force);
@@ -1275,8 +1280,55 @@ async function main(): Promise<void> {
           }
           break;
         }
+        case "ingest-craft": {
+          // v3.6.1 craft synergy — consume an agent-craft outbox (craft-outbox/v1
+          // JSONL). Core does all validation/ledger work (ingestCraftOutbox);
+          // this branch only parses arguments and renders the summary. Output is
+          // counts + structural fields only (no memory-derived prose) → unfenced.
+          const icRest = rest.slice(1);
+          const outboxPath = icRest.find((a) => !a.startsWith("--"));
+          const asJson = hasFlag("--json", icRest);
+          if (!outboxPath) {
+            process.stderr.write(
+              `Usage: ar corrections ingest-craft <outbox-path> [--json]\n` +
+              `agent_instruction: pass the path of an agent-craft outbox file (craft-outbox/v1 JSONL, ≤5MB)\n`,
+            );
+            process.exitCode = 1;
+            break;
+          }
+          try {
+            const summary = await core.ingestCraftOutbox(outboxPath);
+            if (asJson) {
+              output(summary);
+            } else {
+              const lines = [
+                `ar corrections ingest-craft — ${summary.outbox}`,
+                `delivered: ${summary.delivered}`,
+                `violated (weak / self-report): ${summary.violated_weak}`,
+                `violated (adjudicated / independent verifier): ${summary.violated_adjudicated}`,
+                `pending proposals (premise_error, awaiting owner review): ${summary.pending_proposals}`,
+                `duplicates: ${summary.duplicates}`,
+                `invalid: ${summary.invalid}`,
+                `unknown rule: ${summary.unknown_rule}`,
+              ];
+              if (summary.rejected_noise > 0) lines.push(`rejected as noise: ${summary.rejected_noise}`);
+              if (summary.failed > 0) lines.push(`failed (retried next run): ${summary.failed}`);
+              const reasons = Object.entries(summary.invalid_reasons);
+              if (reasons.length > 0) lines.push(`invalid reasons: ${reasons.map(([r, n]) => `${r}=${n}`).join(", ")}`);
+              for (const e of summary.errors) lines.push(`  error: ${e}`);
+              lines.push(`consumed keys: ${summary.consumed_path}`);
+              output(lines.join("\n"));
+            }
+            if (summary.failed > 0) process.exitCode = 1;
+          } catch (e: unknown) {
+            const msg = e instanceof Error ? e.message : String(e);
+            process.stderr.write(`Error running ingest-craft: ${msg}\n`);
+            process.exitCode = 1;
+          }
+          break;
+        }
         default:
-          process.stderr.write(`Unknown corrections subcommand: ${sub ?? "(none)"}\nUsage:\n  ar corrections rejected [--stats] [--json]\n  ar corrections export [--all-projects] [--include-retracted] [--since YYYY-MM-DD] [--to-backend]\n  ar corrections conflicts [--project <slug>]\n  ar corrections retract <id> --superseded-by <newer-id> [--project <slug>]\n  ar corrections harvest-implicit --date YYYY-MM-DD [--project <slug>] [--claude-dir <path>] [--write] [--experimental-signals]\n  ar corrections retier [--write] [--store <path>] [--as-of YYYY-MM-DD] [--proposals-out <path>] [--json]\n`);
+          process.stderr.write(`Unknown corrections subcommand: ${sub ?? "(none)"}\nUsage:\n  ar corrections rejected [--stats] [--json]\n  ar corrections export [--all-projects] [--include-retracted] [--since YYYY-MM-DD] [--to-backend]\n  ar corrections conflicts [--project <slug>]\n  ar corrections retract <id> --superseded-by <newer-id> [--project <slug>]\n  ar corrections harvest-implicit --date YYYY-MM-DD [--project <slug>] [--claude-dir <path>] [--write] [--experimental-signals]\n  ar corrections retier [--write] [--store <path>] [--as-of YYYY-MM-DD] [--proposals-out <path>] [--json]\n  ar corrections ingest-craft <outbox-path> [--json]\n`);
           process.exitCode = 1;
       }
       break;
