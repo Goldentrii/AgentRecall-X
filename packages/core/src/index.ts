@@ -1154,3 +1154,24 @@ export { readStateCard, writeStateCard, mergeStateCard, parseStateCard, serializ
 export type { StateCard, StateCardInput, StateCardBody, MergeStateCardArgs } from "./storage/state-card.js";
 export { parseFrontmatter, normalizeCardText } from "./storage/frontmatter.js";
 export type { Frontmatter } from "./storage/frontmatter.js";
+export {
+  computeLearningCurve,
+  wilsonInterval,
+  LEARNING_CURVE_BUCKET_SIZE,
+  MIN_SURFACED_SESSIONS,
+} from "./tools-logic/learning-curve.js";
+export type {
+  LearningCurveBucket,
+  LearningCurveResult,
+  ComputeLearningCurveOptions,
+} from "./tools-logic/learning-curve.js";
+export {
+  diagnosePhantomRules,
+  SILENT_RETRIEVAL_FLOOR,
+} from "./tools-logic/phantom-rules.js";
+export type {
+  PhantomKind,
+  PhantomFinding,
+  RuleHealthSummary,
+  PhantomDiagnosticsReport,
+} from "./tools-logic/phantom-rules.js";

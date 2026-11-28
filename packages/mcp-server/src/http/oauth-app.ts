@@ -133,7 +133,7 @@ class WindowCounter {
 
 const EXACT_PATHS = new Set(["/register", "/authorize", "/authorize/start", "/token", "/revoke"]);
 /** The dashboard routes (site.ts). */
-const SITE_PATHS = new Set(["/connect", "/connect/start", "/connect/disconnect", "/connect/download", "/connect/import", "/connect/logout"]);
+const SITE_PATHS = new Set(["/connect", "/connect/start", "/connect/disconnect", "/connect/download", "/connect/import", "/connect/identity", "/connect/logout"]);
 
 
 const FIFTEEN_MIN = 15 * 60 * 1000;

@@ -11,6 +11,7 @@
  * home page, the film (/film), sign-in and review pages, dark always, gold primary buttons, cyan accents.
  * Headlines are a system serif, commands are mono, everything else is system sans.
  */
+import type { LearningCurveResult, RuleHealthSummary } from "agent-recall-core";
 import type { TrialState } from "./trial.js";
 import { createHash } from "node:crypto";
 import { esc } from "./oauth-pages.js";
@@ -165,7 +166,19 @@ code{font:.9em var(--mono);background:var(--sunk);padding:1px 6px;border-radius:
 .imp input[type=text],.imp input[type=file]{display:block;margin:6px 0 16px;font:inherit;color:var(--ink);max-width:100%}
 .imp input[type=text]{padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--sunk)}
 .imp .notice{margin:14px 0}
-.owner textarea{display:block;width:100%;min-height:11rem;margin:6px 0 12px;padding:10px 12px;font:15px/1.5 var(--mono);color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:8px;resize:vertical;box-sizing:border-box}
+.owner textarea{display:block;width:100%;min-height:9.5rem;margin:6px 0 12px;padding:10px 12px;font:15px/1.5 var(--mono);color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:8px;resize:vertical;box-sizing:border-box}
+.owner .meta{color:var(--dim);font-size:14px;margin:0 0 10px}
+.health{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:12px 0 18px}
+.hbox{background:var(--sunk);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.hbox b{display:block;font:600 1.45rem/1.15 var(--mono);color:var(--ink);margin-bottom:4px}
+.hbox.ok b{color:var(--ok-ink)}.hbox.warn b{color:var(--warn-ink)}.hbox.dim b{color:var(--muted)}
+.hbox span{display:block;font-size:13.5px;color:var(--dim)}
+.lc-svg{width:100%;height:auto;display:block;background:var(--sunk);border:1px solid var(--line);border-radius:10px;padding:8px;margin:8px 0}
+.lc-grid{stroke:var(--line);stroke-width:1}
+.lc-whisker{stroke:var(--dim);stroke-width:1.6;stroke-linecap:round}
+.lc-line{fill:none;stroke:var(--cyan);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.lc-dot{fill:var(--gold);stroke:var(--bg);stroke-width:1.6}
+.lc-lbl{font:11.5px var(--mono);fill:var(--dim)}
 .msg{max-width:560px;margin:40px auto}
 .legal{max-width:46rem;padding:12px 0 8px}
 .legal h1{font-size:clamp(2rem,5vw,3rem);margin-bottom:18px}
@@ -189,7 +202,7 @@ code{font:.9em var(--mono);background:var(--sunk);padding:1px 6px;border-radius:
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:820px){.hero,.signin{grid-template-columns:1fr;gap:28px}.doors,.pair{grid-template-columns:1fr}.steps{grid-template-columns:1fr}}
 @media (max-width:560px){.legal .tbl{overflow:visible;border:0;background:none}.legal table,.legal tbody,.legal tr,.legal td{display:block;min-width:0;width:100%}.legal thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}.legal tr{margin:0 0 12px;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden}.legal td{border-top:0;padding:8px 14px}.legal td:first-child{padding-top:12px}.legal td:last-child{padding-bottom:12px}.legal td[data-label]:not([data-label=""])::before{content:attr(data-label);display:block;color:var(--dim);font:600 12px/1.3 var(--sans);letter-spacing:.04em;text-transform:uppercase;margin-bottom:2px}}
-@media (max-width:520px){body{font-size:16px}.wrap{padding:0 18px}.panel{padding:20px 18px}.door{padding:24px 20px 22px}.tablist label{padding:8px 12px;font-size:14px}.btn{width:100%;text-align:center}.cta{flex-direction:column}.cmd pre{padding:14px}.cmd .copy{position:static;width:100%;margin-top:8px;padding:11px}.idrow .copy{position:static}.trial .rows .btn{width:100%}.rows .btn,.who .btn{width:auto}}
+@media (max-width:520px){body{font-size:16px}.wrap{padding:0 18px}.panel{padding:20px 18px}.door{padding:24px 20px 22px}.tablist label{padding:8px 12px;font-size:14px}.btn{width:100%;text-align:center}.cta{flex-direction:column}.cmd pre{padding:14px}.cmd .copy{position:static;width:100%;margin-top:8px;padding:11px}.idrow .copy{position:static}.trial .rows .btn{width:100%}.rows .btn,.who .btn{width:auto}.health{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
 
@@ -590,6 +603,9 @@ export interface DashboardView {
   quotaBytes: number;
   pending: number;
   trial: TrialState;
+  ownerCard?: { version: number; body: string } | null;
+  learningCurve?: LearningCurveResult;
+  ruleHealth?: RuleHealthSummary;
 }
 
 export const TRIAL_RULE_SAY = "Remember this rule: always answer me in one short paragraph.";
@@ -643,6 +659,82 @@ function ago(iso: string, now: number): string {
 const hidden = (name: string, value: string): string => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`;
 const mb = (n: number): string => `${Math.round((n / (1024 * 1024)) * 10) / 10} MB`;
 
+function ownerCardPanel(v: DashboardView): string {
+  const card = v.ownerCard ?? null;
+  const ver = card && card.version > 0
+    ? `Active card (v${esc(card.version)}) — loaded at every session_start across all your projects.`
+    : "No owner card saved yet. Write who you are and how every agent should work with you.";
+  return `<section class="panel owner" aria-labelledby="h-owner"><h2 id="h-owner">Owner card</h2>` +
+    `<p class="sub">Your cross-project identity and working defaults (up to 1,600 characters; secrets are refused). Every connected agent receives this at <code>session_start</code>.</p>` +
+    `<p class="meta">${ver}</p>` +
+    `<form method="post" action="/connect/identity">${hidden("csrf", v.csrf)}` +
+    `<label class="sr" for="owner-body">Owner card markdown</label>` +
+    `<textarea id="owner-body" name="body" rows="6" maxlength="1600" placeholder="Example: Senior backend engineer (TypeScript, Go). Answer concisely. Prefer root-cause fixes over workarounds; ask before changing public APIs or bumping versions.">${esc(card?.body ?? "")}</textarea>` +
+    `<button type="submit" class="btn small">Save owner card</button></form></section>`;
+}
+
+function learningCurveSvg(lc: LearningCurveResult): string {
+  const grid =
+    `<line class="lc-grid" x1="44" y1="18" x2="500" y2="18"/>` +
+    `<line class="lc-grid" x1="44" y1="74" x2="500" y2="74"/>` +
+    `<line class="lc-grid" x1="44" y1="130" x2="500" y2="130"/>` +
+    `<text class="lc-lbl" x="38" y="22" text-anchor="end">100%</text>` +
+    `<text class="lc-lbl" x="38" y="78" text-anchor="end">50%</text>` +
+    `<text class="lc-lbl" x="38" y="134" text-anchor="end">0%</text>`;
+  if (!lc.sufficient || lc.buckets.length === 0) {
+    const target = lc.total_surfaced_sessions + lc.sessions_needed;
+    return `<svg class="lc-svg" viewBox="0 0 520 164" role="img" aria-labelledby="lc-t lc-d">` +
+      `<title id="lc-t">Re-correction learning curve</title>` +
+      `<desc id="lc-d">Waiting for at least ${esc(target)} surfaced sessions before plotting confidence buckets.</desc>` +
+      grid +
+      `<text class="lc-lbl" x="272" y="78" text-anchor="middle">Need ${esc(lc.sessions_needed)} more surfaced ${lc.sessions_needed === 1 ? "session" : "sessions"} (${esc(lc.total_surfaced_sessions)} of ${esc(target)}) before plotting</text>` +
+      `</svg>`;
+  }
+  const k = lc.buckets.length;
+  const xOf = (i: number): number => (k === 1 ? 272 : Math.round(68 + (i * 408) / (k - 1)));
+  const yOf = (r: number): number => Math.round(130 - Math.max(0, Math.min(1, r)) * 112);
+  const whiskers = lc.buckets.map((b, i) => {
+    const x = xOf(i), yHi = yOf(b.wilson_high), yLo = yOf(b.wilson_low);
+    return `<line class="lc-whisker" x1="${x}" y1="${yHi}" x2="${x}" y2="${yLo}"/>` +
+      `<line class="lc-whisker" x1="${x - 4}" y1="${yHi}" x2="${x + 4}" y2="${yHi}"/>` +
+      `<line class="lc-whisker" x1="${x - 4}" y1="${yLo}" x2="${x + 4}" y2="${yLo}"/>` +
+      `<text class="lc-lbl" x="${x}" y="150" text-anchor="middle">s${esc(b.session_start)}-${esc(b.session_end)}</text>`;
+  }).join("");
+  const path = k >= 2
+    ? `<path class="lc-line" d="${lc.buckets.map((b, i) => `${i === 0 ? "M" : "L"} ${xOf(i)} ${yOf(b.recorrection_rate)}`).join(" ")}"/>`
+    : "";
+  const dots = lc.buckets.map((b, i) => {
+    const pct = Math.round(b.recorrection_rate * 100);
+    const lo = Math.round(b.wilson_low * 100), hi = Math.round(b.wilson_high * 100);
+    return `<circle class="lc-dot" cx="${xOf(i)}" cy="${yOf(b.recorrection_rate)}" r="4.5"><title>Sessions ${esc(b.session_start)}-${esc(b.session_end)}: ${esc(pct)}% re-corrected (95% CI ${esc(lo)}%-${esc(hi)}%)</title></circle>`;
+  }).join("");
+  return `<svg class="lc-svg" viewBox="0 0 520 164" role="img" aria-labelledby="lc-t lc-d">` +
+    `<title id="lc-t">Re-correction learning curve</title>` +
+    `<desc id="lc-d">Re-correction rate across ${esc(lc.total_surfaced_sessions)} surfaced sessions with 95% Wilson confidence intervals.</desc>` +
+    grid + whiskers + path + dots + `</svg>`;
+}
+
+function ruleHealthPanel(v: DashboardView): string {
+  const h: RuleHealthSummary = v.ruleHealth ?? { total_active: 0, holding: 0, failing: 0, undelivered: 0 };
+  const lc: LearningCurveResult = v.learningCurve ?? { sufficient: false, total_surfaced_sessions: 0, sessions_needed: 5, bucket_size: 5, buckets: [], converging: null };
+  const trend = !lc.sufficient
+    ? `${esc(lc.total_surfaced_sessions)} surfaced ${lc.total_surfaced_sessions === 1 ? "session" : "sessions"} recorded so far (${esc(lc.sessions_needed)} more needed to plot 95% confidence buckets).`
+    : lc.converging === true
+      ? `Converging across ${esc(lc.total_surfaced_sessions)} surfaced sessions: re-correction rate is dropping without teaching fatigue.`
+      : lc.converging === false
+        ? `${esc(lc.total_surfaced_sessions)} surfaced sessions across ${esc(lc.buckets.length)} buckets: some rules still recur — tighten them into single imperative triggers.`
+        : `${esc(lc.total_surfaced_sessions)} surfaced sessions in 1 bucket (${esc(Math.round(lc.buckets[0].recorrection_rate * 100))}% re-corrected).`;
+  return `<section class="panel" aria-labelledby="h-curve"><h2 id="h-curve">Rule health &amp; learning curve</h2>` +
+    `<p class="sub">Measured from human-verified re-corrections per surfaced session (never assumed from silence).</p>` +
+    `<div class="health">` +
+    `<div class="hbox ok"><b>${esc(h.holding)}</b><span>Holding (surfaced, 0 recurrences)</span></div>` +
+    `<div class="hbox warn"><b>${esc(h.failing)}</b><span>Still recurring (needs sharper trigger)</span></div>` +
+    `<div class="hbox dim"><b>${esc(h.undelivered)}</b><span>Not yet surfaced (0 retrievals)</span></div>` +
+    `</div>` +
+    learningCurveSvg(lc) +
+    `<p class="small">${trend}</p></section>`;
+}
+
 export function dashboardPage(ctx: SiteCtx, v: DashboardView): string {
   const b = ctx.base;
   const pct = v.quotaBytes > 0 ? Math.min(100, (v.usedBytes / v.quotaBytes) * 100) : 0;
@@ -695,6 +787,9 @@ export function dashboardPage(ctx: SiteCtx, v: DashboardView): string {
     `<p class="sub">Your agents can only propose an always-follow rule. Nothing becomes active until you approve it.</p>` +
     `<p>${v.pending === 0 ? "Nothing is waiting for your review." : `<strong>${esc(v.pending)}</strong> ${v.pending === 1 ? "correction is" : "corrections are"} waiting for your review.`}</p>` +
     `<a class="btn${v.pending > 0 ? "" : " alt"} small" href="/review">Review corrections</a></section></div>` +
+
+    ownerCardPanel(v) +
+    ruleHealthPanel(v) +
 
     `<section class="panel imp" aria-labelledby="h-imp"><h2 id="h-imp">Import memory</h2>` +
     `<p class="sub">Already have a memory on your own computer? Bring it here so every agent shares it. Pack it with one command, then upload the file.</p>` +

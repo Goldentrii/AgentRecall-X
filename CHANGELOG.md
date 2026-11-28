@@ -6,6 +6,36 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [3.6.0] — 2026-11-28
+
+### Upgrade notes — read before upgrading
+
+All four packages (`agent-recall-core`, `agent-recall-mcp`, `agent-recall-sdk`, `agent-recall-cli`) move to `3.6.0` in lockstep. No MCP tool, CLI command, flag, export or environment variable was removed or renamed, and existing local (`~/.agent-recall`) and hosted (`<dataDir>/tenants/<uid>`) stores work without manual migration. A downgrade to `3.5.4` still reads project memories, owner cards and project-scoped corrections unchanged (`user/` global rules and `user/habits.json` are simply ignored by older versions).
+
+### User-first cross-project memory (`scope: "user"`)
+
+- **Cross-project global rules (`user/corrections/`).** `check(correction, scope: "user")` records rules that apply across every project in your memory (`<root>/user/corrections/`, staged at `<root>/user/corrections/_pending/` on hosted servers until approved). At `session_start`, active user-scoped rules merge ahead of project rules (`[global]` tag; identical normalized rule text deduplicated with global winning).
+- **Full P0 + P1 advisory rendering.** `session_start` renders all active P0 hard rules without a 10-rule cap and adds an `ADVISORY RULES (P1 — situational)` section (up to 15 rules, capped at 2,400 chars) annotated with trigger hints so situational guidance reaches hookless MCP clients (Claude Code HTTP, Codex, Cursor, claude.ai) without requiring local hooks.
+- **Hosted `/review` and operator CLI support for global rules.** `/review` displays a prominent `GLOBAL · ALL PROJECTS` badge on user-scoped proposals; `agent-recall-server corrections list|approve|reject` accepts `--scope user`. Tar export (`POST /connect/download`) and tar import (`POST /connect/import`) round-trip `user/**` alongside `projects/**`, gated by the existing "Also import always-follow rules" opt-in.
+
+### Portfolio panorama, smart routing & `/connect` Owner card editor
+
+- **Portfolio radar at `session_start`.** When a memory holds multiple active projects, `session_start` includes a compact `Portfolio (other active projects — 1 line each)` block (up to 6 recently active projects, <= 600 bytes, fenced via `fenceMemory`) so an agent knows what else you are building without cross-contaminating project state.
+- **Context & credential-aware hosted routing.** When a hosted MCP call omits `project` or passes `"auto"`, the server resolves the target project deterministically (`explicit` -> `context` keyword overlap against existing project slugs -> `credential` `last_project` -> `recency` within 7 days -> `none` / `_unclaimed`) and echoes `routed_by` in the response instead of blindly dumping unrelated work into `main`.
+- **Online Owner card editor (`/connect/identity`).** Signed-in owners can write and update their cross-project `identity-card.md` directly from `/connect` (CSRF + same-origin + session-gated, Bearer tokens refused with 403, secrets and >1,600-char bodies rejected without touching disk). Connected agents receive the updated `Owner (identity card vN)` immediately on their next `session_start`.
+
+### Habit induction (`user/habits.json`)
+
+- **Cross-project working habits.** `induceCandidateHabits()` scans cross-project evidence (`proof_count`, insights, session cards) and stages candidate imperative habits (`do <= 120 chars`) only when supported by at least 2 independent `(day, project)` citations, preventing single-turn preferences from polluting global memory.
+- **Owner-gated habit approval.** Hosted `/review` renders a dedicated **Proposed habits** section (`/review/habit/approve`, `/review/habit/reject`); active habits (`<= 7`, capped at 600 bytes) render under `Habits (working defaults across projects)` at `session_start`.
+
+### Measurable learning curve & phantom rule diagnostics
+
+- **Human-grounded re-correction signal (E3).** When an active rule is restated or re-corrected via `check()`, it records an adjudicated recurrence (`owner-recorrection:<id>`, `recurred_verified`) rather than treating hookless silence as proof of compliance.
+- **Re-correction Learning Curve & 95% Wilson intervals.** `computeLearningCurve()` groups surfaced sessions into buckets of 5 and computes both the adjudicated re-correction rate `R(n)` (with two-sided 95% Wilson score confidence intervals) and new-rule arrival rate `N(n)`, Honest-gating below 5 surfaced sessions (`sufficient: false`) instead of fabricating points.
+- **Phantom rule diagnostics & `/connect` SVG panel.** `diagnosePhantomRules()` classifies `failing`, `undelivered`, `truncated_legacy`, `silent` and `stale` rules (emitting deterministic `rewrite_hint` guidance without auto-demoting owner-approved rules), and `/connect` renders a zero-JS, strict-CSP 3-column **Rule health & learning curve** SVG panel (`Holding` / `Still recurring` / `Not yet surfaced`).
+- **Hosted hygiene & idempotency.** `session_end` idempotency keys are tenant-scoped with bounded LRU eviction (`MAX_LIVE_IDEMPOTENCY_ENTRIES = 4,096`); hosted MCP derives stable per-credential `session_ref` keys (`mcp-<16 hex>`) with a 2-hour idle window; first-run onboarding text now teaches `check(correction=...)` accurately instead of `remember`.
+
 ## [3.5.4] — 2026-11-21
 
 ### Upgrade notes — read before upgrading

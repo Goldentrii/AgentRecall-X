@@ -27,7 +27,11 @@ import { computeTrial, RuleScanCache, type RuleSignals, type TrialCredential } f
 import { listTokens, TokenStoreUnavailableError } from "./tokens.js";
 import type { ActivityStore } from "./activity.js";
 import { dirSize } from "./limits.js";
-import { tenantRoot } from "./tenant-paths.js";
+import {
+  readIdentityCard, writeIdentityCard, IdentityCardError, computeLearningCurve, diagnosePhantomRules,
+  type LearningCurveResult, type RuleHealthSummary,
+} from "agent-recall-core";
+import { tenantRoot, asOwner } from "./tenant-paths.js";
 import { streamTenantTar, TarAbort } from "./export-tar.js";
 import { listTenantProposals, sendReview } from "./review.js";
 import { str, type WebSession, type WebResult } from "./web-session.js";
@@ -96,6 +100,11 @@ const NOTICES: Record<string, { kind: "ok" | "err"; text: string }> = {
   "c:disconnected": { kind: "ok", text: "Disconnected. That agent can no longer read or write your memory; it has to sign in again to reconnect." },
   "c:gone": { kind: "err", text: "That connection was already gone, or is not yours. Nothing was changed." },
   "c:busy": { kind: "err", text: "A download is already running for your account. Wait for it to finish, then try again." },
+  "c:id_saved": { kind: "ok", text: "Owner card saved. Every connected agent loads it at the start of its next session." },
+  "c:id_empty": { kind: "err", text: "Owner card cannot be empty. Write at least one line and try again." },
+  "c:id_long": { kind: "err", text: "Owner card is over 1,600 characters. Shorten it and try again." },
+  "c:id_secret": { kind: "err", text: "Refused: that text looks like an API key, token or secret. Never put credentials in your owner card." },
+  "c:id_invalid": { kind: "err", text: "Owner card contained invalid binary characters and was not saved." },
 };
 
 const MSG_TOKEN = "This page does not accept API tokens. Open it in your browser and sign in with GitHub or Google; agents cannot use the website.";
@@ -206,11 +215,28 @@ export function mountSite(app: express.Express, d: SiteRouteDeps): void {
           ...listTokens(d.dataDir).filter((t) => t.uid === s.uid && !t.revoked_at).map((t) => `token:${t.id}`),
         ].flatMap((key) => (seen[key] ? [{ key, lastSeen: seen[key].last_seen, lastCall: seen[key].last_call }] : []));
         const trial = computeTrial(creds, rules);
+        let ownerCard: { version: number; body: string } | null = null;
+        let learningCurve: LearningCurveResult = { sufficient: false, total_surfaced_sessions: 0, sessions_needed: 5, bucket_size: 5, buckets: [], converging: null };
+        let ruleHealth: RuleHealthSummary = { total_active: 0, holding: 0, failing: 0, undelivered: 0 };
+        const tRoot = tenantRoot(d.dataDir, s.uid);
+        if (fs.existsSync(tRoot)) {
+          try {
+            await asOwner(d.dataDir, s.uid, async () => {
+              const card = readIdentityCard();
+              if (card) ownerCard = { version: card.version, body: card.body };
+              learningCurve = computeLearningCurve();
+              ruleHealth = diagnosePhantomRules(d.now()).health;
+            });
+          } catch (err) {
+            d.log(`[connect] v36 panels degraded uid=${s.uid} kind=${(err as Error)?.name ?? "unknown"}`);
+          }
+        }
         const flash = s.flash !== undefined ? NOTICES[s.flash] : undefined;
         view = {
           account: flow.accountLabel(s), uid: s.uid, csrf: s.csrf, notice: flash,
           agents: rows, now: d.now(), usedBytes, quotaBytes: d.quotaBytes,
           pending: proposals.items.length + proposals.hidden + proposals.incomplete, trial,
+          ownerCard, learningCurve, ruleHealth,
         };
       } catch (err) {
         if (err instanceof TokenStoreUnavailableError) d.log("[connect] token store unavailable");
@@ -263,6 +289,28 @@ export function mountSite(app: express.Express, d: SiteRouteDeps): void {
     d.log(`[connect] disconnect uid=${s.uid} grant=${id} result=${ok ? "revoked" : "gone"}`);
     s.flash = ok ? "c:disconnected" : "c:gone";
     back(res);
+  }));
+
+  app.post("/connect/identity", ...signedPost(async (req, res, { s }) => {
+    const raw = field(req, "body");
+    if (typeof raw !== "string") return void message(res, 400, "Not valid", MSG_BAD_INPUT);
+    try {
+      const saved = await asOwner(d.dataDir, s.uid, async () => writeIdentityCard(raw, new Date(d.now())));
+      usage.delete(s.uid);
+      d.onTenantChanged?.(s.uid);
+      d.log(`[connect] identity uid=${s.uid} version=${saved.version} chars=${saved.body.length}`);
+      s.flash = "c:id_saved";
+      back(res);
+    } catch (err) {
+      if (err instanceof IdentityCardError) {
+        s.flash = err.code === "empty" ? "c:id_empty"
+          : err.code === "too_long" ? "c:id_long"
+            : err.code === "secret" ? "c:id_secret"
+              : "c:id_invalid";
+        return void back(res);
+      }
+      throw err;
+    }
   }));
 
   app.post("/connect/logout", ...signedPost(async (_req, res, { key }) => {
