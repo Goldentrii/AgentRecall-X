@@ -64,7 +64,7 @@ skip:
   - "算了"
 ---
 
-# AgentRecall v3.6.0 — Usage Guide
+# AgentRecall v3.6.1 — Usage Guide
 
 AgentRecall is a persistent memory system. Default surface: **5 tools** (two verbs + three essentials). Full surface: 7 tools via `npx agent-recall-mcp --full` (adds `check_action` and the local-only `session_usage_report`); 14 tools with `AR_EXTRAS=1 npx agent-recall-mcp --full`. This guide describes how and when to use them.
 
