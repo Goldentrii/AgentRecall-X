@@ -17,6 +17,11 @@
  *    backslash, or longer than ustar can hold, is skipped (and counted);
  *  - memory use is one 64 KiB chunk: nothing is buffered whole, whatever the size.
  *
+ * What is exported: the WHOLE tenant tree (nothing is filtered by name), so the user scope travels with it:
+ * `user/habits.json` (v3.6 Wave 4 habits, every status) and `user/corrections/**`. On the way back in,
+ * tar-import.ts admits exactly those user/ files and classes every one of them as an always-follow rule file
+ * (USER_EXPORT_RULE_FILES below), so they only come in when the owner ticks the rules box.
+ *
  * A client that disconnects, errors or stops reading ends the export: the wait for
  * `drain` also settles on 'close', 'error' and an idle timeout, its listeners are
  * removed, and every file handle is closed on every exit path (try/finally).
@@ -38,6 +43,9 @@ const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 export const DEFAULT_IDLE_MS = 60_000;
 
 export interface TarStats { files: number; bytes: number; skipped: number }
+
+/** User-scope files every export carries when they exist (rule files on import: the rules box decides them). */
+export const USER_EXPORT_RULE_FILES: readonly string[] = ["user/habits.json", "user/corrections/"];
 
 export interface TarOptions {
   /** Abort when one write waits this long for the client (default 60 s). */

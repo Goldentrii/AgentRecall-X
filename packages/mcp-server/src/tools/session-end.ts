@@ -101,6 +101,8 @@ export function register(server: McpServer): void {
         pipeline_closed: result.pipeline_closed,
         pipeline_opened: result.pipeline_opened,
         state_card: result.state_card,
+        // v3.6 Wave 4: habits awaiting the owner's review (absent when none) — a hint, never a blocker.
+        habits_pending: result.habits_pending,
         // Hosted derived session; undefined (so no key at all) outside a tenant scope with a sessionRef.
         session_ref: requestSessionRef(),
       });

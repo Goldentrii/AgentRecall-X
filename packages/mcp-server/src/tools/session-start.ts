@@ -9,6 +9,8 @@ import {
   formatStateSection,
   renderSessionStart,
   ADVISORY_HEADER,
+  HABITS_HEADER,
+  imperativeLine,
   scopeMarker,
   type SessionStartMode,
   type SessionStartResult,
@@ -55,6 +57,13 @@ export function formatVerbose(result: SessionStartResult): string {
     lines.push("");
   }
 
+  // v3.6 Wave 4 — owner-activated habits, same header and imperative lines as the terse renderer.
+  if (result.habits && result.habits.length > 0) {
+    lines.push(`## ${HABITS_HEADER}`);
+    for (const h of result.habits) lines.push(`- ${imperativeLine(h.do)}`);
+    lines.push("");
+  }
+
   const [stateHead, ...stateBody] = result.state ? formatStateSection(result.state) : [];
   if (stateHead) lines.push(`## ${stateHead}`, ...stateBody, "");
 
@@ -67,7 +76,7 @@ export function formatVerbose(result: SessionStartResult): string {
   }
 
   lines.push("## Context (informational — use to inform, not to constrain)");
-  const { corrections: _omit, advisory_rules: _advisory, rules_more: _more, owner: _owner, state: _state, ...contextWithoutCorrections } = result;
+  const { corrections: _omit, advisory_rules: _advisory, rules_more: _more, owner: _owner, state: _state, habits: _habits, ...contextWithoutCorrections } = result;
   lines.push(JSON.stringify(contextWithoutCorrections, null, 2));
 
   // P1 fence (TOW2-388) — the entire verbose payload is retrieved memory

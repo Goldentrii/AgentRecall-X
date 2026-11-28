@@ -24,7 +24,7 @@ export const SESSION_START_MAX_BYTES_MIN = 1024;
 export type SectionId =
   | "dream_health" | "store_doctor" | "owner" | "alignment" | "continuity" | "header" | "behavior_rules" | "hard_rules"
   | "advisory_rules" | "state" | "watch_for" | "pending" | "recent" | "insights" | "rooms" | "cross_project" | "captures" | "mirror"
-  | "unclaimed" | "empty_state" | "extra" | "routing" | "portfolio";
+  | "unclaimed" | "empty_state" | "extra" | "routing" | "portfolio" | "habits";
 
 /** `lines` include the section's own blank separators (exactly as formatTerse pushed them); [] when the section is absent. `rank` 0 = never dropped whole. */
 export interface RenderedSection { id: SectionId; lines: string[]; rank: number }
@@ -49,6 +49,16 @@ const ADVISORY_RULE_MAX = 160;
 /** "(all projects) " before a user-scope rule, nothing before a project rule. */
 export function scopeMarker(c: { scope?: "user" }): string {
   return c.scope === "user" ? "(all projects) " : "";
+}
+
+/** v3.6 Wave 4 — header of the Habits block (owner-approved, every project). */
+export const HABITS_HEADER = "🔁 Habits (owner-approved; do these in every project):";
+/** One habit as an imperative line: one line, ≤120 characters, ends with sentence punctuation. */
+export function imperativeLine(text: string): string {
+  let s = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (s.length > 120) s = trunc(s, 119);
+  if (s && !/[.!?…。！？]$/.test(s)) s += ".";
+  return s;
 }
 
 /** Truncate to nearest word boundary (lifted verbatim from the MCP renderer). */
@@ -163,6 +173,15 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
     if (result.rules_more && result.rules_more > 0) advisory.push(`  … +${result.rules_more} more advisory rules not shown`);
   }
   add("advisory_rules", 2, advisory);
+
+  // ── Habits (v3.6 Wave 4) — both modes; owner-activated imperative sentences only. Rank 4: dropped after the
+  // portfolio (5) and before advisory rules (2), so rules are never lost to make room for habits.
+  const habitLines: string[] = [];
+  if (result.habits && result.habits.length > 0) {
+    habitLines.push("", HABITS_HEADER);
+    for (const h of result.habits) habitLines.push(`  • ${imperativeLine(h.do)}`);
+  }
+  add("habits", 4, habitLines);
 
   // ── State card — right after HARD RULES; nothing for a card without fields ─
   const stateLines = result.state ? formatStateSection(result.state) : [];

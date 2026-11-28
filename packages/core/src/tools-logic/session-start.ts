@@ -35,6 +35,7 @@ import { activationEnabled, activationTieBreak, loadAssocGraph, todayDayString }
 // not whatever `ar corrections retier --write` last persisted.
 import { tierOf } from "./retier.js";
 import { listPendingCorrections } from "../storage/pending.js";
+import { activeHabitsFor } from "../storage/habits.js";
 import { readBlindSpots } from "../storage/blind-spots-store.js";
 import { predictCorrection } from "./predict-correction.js";
 import { extractKeywords } from "../helpers/auto-name.js";
@@ -506,6 +507,12 @@ export interface SessionStartResult {
    * (no context). Absent when there is none to show, and in the A/B OFF arm.
    */
   advisory_rules?: SlimCorrection[];
+  /**
+   * v3.6 Wave 4 — owner-activated Habits (user/habits.json, status "active") that apply to this project: one
+   * imperative sentence each (≤120 chars), at most 8. Candidates and proposals are never here. Absent when empty,
+   * when the user scope is disabled, and in the A/B OFF arm.
+   */
+  habits?: Array<{ id: string; do: string; observed_days: number }>;
   /** v3.6 Wave 2A — active P1 rules not shown in `advisory_rules`. Absent when 0. */
   rules_more?: number;
   /**
@@ -1256,6 +1263,13 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   const advisorySlim = p1Shown.map(toAdvisoryRule);
   const advisoryRules: SlimCorrection[] | undefined = abArm !== "off" && advisorySlim.length > 0 ? advisorySlim : undefined;
   const rulesMore: number | undefined = abArm !== "off" && p1More > 0 ? p1More : undefined;
+  // v3.6 Wave 4 — owner-activated habits (user scope only; readHabits never creates a file). Rule-like, so the A/B
+  // OFF arm suppresses them like every correction surface.
+  let habits: SessionStartResult["habits"];
+  if (userScopeOn && abArm !== "off") {
+    const active = activeHabitsFor(slug);
+    if (active.length > 0) habits = active.map((h) => ({ id: h.id, do: h.do, observed_days: h.observed_days }));
+  }
 
   // 7b. Fix #2 (dual-channel capture gate, 2026-09-11): pending-review
   // counter. listPendingCorrections runs the TTL/cap sweep, so an expired
@@ -1658,6 +1672,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     corrections,
     ...(advisoryRules ? { advisory_rules: advisoryRules } : {}),
     ...(rulesMore !== undefined ? { rules_more: rulesMore } : {}),
+    ...(habits ? { habits } : {}),
     ...(pendingCorrections ? { pending_corrections: pendingCorrections } : {}),
     resume,
     behavior_rules: rulesBudgeted,

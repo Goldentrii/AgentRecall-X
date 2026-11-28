@@ -251,6 +251,16 @@ export { detectProject, resolveProject, listAllProjects, isValidProjectSlug, rou
 export type { RoutedBy, ProjectRoute } from "./storage/project.js";
 // v3.6 Wave 3 — Portfolio panorama (session_start)
 export { buildPortfolio, formatPortfolioSection, PORTFOLIO_MAX } from "./tools-logic/portfolio.js";
+// v3.6 Wave 4 — user-scope Habits (user/habits.json) and the deterministic inducer
+export {
+  readHabits, habitsPath, activeHabitsFor, proposedHabits, decideHabit, normalizeHabit, boundImperative, countObservedDays,
+  habitIdFor, HABITS_FILE, HABIT_DO_MAX, HABIT_MIN_CITES, HABITS_RENDER_MAX,
+} from "./storage/habits.js";
+export type { Habit, HabitStatus, HabitSource, HabitScope, HabitObservation, HabitDecisionResult } from "./storage/habits.js";
+export {
+  runHabitInduction, collectHabitSignals, mergeHabitSignals, countPendingHabits, HABIT_PROPOSE_MIN_DAYS, HABIT_REJECT_MIN,
+} from "./tools-logic/habit-induction.js";
+export type { HabitSignal, HabitInductionResult } from "./tools-logic/habit-induction.js";
 export type { PortfolioEntry } from "./tools-logic/portfolio.js";
 export { readCwdAllowlist, addCwdToAllowlist, findProjectByCwd } from "./storage/cwd-allowlist.js";
 export type { CwdAllowlist } from "./storage/cwd-allowlist.js";
@@ -581,7 +591,7 @@ export {
   type SessionStartMode,
   type SlimCorrection,
 } from "./tools-logic/session-start.js";
-export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN, ADVISORY_HEADER, scopeMarker } from "./tools-logic/session-start-render.js";
+export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN, ADVISORY_HEADER, HABITS_HEADER, imperativeLine, scopeMarker } from "./tools-logic/session-start-render.js";
 export type { RenderSessionStartOptions, RenderedSection, SectionId } from "./tools-logic/session-start-render.js";
 export {
   buildRecognition,

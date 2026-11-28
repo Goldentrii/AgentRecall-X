@@ -17,7 +17,8 @@ import { readCorrections, readActiveCorrections, recordOutcome, readOutcomesForT
 import { ruleSignature, overlap } from "./check-action.js";
 import { recomputeBlindSpots } from "../storage/blind-spots-store.js";
 import { ensurePalaceInitialized, listRooms } from "../palace/rooms.js";
-import { journalDir, palaceDir, projectSubPath, projectsRootDir } from "../storage/paths.js";
+import { journalDir, palaceDir, projectSubPath, projectsRootDir, userScopeEnabled } from "../storage/paths.js";
+import { runHabitInduction, countPendingHabits } from "./habit-induction.js";
 import { readAwarenessState } from "../palace/awareness.js";
 import { todayISO } from "../storage/fs-utils.js";
 import { toDisplayPath } from "../types.js";
@@ -167,6 +168,11 @@ export interface SessionEndResult {
    * the core caps shortened (from the merge). Absent on hook-end saves.
    */
   state_card?: { written: boolean; truncated: string[] };
+  /**
+   * v3.6 Wave 4 — habits awaiting the owner's review (status "proposed" in user/habits.json) after this save's
+   * deterministic induction pass. Present only when > 0 and the user scope is enabled. A hint, never a blocker.
+   */
+  habits_pending?: number;
 }
 
 /**
@@ -1100,6 +1106,21 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
     }
   }
 
+  // v3.6 Wave 4 — deterministic habit induction (user scope only: always hosted, locally opt-in). Candidates and
+  // proposals only, never active; best-effort, so a failure here never blocks the save or the exit.
+  let habitsPending = 0;
+  if (userScopeEnabled() && input.saveType !== "hook-end") {
+    try {
+      habitsPending = (await runHabitInduction()).proposed;
+    } catch (err) {
+      recordHookFailure("session-end-habit-induction", err);
+      habitsPending = countPendingHabits();
+    }
+  }
+  const cardWithHabits = habitsPending > 0
+    ? `${card}\n  ⏳ Habits        ${habitsPending} proposed habit${habitsPending === 1 ? " awaits" : "s await"} the owner's review (not active until approved)`
+    : card;
+
   const result: SessionEndResult = {
     success: journalWritten || awarenessUpdated,
     journal_written: journalWritten,
@@ -1119,13 +1140,14 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
     ...(awarenessError ? { awareness_error: awarenessError } : {}),
     palace_consolidated: palaceConsolidated,
     ...(palaceError ? { palace_error: palaceError } : {}),
-    card,
+    card: cardWithHabits,
     merge_suggestions: mergeSuggestions.length > 0 ? mergeSuggestions : undefined,
     quality_warnings: qualityWarnings.length > 0 ? qualityWarnings : undefined,
     ...(pipelineClosed ? { pipeline_closed: pipelineClosed } : {}),
     ...(pipelineOpened ? { pipeline_opened: pipelineOpened } : {}),
     ...(handoffPath ? { handoff_path: handoffPath } : {}),
     ...(stateCardResult ? { state_card: stateCardResult } : {}),
+    ...(habitsPending > 0 ? { habits_pending: habitsPending } : {}),
   };
 
   // C2: cache this result under (session, project, fingerprint) so an

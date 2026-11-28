@@ -5,6 +5,8 @@
  *   POST /review/start      → GitHub / Google (same callback URL as the MCP sign-in, told apart by state)
  *   POST /review/approve    {id, scope, project, csrf} → confirmPendingCorrection, as the owner
  *   POST /review/reject     {id, scope, project, csrf} → resolvePendingCorrection(reject), as the owner
+ *   POST /review/habit/approve {id, csrf} → decideHabit(activate), as the owner (v3.6 Wave 4)
+ *   POST /review/habit/reject  {id, csrf} → decideHabit(retire), as the owner
  *   POST /review/logout     {csrf}
  *
  * Scope (v3.6): `scope=project` (or no scope field, as before) acts on `project`, which
@@ -33,18 +35,23 @@
  */
 import * as fs from "node:fs";
 import express from "express";
-import { listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT } from "agent-recall-core";
+import { listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT, readHabits, proposedHabits, decideHabit } from "agent-recall-core";
 import type { OAuthConfig } from "./oauth-config.js";
 import { pageHeaders } from "./oauth-pages.js";
 import { siteHeaders } from "./site-pages.js";
-import { reviewListPage, noticeKey, type ReviewItem } from "./review-pages.js";
+import { reviewListPage, noticeKey, type ReviewItem, type HabitReviewItem } from "./review-pages.js";
 import { asOwner, tenantProjects, tenantRoot, tenantHasUserScope, PROJECT_RE } from "./tenant-paths.js";
 import { WebSession, REVIEW_SESSION_COOKIE, REVIEW_SESSION_TTL_MS, REVIEW_LOGIN_TTL_MS, str, page, type WebResult } from "./web-session.js";
 
 export { REVIEW_SESSION_COOKIE, REVIEW_SESSION_TTL_MS, REVIEW_LOGIN_TTL_MS };
 /** Kept for callers of the old name: the review page now shares the site's sign-in and session (web-session.ts). */
 export type ReviewResult = WebResult;
-export const REVIEW_PATHS: ReadonlySet<string> = new Set(["/review", "/review/start", "/review/approve", "/review/reject", "/review/logout"]);
+export const REVIEW_PATHS: ReadonlySet<string> = new Set([
+  "/review", "/review/start", "/review/approve", "/review/reject", "/review/logout",
+  "/review/habit/approve", "/review/habit/reject",
+]);
+/** v3.6 Wave 4: a habit id is `h-` + hex (core habitIdFor). */
+const HABIT_ID_RE = /^h-[a-f0-9]{6,64}$/;
 /** Ready proposals shown at once (a project holds at most 200 staged rows). */
 const MAX_SHOWN = 100;
 const MAX_ID_CHARS = 300;
@@ -102,6 +109,32 @@ export async function listTenantProposals(dataDir: string, uid: string): Promise
     // Oldest first, by when it was first staged: a re-submission bumps last_seen and must not jump the queue.
     ready.sort((a, b) => (Date.parse(a.firstSeen) || 0) - (Date.parse(b.firstSeen) || 0));
     return { items: ready.slice(0, MAX_SHOWN), incomplete, hidden: Math.max(0, ready.length - MAX_SHOWN) };
+  });
+}
+
+/**
+ * v3.6 Wave 4 — the account's PROPOSED habits (user/habits.json), as the owner. Candidates, active and retired habits
+ * are never listed. Reads only: a tenant without a user scope has none, and nothing is created by looking.
+ */
+export async function listTenantHabits(dataDir: string, uid: string): Promise<HabitReviewItem[]> {
+  const root = tenantRoot(dataDir, uid);
+  if (!fs.existsSync(root) || !tenantHasUserScope(root)) return [];
+  return asOwner(dataDir, uid, async () => proposedHabits(readHabits()).slice(0, MAX_SHOWN).map((h) => ({
+    id: h.id, do: h.do, observedDays: h.observed_days, cites: h.cites.length, sources: h.sources, created: h.created,
+  })));
+}
+
+export type HabitOutcome = "habit_activated" | "habit_retired" | "gone" | "failed";
+
+/** Activate (approve) or retire (reject) one proposed habit of `uid`, as the owner (core decideHabit's owner gate). */
+export async function decideTenantHabit(dataDir: string, uid: string, id: string, action: "approve" | "reject"): Promise<HabitOutcome> {
+  if (!HABIT_ID_RE.test(id)) return "gone";
+  const root = tenantRoot(dataDir, uid);
+  if (!fs.existsSync(root) || !tenantHasUserScope(root)) return "gone";
+  return asOwner(dataDir, uid, async () => {
+    const out = await decideHabit(id, action === "approve" ? "activate" : "retire");
+    if (out.ok) return action === "approve" ? "habit_activated" : "habit_retired";
+    return out.reason === "gone" ? "gone" : "failed";
   });
 }
 
@@ -214,15 +247,16 @@ export function mountReview(app: express.Express, d: ReviewRouteDeps): void {
       const { s } = found;
       const notice = noticeKey(s.flash);
       let data: TenantProposals;
+      let habits: HabitReviewItem[];
       try {
-        data = await listTenantProposals(d.dataDir, s.uid);
+        [data, habits] = await Promise.all([listTenantProposals(d.dataDir, s.uid), listTenantHabits(d.dataDir, s.uid)]);
       } catch (err) {
         // Never "nothing is waiting" when we could not look.
         d.log(`[review] list failed uid=${s.uid} kind=${(err as Error)?.name ?? "unknown"}`);
         return void message(res, 503, "Try again", MSG_READ_FAILED);
       }
       s.flash = undefined; // shown once, and only once it is actually shown
-      send(res, page(200, reviewListPage({ account: flow.accountLabel(s), uid: s.uid, csrf: s.csrf, notice, ...data })));
+      send(res, page(200, reviewListPage({ account: flow.accountLabel(s), uid: s.uid, csrf: s.csrf, notice, ...data, habits })));
     } catch (err) {
       next(err);
     }
@@ -272,6 +306,19 @@ export function mountReview(app: express.Express, d: ReviewRouteDeps): void {
       // Scope and project only; never rule text.
       d.log(`[review] ${action} uid=${s.uid} project=${target.scope === "user" ? "-" : target.project} result=${outcome} scope=${target.scope}`);
       s.flash = outcome === "approved" && target.scope === "user" ? "approved_user" : outcome;
+      send(res, { kind: "redirect", status: 303, location: "/review", cookies: [] });
+    }));
+  }
+
+  // v3.6 Wave 4 — habits: same session, CSRF, same-origin and budget gates as corrections. Only an id is posted;
+  // what is activated is the stored text the page showed (`do` is frozen once a habit is proposed).
+  for (const action of ["approve", "reject"] as const) {
+    app.post(`/review/habit/${action}`, ...signedPost(async (req, res, { s }) => {
+      const id = str(field(req, "id"), MAX_ID_CHARS);
+      if (id === null || !HABIT_ID_RE.test(id)) return void message(res, 400, "Not valid", MSG_BAD_INPUT);
+      const outcome = await decideTenantHabit(d.dataDir, s.uid, id, action);
+      d.log(`[review] habit-${action} uid=${s.uid} result=${outcome}`);
+      s.flash = outcome;
       send(res, { kind: "redirect", status: 303, location: "/review", cookies: [] });
     }));
   }

@@ -27,6 +27,19 @@ export interface ReviewItem {
   appliesWhen: string[];
 }
 
+/** v3.6 Wave 4 — a PROPOSED habit awaiting the owner (user/habits.json). */
+export interface HabitReviewItem {
+  id: string;
+  /** The one imperative sentence approving activates, verbatim. */
+  do: string;
+  /** Distinct (day, project) observations behind it. */
+  observedDays: number;
+  /** How many real records it cites. */
+  cites: number;
+  sources: string[];
+  created: string;
+}
+
 export interface ReviewListView {
   /** Who signed in, e.g. "GitHub account 101". */
   account: string;
@@ -40,6 +53,8 @@ export interface ReviewListView {
   incomplete: number;
   /** Ready proposals not shown because of the display cap. */
   hidden: number;
+  /** v3.6 Wave 4 — proposed habits; absent or [] renders no Habits block. */
+  habits?: HabitReviewItem[];
 }
 
 export interface ReviewSignInView {
@@ -60,7 +75,43 @@ const NOTICES: Record<string, string> = {
   gone: "That proposal is no longer waiting, or its text changed after it was shown. Nothing was activated.",
   failed: "That proposal could not be approved. Nothing was activated; if it is still waiting it is listed below.",
   unavailable: "Your proposals could not be read just now. Nothing was changed; please try again.",
+  habit_activated: "Habit approved. Your agents see it in every project from the next session_start.",
+  habit_retired: "Habit rejected. It will not become active and will not be proposed again.",
 };
+
+/** The exact badge a proposed habit carries. */
+export const HABIT_BADGE = "[HABIT · ALL PROJECTS]";
+const HABIT_SENTENCE = "Approving this shows it to every one of your agents at session_start, in every project of this memory.";
+const SOURCE_LABELS: Record<string, string> = {
+  correction_cluster: "same rule approved in several projects",
+  state_pattern: "same blocker on several projects' state cards",
+  review_decision: "you rejected the same proposal repeatedly",
+  agent_proposal: "proposed by an agent",
+};
+
+function habitItem(h: HabitReviewItem, csrf: string): string {
+  const fields = hidden("id", h.id) + hidden("csrf", csrf);
+  const why = h.sources.map((s) => SOURCE_LABELS[s] ?? s).join("; ");
+  return `<section class="p global habit" data-kind="habit">` +
+    `<p class="badge" data-scope="habit">${esc(HABIT_BADGE)}</p><p class="warn">${esc(HABIT_SENTENCE)}</p>` +
+    `<p class="meta">observed on ${esc(h.observedDays)} distinct day/project pair${h.observedDays === 1 ? "" : "s"} · cites ${esc(h.cites)} records · proposed ${esc(h.created)}</p>` +
+    `<p class="rule">${esc(h.do)}</p>` +
+    (why ? `<p class="why"><strong>Why proposed:</strong> ${esc(why)}</p>` : "") +
+    `<p class="id">${esc(h.id)}</p>` +
+    `<div class="acts">` +
+    `<form method="post" action="/review/habit/approve">${fields}<button type="submit">Approve habit</button></form>` +
+    `<form method="post" action="/review/habit/reject">${fields}<button type="submit" class="reject">Reject habit</button></form>` +
+    `</div></section>`;
+}
+
+function habitsBlock(habits: HabitReviewItem[] | undefined, csrf: string): string {
+  if (!habits || habits.length === 0) return "";
+  const n = habits.length;
+  return `<h2>Proposed habits</h2>` +
+    `<p>${n} habit${n === 1 ? " was" : "s were"} found by counting what repeats across your projects (no AI judgment). ` +
+    `None is active until you approve it.</p>` +
+    habits.map((h) => habitItem(h, csrf)).join("");
+}
 
 export function noticeKey(v: unknown): string | undefined {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(NOTICES, v) ? v : undefined;
@@ -127,11 +178,12 @@ export function reviewListPage(v: ReviewListView): string {
     `<p class="note">Signed in with ${esc(v.account)} · memory <strong>${esc(v.uid)}</strong></p>` +
     (key ? `<div class="${key === "gone" || key === "failed" || key === "unavailable" ? "err" : "ok"}" role="status" data-notice="${esc(key)}">${esc(NOTICES[key])}</div>` : "") +
     (n === 0
-      ? `<p>Nothing is waiting for your review.</p>`
+      ? (v.habits && v.habits.length > 0 ? `<p>No corrections are waiting for your review.</p>` : `<p>Nothing is waiting for your review.</p>`)
       : `<p>${n} proposed correction${n === 1 ? " is" : "s are"} waiting, oldest first. An approved correction is loaded by every one of your agents at session_start; ` +
         `a p0 shows up under HARD RULES. Read it in full: what you see is exactly what approving activates.</p>` +
         v.items.map((it) => item(it, v.csrf)).join("")) +
     (v.hidden > 0 ? `<p class="note">${esc(v.hidden)} more waiting. Approve or reject these to see them.</p>` : "") +
+    habitsBlock(v.habits, v.csrf) +
     (v.incomplete > 0
       ? `<p class="note">${esc(v.incomplete)} other capture${v.incomplete === 1 ? "" : "s"} cannot be approved as ${v.incomplete === 1 ? "it stands" : "they stand"}: ` +
         `ask your agent to re-submit ${v.incomplete === 1 ? "it" : "them"} with a rule (at most 200 characters), a why (at most 600) and applies_when (at most 8 entries of at most 60 characters). They expire after 14 days.</p>`
