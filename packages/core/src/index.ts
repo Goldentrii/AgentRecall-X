@@ -461,8 +461,24 @@ export {
   CRAFT_INGEST_SUMMARY_SCHEMA,
   CRAFT_OUTBOX_MAX_BYTES,
   CRAFT_LESSON_MAX_CHARS,
+  // Wave 4 — safe-mode automatic consumption (ar hook-end)
+  resolveCraftOutboxPath,
+  autoIngestCraftOutbox,
+  CRAFT_AR_OUTBOX_FILENAME,
+  CRAFT_AUTO_INGEST_MAX_TAIL_BYTES,
+  CRAFT_AUTO_INGEST_MAX_LINES,
+  CRAFT_AUTO_INGEST_MAX_NEW_WRITES,
+  CRAFT_AUTO_INGEST_DEADLINE_MS,
+  CRAFT_AUTO_INGEST_LOCK_MAX_WAIT_MS,
 } from "./tools-logic/ingest-craft.js";
-export type { IngestCraftSummary, IngestCraftOptions, CraftOutboxType } from "./tools-logic/ingest-craft.js";
+export type {
+  IngestCraftSummary,
+  IngestCraftOptions,
+  CraftOutboxType,
+  CraftEnv,
+  CraftAutoIngestStatus,
+  CraftAutoIngestResult,
+} from "./tools-logic/ingest-craft.js";
 export { craftIngestDir, craftIngestConsumedPath, CRAFT_INGEST_DIRNAME } from "./storage/paths.js";
 
 // Helpers

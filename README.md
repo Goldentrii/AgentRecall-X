@@ -373,6 +373,14 @@ ar bootstrap                # find git repos, Claude AutoMemory, CLAUDE.md (read
 ar bootstrap --import       # import what it found (secrets are skipped)
 ```
 
+**agent-craft outbox (`ar corrections ingest-craft <outbox> [--json] [--trust-independent-verifier]`).**
+- By default every outbox line is weak evidence: deliveries become `craft-dispatch:`, and every violation becomes `craft-self-report:`, even when the line says `independent: true`. `premise_error` lessons only go to the pending pool for your review.
+- `--trust-independent-verifier` records lines with `independent: true` as adjudicated `craft-independent-verifier:` evidence. It trusts the whole file at once, so it should only be run by a person, or by your own eval script, on an outbox you trust. No env var, config key, MCP parameter or outbox field can turn trust on.
+- `ar hook-end` reads the outbox automatically in safe mode (never trusted). It looks for the file in this order: `AGENT_CRAFT_AR_OUTBOX_PATH`, then `$AGENT_CRAFT_HOME/ar-outbox.jsonl`, then `~/.agent-craft/ar-outbox.jsonl`.
+- Each automatic run reads at most the last 1 MiB and the last 4000 lines, makes at most 200 new writes, stops after 3 s, and waits at most 1.5 s for the lock. Lines left over are picked up next session.
+- The outbox file itself is never modified. Symlinks and directories are skipped, and hook-end's stdout and exit code do not change. Set `AGENT_RECALL_CRAFT_AUTO_INGEST=0` to turn automatic reading off.
+- Known limit: an agent that can run shell commands can still run this command with the flag itself. This layer only closes the MCP-tool path and the automatic path.
+
 ---
 
 <p align="center">

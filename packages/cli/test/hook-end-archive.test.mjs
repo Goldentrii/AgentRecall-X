@@ -19,8 +19,13 @@ const TEST_ROOT = path.join(os.tmpdir(), "ar-hookend-test-" + Date.now());
 /** Run the CLI with the given args, piping `stdin` in, resolving with {code,stdout,stderr}. */
 function runHook(args, stdin) {
   return new Promise((resolve) => {
+    // Wave 4: hook-end auto-consumes the agent-craft outbox. Point it at a path
+    // that never exists so these tests can never read a real ~/.agent-craft.
+    const env = { ...process.env, AGENT_CRAFT_AR_OUTBOX_PATH: path.join(TEST_ROOT, "no-such-craft-outbox.jsonl") };
+    delete env.AGENT_CRAFT_HOME;
     const child = spawn("node", [CLI, "--root", TEST_ROOT, ...args], {
       stdio: ["pipe", "pipe", "pipe"],
+      env,
     });
     let stdout = "";
     let stderr = "";

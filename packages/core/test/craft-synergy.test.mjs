@@ -15,6 +15,13 @@
  *      pending pool (active rule set unchanged); bad lines + unknown rules are
  *      counted and skipped; a second run is all duplicates with ledgers unchanged;
  *      the outbox is never modified; > 5 MB throws.
+ *   6. Wave 4 trust gate: independent:true is honoured ONLY with
+ *      trustIndependentVerifier; untrusted / trusted / repeated run sequences;
+ *      consumed-row audit fields.
+ *   7. Wave 4 bounded reads (maxTailBytes / maxLines / maxNewWrites / deadlineMs),
+ *      resolveCraftOutboxPath priority, autoIngestCraftOutbox statuses (always an
+ *      explicit env object — never process.env).
+ *   8. Wave 4 phantom basis: craft self-report recurrences never make a rule "failing".
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -45,6 +52,11 @@ import {
   validateCraftOutboxLine,
   craftIngestConsumedPath,
   CRAFT_OUTBOX_MAX_BYTES,
+  resolveCraftOutboxPath,
+  autoIngestCraftOutbox,
+  CRAFT_AR_OUTBOX_FILENAME,
+  diagnosePhantomRules,
+  OWNER_RECORRECTION_PREFIX,
 } from "../dist/index.js";
 
 function mkRoot(prefix) {
@@ -389,8 +401,11 @@ describe("ingestCraftOutbox (v3.6.1)", () => {
       try {
         const s1 = await ingestCraftOutbox(outbox);
         assert.equal(s1.delivered, 2);
-        assert.equal(s1.violated_weak, 3);
-        assert.equal(s1.violated_adjudicated, 1);
+        // Wave 4 trust gate: untrusted call → e3 (independent:true) is downgraded to a self-report.
+        assert.equal(s1.violated_weak, 4);
+        assert.equal(s1.violated_adjudicated, 0);
+        assert.equal(s1.independent_downgraded, 1);
+        assert.equal(s1.trust_independent_verifier, false);
         assert.equal(s1.pending_proposals, 1);
         assert.equal(s1.duplicates, 1);
         assert.equal(s1.invalid, 5, JSON.stringify(s1.invalid_reasons));
@@ -407,14 +422,14 @@ describe("ingestCraftOutbox (v3.6.1)", () => {
         const alphaEv = readOutcomeEventsByCorrection("alpha").get(ALPHA_RULE.id) ?? [];
         const simple = (evs) => evs.map((e) => `${e.kind}|${e.evidence}`).sort();
         assert.deepEqual(simple(alphaEv), [
-          "recurred|craft-independent-verifier:s1",
+          "recurred|craft-self-report:s1",
           "recurred|craft-self-report:s2",
           "recurred|craft-self-report:s3",
           "retrieved|craft-dispatch:s1",
         ]);
         assert.deepEqual(
           alphaEv.map((e) => classifyEvent(e)).sort(),
-          ["recurred_selfreport", "recurred_selfreport", "recurred_verified", "surfaced"],
+          ["recurred_selfreport", "recurred_selfreport", "recurred_selfreport", "surfaced"],
         );
         const userEv = readOutcomeEventsByCorrection(USER_SCOPE_PROJECT).get(USER_RULE.id) ?? [];
         assert.deepEqual(simple(userEv), ["recurred|craft-self-report:s2", "retrieved|craft-dispatch:s1"]);
@@ -477,7 +492,11 @@ describe("ingestCraftOutbox (v3.6.1)", () => {
         line({ event_id: "a3", type: "premise_error", sop_id: "q1", project: "alpha", lesson: LESSON }),
       ].join("\n"), "utf-8");
       const s1 = await ingestCraftOutbox(outbox);
-      assert.deepEqual([s1.delivered, s1.violated_adjudicated, s1.pending_proposals, s1.duplicates], [1, 1, 1, 0]);
+      // Wave 4 trust gate: untrusted → the independent:true line is a (downgraded) self-report.
+      assert.deepEqual(
+        [s1.delivered, s1.violated_adjudicated, s1.violated_weak, s1.independent_downgraded, s1.pending_proposals, s1.duplicates],
+        [1, 0, 1, 1, 1, 0],
+      );
       const userLedger = path.join(root, "user", "corrections", "_outcomes.jsonl");
       const n = countLines(userLedger);
       const s2 = await ingestCraftOutbox(outbox);
@@ -506,6 +525,458 @@ describe("ingestCraftOutbox (v3.6.1)", () => {
       fs.writeFileSync(big, Buffer.alloc(CRAFT_OUTBOX_MAX_BYTES + 1, 0x20));
       await assert.rejects(ingestCraftOutbox(big), /outbox too large/);
       assert.equal(fs.existsSync(path.join(root, "craft-ingest")), false);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. Wave 4 — trust gate
+// ---------------------------------------------------------------------------
+function alphaEvidence() {
+  return (readOutcomeEventsByCorrection("alpha").get(ALPHA_RULE.id) ?? []).map((e) => `${e.kind}|${e.evidence}`).sort();
+}
+
+function alphaLedgerPath(root) {
+  return path.join(root, "projects", "alpha", "corrections", "_outcomes.jsonl");
+}
+
+function readConsumedRows(p) {
+  try {
+    return fs.readFileSync(p, "utf-8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
+function snapshotBytes(p) {
+  return fs.readFileSync(p);
+}
+
+const sumEvents = (c) => c.buckets.reduce((n, b) => n + b.recorrection_events, 0);
+
+/** 6 ordinary surfaced sessions so computeLearningCurve({bucketSize:3,minSessions:3}) is sufficient. */
+async function seedSurfacedSessions() {
+  for (let i = 1; i <= 6; i++) {
+    await recordOutcome({
+      correction_id: ALPHA_RULE.id,
+      project: "alpha",
+      kind: "retrieved",
+      at: `2026-11-${String(i + 1).padStart(2, "0")}T09:00:00Z`,
+      session_id: `sess-${i}`,
+    });
+  }
+}
+
+const INDEP_VIOLATED = () =>
+  line({ event_id: "t1", type: "violated", sop_id: "trust1", rule_id: ALPHA_RULE.id, scope: "project", project: "alpha", independent: true });
+
+describe("ingestCraftOutbox — Wave 4 trust gate", () => {
+  it("untrusted (default): independent:true lands as craft-self-report and leaves the learning curve deep-equal", async () => {
+    await inRoot("ar-craft-trust1-", async (root) => {
+      await seed();
+      await seedSurfacedSessions();
+      const before = computeLearningCurve({ bucketSize: 3, minSessions: 3 });
+      assert.equal(before.sufficient, true);
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, INDEP_VIOLATED() + "\n", "utf-8");
+      const bytes = snapshotBytes(outbox);
+
+      const s = await ingestCraftOutbox(outbox);
+      assert.equal(s.violated_adjudicated, 0);
+      assert.equal(s.violated_weak, 1);
+      assert.equal(s.independent_downgraded, 1);
+      assert.equal(s.trust_independent_verifier, false);
+      assert.deepEqual(alphaEvidence().filter((e) => e.startsWith("recurred")), ["recurred|craft-self-report:trust1"]);
+      assert.ok(!alphaEvidence().some((e) => e.includes(CRAFT_INDEPENDENT_VERIFIER_PREFIX)), "no adjudicated evidence without trust");
+      assert.deepEqual(computeLearningCurve({ bucketSize: 3, minSessions: 3 }), before);
+
+      // explicit false behaves exactly like the default
+      const s2 = await ingestCraftOutbox(outbox, { trustIndependentVerifier: false });
+      assert.equal(s2.duplicates, 1);
+      assert.equal(s2.trust_independent_verifier, false);
+      assert.ok(snapshotBytes(outbox).equals(bytes));
+    });
+  });
+
+  it("untrusted → trusted → trusted: the trusted run adds exactly ONE adjudicated event, the third is all duplicates", async () => {
+    await inRoot("ar-craft-trust2-", async (root) => {
+      await seed();
+      await seedSurfacedSessions();
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, INDEP_VIOLATED() + "\n", "utf-8");
+      const bytes = snapshotBytes(outbox);
+      const ledger = alphaLedgerPath(root);
+
+      const s1 = await ingestCraftOutbox(outbox);
+      assert.deepEqual([s1.violated_weak, s1.violated_adjudicated, s1.independent_downgraded], [1, 0, 1]);
+      const curve1 = computeLearningCurve({ bucketSize: 3, minSessions: 3 });
+      const n1 = countLines(ledger);
+
+      const s2 = await ingestCraftOutbox(outbox, { trustIndependentVerifier: true });
+      assert.equal(s2.trust_independent_verifier, true);
+      assert.deepEqual([s2.violated_weak, s2.violated_adjudicated, s2.independent_downgraded, s2.duplicates], [0, 1, 0, 0]);
+      assert.equal(countLines(ledger), n1 + 1, "exactly one adjudicated event appended");
+      assert.deepEqual(alphaEvidence().filter((e) => e.startsWith("recurred")), [
+        "recurred|craft-independent-verifier:trust1",
+        "recurred|craft-self-report:trust1",
+      ]);
+      const curve2 = computeLearningCurve({ bucketSize: 3, minSessions: 3 });
+      assert.equal(sumEvents(curve2), sumEvents(curve1) + 1, "adjudicated recurrence count +1");
+
+      const n2 = countLines(ledger);
+      const s3 = await ingestCraftOutbox(outbox, { trustIndependentVerifier: true });
+      assert.equal(s3.duplicates, 1);
+      assert.equal(s3.violated_weak + s3.violated_adjudicated, 0);
+      assert.equal(countLines(ledger), n2);
+
+      // Consumed rows of the claimed-independent line carry the audit fields.
+      const rows = readConsumedRows(craftIngestConsumedPath());
+      assert.equal(rows.length, 2);
+      const self = rows.find((r) => r.key.endsWith("|self"));
+      const indep = rows.find((r) => r.key.endsWith("|independent"));
+      assert.equal(self.claimed_independent, true);
+      assert.equal(self.trusted, false);
+      assert.equal(indep.claimed_independent, true);
+      assert.equal(indep.trusted, true);
+      assert.ok(snapshotBytes(outbox).equals(bytes));
+    });
+  });
+
+  it("trusted → untrusted: the untrusted re-run does NOT add a weak event on top of the adjudicated one", async () => {
+    await inRoot("ar-craft-trust3-", async (root) => {
+      await seed();
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, [
+        INDEP_VIOLATED(),
+        line({ event_id: "t2", type: "violated", sop_id: "trust2", rule_id: ALPHA_RULE.id, scope: "project", project: "alpha" }),
+      ].join("\n") + "\n", "utf-8");
+      const ledger = alphaLedgerPath(root);
+
+      const s1 = await ingestCraftOutbox(outbox, { trustIndependentVerifier: true });
+      assert.deepEqual([s1.violated_adjudicated, s1.violated_weak, s1.independent_downgraded], [1, 1, 0]);
+      assert.deepEqual(alphaEvidence(), ["recurred|craft-independent-verifier:trust1", "recurred|craft-self-report:trust2"]);
+      const n = countLines(ledger);
+
+      const s2 = await ingestCraftOutbox(outbox);
+      assert.equal(s2.duplicates, 2);
+      assert.deepEqual([s2.violated_adjudicated, s2.violated_weak, s2.independent_downgraded], [0, 0, 0]);
+      assert.equal(countLines(ledger), n);
+
+      // The genuine self-report line carries no claimed_independent/trusted fields.
+      const rows = readConsumedRows(craftIngestConsumedPath());
+      const plain = rows.find((r) => r.sop_id === "trust2");
+      assert.equal("claimed_independent" in plain, false);
+      assert.equal("trusted" in plain, false);
+      const claimed = rows.find((r) => r.sop_id === "trust1");
+      assert.deepEqual([claimed.claimed_independent, claimed.trusted], [true, true]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. Wave 4 — bounded reads, path resolution, automatic consumption
+// ---------------------------------------------------------------------------
+/** N delivered lines of IDENTICAL byte length (sop ids b01..bNN), LF-terminated. */
+function equalLengthDeliveredLines(n) {
+  const lines = [];
+  for (let i = 1; i <= n; i++) {
+    lines.push(line({ event_id: `b${String(i).padStart(2, "0")}`, type: "delivered", sop_id: `b${String(i).padStart(2, "0")}`, rule_id: ALPHA_RULE.id, scope: "project", project: "alpha" }));
+  }
+  const lens = new Set(lines.map((l) => Buffer.byteLength(l + "\n")));
+  assert.equal(lens.size, 1, "fixture lines must share one byte length");
+  return { text: lines.join("\n") + "\n", lineBytes: [...lens][0] };
+}
+
+function deliveredSops() {
+  return alphaEvidence().filter((e) => e.startsWith("retrieved|craft-dispatch:")).map((e) => e.slice("retrieved|craft-dispatch:".length)).sort();
+}
+
+describe("ingestCraftOutbox — Wave 4 bounded reads", () => {
+  it("maxTailBytes < file size: only the trailing complete lines; the cut first line is not invalid", async () => {
+    await inRoot("ar-craft-tail1-", async (root) => {
+      await seed();
+      const { text, lineBytes } = equalLengthDeliveredLines(10);
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, text, "utf-8");
+      const bytes = snapshotBytes(outbox);
+      const s = await ingestCraftOutbox(outbox, { maxTailBytes: 3 * lineBytes + 5 });
+      assert.equal(s.truncated_tail, true);
+      assert.equal(s.invalid, 0, JSON.stringify(s.invalid_reasons));
+      assert.equal(s.lines_total, 3);
+      assert.equal(s.delivered, 3);
+      assert.deepEqual(deliveredSops(), ["b08", "b09", "b10"]);
+      assert.ok(snapshotBytes(outbox).equals(bytes));
+    });
+  });
+
+  it("a tail window that starts exactly on a line boundary drops no line", async () => {
+    await inRoot("ar-craft-tail2-", async (root) => {
+      await seed();
+      const { text, lineBytes } = equalLengthDeliveredLines(10);
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, text, "utf-8");
+      const s = await ingestCraftOutbox(outbox, { maxTailBytes: 3 * lineBytes });
+      assert.equal(s.truncated_tail, true);
+      assert.equal(s.invalid, 0);
+      assert.equal(s.lines_total, 3);
+      assert.deepEqual(deliveredSops(), ["b08", "b09", "b10"]);
+    });
+  });
+
+  it("maxTailBytes >= file size reads the whole file (truncated_tail false)", async () => {
+    await inRoot("ar-craft-tail3-", async (root) => {
+      await seed();
+      const { text } = equalLengthDeliveredLines(4);
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, text, "utf-8");
+      const s = await ingestCraftOutbox(outbox, { maxTailBytes: Buffer.byteLength(text) });
+      assert.equal(s.truncated_tail, false);
+      assert.equal(s.delivered, 4);
+    });
+  });
+
+  it("maxLines processes only the last N lines", async () => {
+    await inRoot("ar-craft-maxlines-", async (root) => {
+      await seed();
+      const { text } = equalLengthDeliveredLines(10);
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, text, "utf-8");
+      const s = await ingestCraftOutbox(outbox, { maxLines: 2 });
+      assert.equal(s.lines_total, 2);
+      assert.equal(s.delivered, 2);
+      assert.deepEqual(deliveredSops(), ["b09", "b10"]);
+    });
+  });
+
+  it("maxNewWrites stops early (deferred_budget > 0); the next run picks up the rest with no double write", async () => {
+    await inRoot("ar-craft-budget-", async (root) => {
+      await seed();
+      const { text } = equalLengthDeliveredLines(10);
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, text, "utf-8");
+      const s1 = await ingestCraftOutbox(outbox, { maxNewWrites: 3 });
+      assert.equal(s1.delivered, 3);
+      assert.ok(s1.deferred_budget > 0);
+      assert.equal(s1.deferred_budget, 7);
+      assert.equal(countLines(craftIngestConsumedPath()), 3, "deferred lines are NOT consumed");
+
+      const s2 = await ingestCraftOutbox(outbox);
+      assert.equal(s2.delivered, 7);
+      assert.equal(s2.duplicates, 3);
+      assert.equal(s2.deferred_budget, 0);
+      const sops = deliveredSops();
+      assert.equal(sops.length, 10);
+      assert.equal(new Set(sops).size, 10, "every line written exactly once");
+      assert.equal(countLines(alphaLedgerPath(root)), 10);
+    });
+  });
+
+  it("deadlineMs 0 writes nothing and defers every line", async () => {
+    await inRoot("ar-craft-deadline-", async (root) => {
+      await seed();
+      const { text } = equalLengthDeliveredLines(5);
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, text, "utf-8");
+      const s = await ingestCraftOutbox(outbox, { deadlineMs: 0 });
+      assert.equal(s.delivered, 0);
+      assert.equal(s.deferred_budget, 5);
+      assert.equal(countLines(alphaLedgerPath(root)), 0);
+      assert.equal(countLines(craftIngestConsumedPath()), 0);
+    });
+  });
+
+  it("without any bound a > 5 MB outbox still throws (and a tail bound reads it)", async () => {
+    await inRoot("ar-craft-big-", async (root) => {
+      await seed();
+      const { text, lineBytes } = equalLengthDeliveredLines(3);
+      const big = path.join(root, "big.jsonl");
+      const pad = Buffer.alloc(CRAFT_OUTBOX_MAX_BYTES, 0x20);
+      fs.writeFileSync(big, Buffer.concat([pad, Buffer.from("\n" + text, "utf-8")]));
+      await assert.rejects(ingestCraftOutbox(big), /outbox too large/);
+      await assert.rejects(ingestCraftOutbox(big, { maxLines: 1, maxNewWrites: 1, deadlineMs: 10_000 }), /outbox too large/);
+      assert.equal(fs.existsSync(path.join(root, "craft-ingest")), false);
+      const s = await ingestCraftOutbox(big, { maxTailBytes: 3 * lineBytes });
+      assert.equal(s.truncated_tail, true);
+      assert.equal(s.delivered, 3);
+    });
+  });
+});
+
+describe("resolveCraftOutboxPath — Wave 4 (explicit env objects only)", () => {
+  const base = path.join(tmpdir(), "ar-craft-resolve-fixture");
+
+  it("1. AGENT_CRAFT_AR_OUTBOX_PATH wins over AGENT_CRAFT_HOME and HOME", () => {
+    const explicit = path.join(base, "custom", "box.jsonl");
+    const p = resolveCraftOutboxPath({ AGENT_CRAFT_AR_OUTBOX_PATH: explicit, AGENT_CRAFT_HOME: path.join(base, "ch"), HOME: path.join(base, "home") });
+    assert.equal(p, path.resolve(explicit));
+  });
+
+  it("2. AGENT_CRAFT_HOME/ar-outbox.jsonl when the explicit path is empty", () => {
+    const p = resolveCraftOutboxPath({ AGENT_CRAFT_AR_OUTBOX_PATH: "", AGENT_CRAFT_HOME: path.join(base, "ch"), HOME: path.join(base, "home") });
+    assert.equal(p, path.resolve(base, "ch", CRAFT_AR_OUTBOX_FILENAME));
+    assert.equal(CRAFT_AR_OUTBOX_FILENAME, "ar-outbox.jsonl");
+  });
+
+  it("3. HOME/.agent-craft/ar-outbox.jsonl when both are unset or empty/blank", () => {
+    const p = resolveCraftOutboxPath({ AGENT_CRAFT_AR_OUTBOX_PATH: "", AGENT_CRAFT_HOME: "   ", HOME: path.join(base, "home") });
+    assert.equal(p, path.resolve(base, "home", ".agent-craft", "ar-outbox.jsonl"));
+    const q = resolveCraftOutboxPath({ HOME: path.join(base, "home") });
+    assert.equal(q, p);
+  });
+});
+
+describe("autoIngestCraftOutbox — Wave 4 (explicit env objects only)", () => {
+  function envFor(outbox, extra = {}) {
+    return { AGENT_CRAFT_AR_OUTBOX_PATH: outbox, ...extra };
+  }
+
+  it("takes at most one parameter (no trust parameter can exist)", () => {
+    assert.ok(autoIngestCraftOutbox.length <= 1, `arity ${autoIngestCraftOutbox.length}`);
+  });
+
+  it("disabled: AGENT_RECALL_CRAFT_AUTO_INGEST=0 does nothing", async () => {
+    await inRoot("ar-craft-auto-disabled-", async (root) => {
+      await seed();
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, equalLengthDeliveredLines(2).text, "utf-8");
+      const r = await autoIngestCraftOutbox(envFor(outbox, { AGENT_RECALL_CRAFT_AUTO_INGEST: "0" }));
+      assert.equal(r.status, "disabled");
+      assert.equal(countLines(alphaLedgerPath(root)), 0);
+      assert.equal(fs.existsSync(path.join(root, "craft-ingest")), false);
+    });
+  });
+
+  it("no-outbox: missing path → no-outbox and no craft-ingest directory is created", async () => {
+    await inRoot("ar-craft-auto-none-", async (root) => {
+      const outbox = path.join(root, "nope", "ar-outbox.jsonl");
+      const r = await autoIngestCraftOutbox(envFor(outbox));
+      assert.equal(r.status, "no-outbox");
+      assert.equal(r.outbox, path.resolve(outbox));
+      assert.equal(fs.existsSync(path.join(root, "craft-ingest")), false);
+    });
+  });
+
+  it("empty: zero-byte outbox", async () => {
+    await inRoot("ar-craft-auto-empty-", async (root) => {
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, "");
+      const r = await autoIngestCraftOutbox(envFor(outbox));
+      assert.equal(r.status, "empty");
+      assert.equal(fs.existsSync(path.join(root, "craft-ingest")), false);
+    });
+  });
+
+  it("skipped: the path is a directory", async () => {
+    await inRoot("ar-craft-auto-dir-", async (root) => {
+      const dir = path.join(root, "outbox-dir");
+      fs.mkdirSync(dir);
+      const r = await autoIngestCraftOutbox(envFor(dir));
+      assert.equal(r.status, "skipped");
+    });
+  });
+
+  it("ingested: a valid outbox is consumed untrusted; the outbox is byte-identical afterwards", async () => {
+    await inRoot("ar-craft-auto-ok-", async (root) => {
+      await seed();
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, equalLengthDeliveredLines(2).text, "utf-8");
+      const bytes = snapshotBytes(outbox);
+      const r = await autoIngestCraftOutbox(envFor(outbox));
+      assert.equal(r.status, "ingested");
+      assert.equal(r.summary.delivered, 2);
+      assert.equal(r.summary.trust_independent_verifier, false);
+      const r2 = await autoIngestCraftOutbox(envFor(outbox));
+      assert.equal(r2.status, "ingested");
+      assert.equal(r2.summary.duplicates, 2);
+      assert.ok(snapshotBytes(outbox).equals(bytes));
+    });
+  });
+
+  it("garbage content never throws and is counted invalid", async () => {
+    await inRoot("ar-craft-auto-garbage-", async (root) => {
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, "garbage\n{not json\n\u0000\u0001binary\n");
+      const r = await autoIngestCraftOutbox(envFor(outbox));
+      assert.equal(r.status, "ingested");
+      assert.equal(r.summary.invalid, 3);
+      assert.equal(r.summary.failed, 0);
+    });
+  });
+
+  it("a claimed-independent line only ever produces craft-self-report evidence", async () => {
+    await inRoot("ar-craft-auto-indep-", async (root) => {
+      await seed();
+      const outbox = path.join(root, "outbox.jsonl");
+      fs.writeFileSync(outbox, INDEP_VIOLATED() + "\n", "utf-8");
+      // Even a hostile env carrying "trust-looking" keys cannot enable trust.
+      const r = await autoIngestCraftOutbox(envFor(outbox, {
+        AGENT_RECALL_TRUST_INDEPENDENT_VERIFIER: "1",
+        AGENT_CRAFT_TRUST_INDEPENDENT_VERIFIER: "1",
+      }));
+      assert.equal(r.status, "ingested");
+      assert.equal(r.summary.violated_adjudicated, 0);
+      assert.equal(r.summary.violated_weak, 1);
+      assert.equal(r.summary.independent_downgraded, 1);
+      assert.equal(r.summary.trust_independent_verifier, false);
+      assert.deepEqual(alphaEvidence(), ["recurred|craft-self-report:trust1"]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. Wave 4 — phantom / Rule Health recurrence basis
+// ---------------------------------------------------------------------------
+describe("diagnosePhantomRules — craft self-reports are not failures (Wave 4)", () => {
+  const at = (d) => `2026-11-${d}T10:00:00Z`;
+
+  it("delivered + only craft-self-report recurrences → holding, no rewrite_hint; an ordinary recurrence then flips it to failing", async () => {
+    await inRoot("ar-craft-phantom1-", async () => {
+      await writeCorrection("alpha", { ...ALPHA_RULE });
+      await recordOutcome({ correction_id: ALPHA_RULE.id, project: "alpha", kind: "retrieved", at: at("05"), session_id: "s1" });
+      await recordOutcome({
+        correction_id: ALPHA_RULE.id, project: "alpha", kind: "recurred", at: at("06"),
+        evidence: `${CRAFT_SELF_REPORT_PREFIX}sopA`, session_id: "craft:sopA",
+      });
+      // Raw on-disk counter still counts the self-report (recomputeCorrectionCounters untouched).
+      assert.equal(readCorrections("alpha").find((r) => r.id === ALPHA_RULE.id).recurrence_count, 1);
+
+      const d1 = diagnosePhantomRules();
+      const f1 = d1.phantoms.find((p) => p.id === ALPHA_RULE.id);
+      assert.ok(!f1 || f1.kind !== "failing", JSON.stringify(f1));
+      assert.ok(!f1 || !f1.rewrite_hint);
+      assert.ok(!d1.phantoms.some((p) => p.kind === "failing"));
+      assert.equal(d1.health.failing, 0);
+      assert.equal(d1.health.holding, 1);
+
+      await recordOutcome({
+        correction_id: ALPHA_RULE.id, project: "alpha", kind: "recurred", at: at("07"),
+        evidence: `${OWNER_RECORRECTION_PREFIX} owner restated the rule`, session_id: "s2",
+      });
+      assert.equal(readCorrections("alpha").find((r) => r.id === ALPHA_RULE.id).recurrence_count, 2);
+      const d2 = diagnosePhantomRules();
+      const f2 = d2.phantoms.find((p) => p.id === ALPHA_RULE.id);
+      assert.equal(f2.kind, "failing");
+      assert.ok(f2.rewrite_hint && f2.rewrite_hint.length > 10);
+      assert.equal(f2.recurrence_count, 2, "finding reports the raw on-disk count");
+      assert.equal(d2.health.failing, 1);
+      assert.equal(d2.health.holding, 0);
+    });
+  });
+
+  it("a craft-independent-verifier recurrence alone → failing", async () => {
+    await inRoot("ar-craft-phantom2-", async () => {
+      await writeCorrection("alpha", { ...ALPHA_RULE });
+      await recordOutcome({ correction_id: ALPHA_RULE.id, project: "alpha", kind: "retrieved", at: at("05"), session_id: "s1" });
+      await recordOutcome({
+        correction_id: ALPHA_RULE.id, project: "alpha", kind: "recurred", at: at("06"),
+        evidence: `${CRAFT_INDEPENDENT_VERIFIER_PREFIX}sopB`, session_id: "craft:sopB",
+      });
+      const d = diagnosePhantomRules();
+      const f = d.phantoms.find((p) => p.id === ALPHA_RULE.id);
+      assert.equal(f.kind, "failing");
+      assert.ok(f.rewrite_hint);
+      assert.equal(d.health.failing, 1);
+      assert.equal(readCorrections("alpha").find((r) => r.id === ALPHA_RULE.id).recurrence_count, 1);
     });
   });
 });

@@ -5,7 +5,8 @@
  * either never reaches agents or fails to change behavior when surfaced.
  *
  * Five deterministic subclasses (Fable 5.2 §4.4):
- *   - "failing"          : surfaced (`retrieved_count >= 1`) yet has recurrence (`recurrence_count >= 1`).
+ *   - "failing"          : surfaced (`retrieved_count >= 1`) yet has recurrence (effective recurrence >= 1 —
+ *                          see RECURRENCE BASIS below; craft self-reports do not count).
  *                          Emits a concrete `rewrite_hint` (never auto-demotes or overwrites!).
  *   - "undelivered"      : active on disk with `retrieved_count === 0` (never surfaced yet, or P1 never pulled).
  *   - "truncated_legacy" : pre-3.5.4 record whose raw `rule` was cut at <= 100 chars while `fullRuleOf` is longer.
@@ -18,9 +19,23 @@
  * list on hosted /review ("Rules flagged for review") and the count on /connect, and rewrites, re-approves or retracts.
  *
  * Also computes the 3-column Rule Health summary shown on `/connect`:
- *   - `holding`     : surfaced >= 1 time, 0 recurrences
- *   - `failing`     : surfaced >= 1 time, >= 1 recurrence
+ *   - `holding`     : surfaced >= 1 time, 0 (effective) recurrences
+ *   - `failing`     : surfaced >= 1 time, >= 1 (effective) recurrence
  *   - `undelivered` : 0 retrievals so far
+ *
+ * RECURRENCE BASIS (v3.6.1 Wave 4). The on-disk `recurrence_count` is re-derived
+ * by recomputeCorrectionCounters, which adds one for EVERY `recurred` event —
+ * including agent-craft "craft-self-report:" events (a worker reporting its own
+ * violation; WEAK evidence, see heed-tiers.ts). Rule Health must not call a rule
+ * "failing" on that alone, so every judgement here (failing / holding / silent
+ * and the health summary) uses
+ *     effective recurrence = max(0, recurrence_count − #craft-self-report recurred events)
+ * counted from the outcomes ledger (one readOutcomeEventsByCorrection per scope).
+ * A rule whose only recurrences are craft self-reports is never "failing" and
+ * gets no rewrite_hint. Every other recurred source (session-end markers,
+ * dream-audit, owner-recorrection, craft-independent-verifier, …) counts exactly
+ * as before. The stored counters and recomputeCorrectionCounters are untouched;
+ * PhantomFinding.recurrence_count keeps reporting the raw on-disk value.
  *
  * Pure read over `getRoot()`. Never mutates files or creates directories; never throws.
  */
@@ -30,6 +45,7 @@ import { projectsRootDir, USER_SCOPE_PROJECT } from "../storage/paths.js";
 import { isValidProjectSlug } from "../storage/project.js";
 import {
   readActiveCorrections,
+  readOutcomeEventsByCorrection,
   displayRule,
   fullRuleOf,
   isStaleCorrection,
@@ -37,6 +53,7 @@ import {
   WHY_SEPARATOR,
   type CorrectionRecord,
 } from "../storage/corrections.js";
+import { CRAFT_SELF_REPORT_PREFIX } from "../storage/heed-tiers.js";
 
 export const SILENT_RETRIEVAL_FLOOR = 10;
 
@@ -220,19 +237,48 @@ function listScopes(): Array<{ scope: "user" | "project"; target: string; label:
   return out;
 }
 
+/**
+ * Per-rule count of `recurred` events whose evidence is a craft self-report,
+ * for one scope's ledger. Never throws (an unreadable ledger → empty map, i.e.
+ * the raw counters are used exactly as before).
+ */
+function craftSelfReportRecurrences(target: string): Map<string, number> {
+  const out = new Map<string, number>();
+  try {
+    for (const [id, events] of readOutcomeEventsByCorrection(target)) {
+      let n = 0;
+      for (const ev of events) {
+        if (ev.kind === "recurred" && (ev.evidence ?? "").toLowerCase().startsWith(CRAFT_SELF_REPORT_PREFIX)) n += 1;
+      }
+      if (n > 0) out.set(id, n);
+    }
+  } catch {
+    // degrade to raw counters
+  }
+  return out;
+}
+
+/** Effective recurrence: raw on-disk recurrence_count minus craft self-report recurrences, floored at 0. */
+function effectiveRecurrence(rec: CorrectionRecord, selfReports: Map<string, number>): number {
+  return Math.max(0, (rec.recurrence_count ?? 0) - (selfReports.get(rec.id) ?? 0));
+}
+
 function classifyOne(
   rec: CorrectionRecord,
   scope: "user" | "project",
   projectLabel: string,
   nowMs: number,
+  effRecurred: number,
 ): PhantomFinding | null {
   const retrieved = rec.retrieved_count ?? 0;
+  // Raw on-disk value — reported unchanged in every finding.
   const recurred = rec.recurrence_count ?? 0;
   const heeded = rec.heeded_count ?? 0;
   const shown = displayRule(rec);
   const full = fullRuleOf(rec);
 
   // Priority order: flagged > failing > truncated_legacy > stale > undelivered > silent
+  // Judgements use the EFFECTIVE recurrence (craft self-reports excluded).
   const flagged = ruleQualityFlag(rec);
   if (flagged) {
     return {
@@ -247,7 +293,7 @@ function classifyOne(
       rewrite_hint: RULE_QUALITY_FLAGS.find((r) => r.kind === flagged)!.hint,
     };
   }
-  if (retrieved >= 1 && recurred >= 1) {
+  if (retrieved >= 1 && effRecurred >= 1) {
     return {
       id: rec.id,
       scope,
@@ -296,7 +342,7 @@ function classifyOne(
       recurrence_count: recurred,
     };
   }
-  if (retrieved >= SILENT_RETRIEVAL_FLOOR && heeded === 0 && recurred === 0) {
+  if (retrieved >= SILENT_RETRIEVAL_FLOOR && heeded === 0 && effRecurred === 0) {
     return {
       id: rec.id,
       scope,
@@ -305,7 +351,7 @@ function classifyOne(
       rule: shown,
       kind: "silent",
       retrieved_count: retrieved,
-      recurrence_count: 0,
+      recurrence_count: recurred,
     };
   }
   return null;
@@ -317,19 +363,22 @@ export function diagnosePhantomRules(nowMs: number = Date.now()): PhantomDiagnos
 
   try {
     for (const s of listScopes()) {
-      for (const rec of readActiveCorrections(s.target)) {
+      const active = readActiveCorrections(s.target);
+      // One ledger read per scope (only when the scope has active rules).
+      const selfReports = active.length > 0 ? craftSelfReportRecurrences(s.target) : new Map<string, number>();
+      for (const rec of active) {
         health.total_active += 1;
-        const finding = classifyOne(rec, s.scope, s.label, nowMs);
+        const retrieved = rec.retrieved_count ?? 0;
+        const effRecurred = effectiveRecurrence(rec, selfReports);
+        const finding = classifyOne(rec, s.scope, s.label, nowMs, effRecurred);
         if (finding && RULE_QUALITY_FLAGS.some((r) => r.kind === finding.kind)) {
           // Flagged: counted once, here only (never also as holding/failing/undelivered).
           health.flagged! += 1;
           phantoms.push(finding);
           continue;
         }
-        const retrieved = rec.retrieved_count ?? 0;
-        const recurred = rec.recurrence_count ?? 0;
         if (retrieved === 0) health.undelivered += 1;
-        else if (recurred >= 1) health.failing += 1;
+        else if (effRecurred >= 1) health.failing += 1;
         else health.holding += 1;
         if (finding) phantoms.push(finding);
       }

@@ -1,7 +1,8 @@
 /**
  * ingest-craft.ts — v3.6.1 craft synergy: consume an agent-craft outbox
  * (`craft-outbox/v1` JSONL) into the AgentRecall corrections ledgers.
- * CLI surface: `ar corrections ingest-craft <outbox-path> [--json]`.
+ * CLI surface: `ar corrections ingest-craft <outbox-path> [--json] [--trust-independent-verifier]`.
+ * Automatic surface (Wave 4): `autoIngestCraftOutbox()`, called by `ar hook-end`.
  *
  * One outbox line = one JSON object:
  *   { schema: "craft-outbox/v1", event_id, ts, type, sop_id, rule_id, scope,
@@ -11,38 +12,63 @@
  *   delivered      rule_id must be an ACTIVE rule of the target ledger (scope
  *                  "user" → user-scope ledger; "project" → `project`). Records
  *                  one `retrieved` outcome, evidence "craft-dispatch:<sop_id>".
- *   violated       same target check; records one `recurred` outcome, evidence
- *                  "craft-independent-verifier:<sop_id>" ONLY when the line's
- *                  `independent` is strictly the boolean `true`, otherwise
- *                  "craft-self-report:<sop_id>" (missing / "true" / 1 / … are all
- *                  self-reports — the default path produces WEAK evidence only).
+ *   violated       same target check; records one `recurred` outcome. The
+ *                  EFFECTIVE tier is adjudicated ("craft-independent-verifier:")
+ *                  ONLY when BOTH (a) the line's `independent` is strictly the
+ *                  boolean `true` AND (b) THIS call was explicitly trusted
+ *                  (`trustIndependentVerifier: true`, which only the CLI flag
+ *                  `--trust-independent-verifier` sets). Otherwise the line is a
+ *                  self-report ("craft-self-report:<sop_id>", `violated_weak`); a
+ *                  line that CLAIMED independence but was not trusted is
+ *                  additionally counted in `independent_downgraded`.
  *   premise_error  `lesson` is staged into `project`'s PENDING pool
  *                  (stagePendingCorrection, channel "craft_premise"). It is never
  *                  written to the active ledger — Owner Gate.
  *
+ * TRUST GATE (Wave 4). The outbox is written by the very agent whose behaviour
+ * it reports, so `independent: true` is a CLAIM, not evidence. There is exactly
+ * ONE way to honour it: the explicit CLI flag. No env var, config key, MCP tool
+ * parameter or outbox field can enable trust, and `autoIngestCraftOutbox`'s
+ * signature has no trust parameter at all (it always passes `false`).
+ *
  * INVARIANTS
  *  - The outbox is UNTRUSTED input: every field is type/charset checked; a bad
  *    line is counted (`invalid`) and skipped, never thrown. Only a structural
- *    problem with the FILE itself (missing, not a regular file, > 5 MB) throws.
- *  - The outbox is opened READ-ONLY (one readFileSync) — never truncated/rewritten.
+ *    problem with the FILE itself (missing, not a regular file, > 5 MB without a
+ *    tail bound) throws.
+ *  - The outbox is opened READ-ONLY (one read) — never truncated/rewritten/deleted.
  *  - Ingest never creates, activates, retracts or rewrites a correction record's
  *    rule text: it only appends outcome events (whose counters recordOutcome
- *    re-derives) and pending rows.
+ *    re-derives) and pending rows. It never creates a project directory.
  *  - Idempotent: `<root>/craft-ingest/consumed.jsonl` holds consumed SEMANTIC
- *    keys — delivered/violated: type|sop_id|rule_id|independent;
+ *    keys — violated: violated|sop_id|rule_id|<EFFECTIVE tier: independent|self>
+ *    (a downgraded line shares the key of a genuine self-report);
+ *    delivered: delivered|sop_id|rule_id|<claimed tier> (unchanged — trust has
+ *    no effect on a delivery record, so it never re-keys one);
  *    premise_error: premise_error|sop_id|sha256(lesson). A key is appended only
  *    AFTER its ledger / pending write succeeded, so a crash mid-run re-processes
  *    (never loses) the remainder. Re-running the same outbox, or semantically
- *    repeated lines inside one outbox, count as `duplicates`.
+ *    repeated lines inside one outbox, count as `duplicates`. An untrusted run
+ *    also treats a claimed-independent violated line as a duplicate when its
+ *    adjudicated key is already consumed (the stronger record exists).
+ *    Sequence: untrusted run → weak events; trusted re-run → ONE adjudicated
+ *    event per claimed-independent line; any further run → all duplicates.
+ *    Consumed rows of claimed-independent lines carry `claimed_independent` and
+ *    `trusted` for after-the-fact audit.
  *  - Lines whose rule is missing or retracted count as `unknown_rule` and are NOT
  *    marked consumed (a later run, after the rule exists, can still record them).
+ *  - Optional bounds (automatic mode only — the manual path passes none and is
+ *    unchanged): maxTailBytes / maxLines / maxNewWrites / deadlineMs /
+ *    lockMaxWaitMs. Lines left over by a budget stop are NOT marked consumed and
+ *    are picked up by the next run (`deferred_budget`).
  */
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { ensureDir, decodeTextFile } from "../storage/fs-utils.js";
-import { withLock } from "../storage/filelock.js";
+import { withLock, LockContentionError } from "../storage/filelock.js";
 import {
   USER_SCOPE_PROJECT,
   craftIngestConsumedPath,
@@ -92,6 +118,15 @@ export interface IngestCraftSummary {
   rejected_noise: number;
   /** Lines whose ledger/pending write failed (NOT marked consumed — retried next run). */
   failed: number;
+  /** Wave 4: violated lines that CLAIMED `independent: true` but were recorded as
+   *  self-reports because this call was not trusted (subset of violated_weak). */
+  independent_downgraded: number;
+  /** Wave 4: whether this call honoured `independent: true` (CLI --trust-independent-verifier). */
+  trust_independent_verifier: boolean;
+  /** Wave 4 (bounded mode): only the tail of a larger file was read; the cut first line was dropped. */
+  truncated_tail: boolean;
+  /** Wave 4 (bounded mode): lines left unprocessed (NOT consumed) after the write budget / deadline stop. */
+  deferred_budget: number;
   invalid_reasons: Record<string, number>;
   errors: string[];
 }
@@ -99,7 +134,32 @@ export interface IngestCraftSummary {
 export interface IngestCraftOptions {
   /** Test seam: override the consumed-keys file path. */
   consumedPath?: string;
+  /**
+   * Wave 4 trust gate (default false). Only when true does a violated line with
+   * `independent === true` land as adjudicated "craft-independent-verifier:".
+   * Set ONLY by the CLI flag `--trust-independent-verifier`.
+   */
+  trustIndependentVerifier?: boolean;
+  /** Bounded mode: when the file is larger, read only its last N bytes (the cut first line is dropped, not counted invalid). */
+  maxTailBytes?: number;
+  /** Bounded mode: process only the last N non-blank lines. */
+  maxLines?: number;
+  /** Bounded mode: stop after N successful ledger/pending writes; the rest stays unconsumed. */
+  maxNewWrites?: number;
+  /** Bounded mode: wall-clock budget (ms, measured from the call); past it the rest stays unconsumed. */
+  deadlineMs?: number;
+  /** Bounded mode: hard cap on the craft-ingest lock wait (withLock maxTotalWaitMs). */
+  lockMaxWaitMs?: number;
 }
+
+/** Wave 4 automatic-mode bounds (autoIngestCraftOutbox). */
+export const CRAFT_AUTO_INGEST_MAX_TAIL_BYTES = 1024 * 1024;
+export const CRAFT_AUTO_INGEST_MAX_LINES = 4000;
+export const CRAFT_AUTO_INGEST_MAX_NEW_WRITES = 200;
+export const CRAFT_AUTO_INGEST_DEADLINE_MS = 3000;
+export const CRAFT_AUTO_INGEST_LOCK_MAX_WAIT_MS = 1500;
+/** File name of the agent-craft → AgentRecall outbox inside the agent-craft home. */
+export const CRAFT_AR_OUTBOX_FILENAME = "ar-outbox.jsonl";
 
 interface ValidLine {
   type: CraftOutboxType;
@@ -240,11 +300,52 @@ function projectExists(project: string): boolean {
   }
 }
 
+/** Normalise an optional numeric bound: undefined / non-finite → undefined; else floor, clamped to >= min. */
+function bound(v: number | undefined, min: number): number | undefined {
+  if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
+  return Math.max(min, Math.floor(v));
+}
+
+/**
+ * READ-ONLY tail read: the last `maxBytes` bytes of a file of `size` bytes.
+ * The first (cut) line is dropped at BYTE level before decoding — unless the
+ * byte right before the window is a newline, in which case the window starts
+ * on a line boundary and nothing is dropped. (A UTF-16 outbox is not supported
+ * in tail mode: agent-craft writes UTF-8; such a tail decodes to invalid lines,
+ * which are counted, never thrown.)
+ */
+function readTail(file: string, size: number, maxBytes: number): Buffer {
+  const start = size - maxBytes; // > 0 by the caller's check
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(maxBytes + 1);
+    const n = fs.readSync(fd, buf, 0, maxBytes + 1, start - 1);
+    const got = buf.subarray(0, n);
+    if (got.length > 0 && got[0] === 0x0a) return got.subarray(1); // window already starts on a line
+    const nl = got.indexOf(0x0a);
+    return nl < 0 ? Buffer.alloc(0) : got.subarray(nl + 1);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Ingest one agent-craft outbox. Throws only for a file-level problem (path
- * missing / not a regular file / larger than CRAFT_OUTBOX_MAX_BYTES).
+ * missing / not a regular file / larger than CRAFT_OUTBOX_MAX_BYTES when no
+ * `maxTailBytes` bound is given) or a lock acquisition failure.
  */
 export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOptions = {}): Promise<IngestCraftSummary> {
+  const startedAt = Date.now();
+  const trust = opts.trustIndependentVerifier === true;
+  const maxTailBytes = (() => {
+    const b = bound(opts.maxTailBytes, 1);
+    return b === undefined ? undefined : Math.min(b, CRAFT_OUTBOX_MAX_BYTES);
+  })();
+  const maxLines = bound(opts.maxLines, 1);
+  const maxNewWrites = bound(opts.maxNewWrites, 0);
+  const deadlineMs = bound(opts.deadlineMs, 0);
+  const lockMaxWaitMs = bound(opts.lockMaxWaitMs, 0);
+
   const resolved = path.resolve(outboxPath);
   let st: fs.Stats;
   try {
@@ -253,15 +354,24 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
     throw new Error(`outbox not found: ${resolved}`);
   }
   if (!st.isFile()) throw new Error(`outbox is not a regular file: ${resolved}`);
-  if (st.size > CRAFT_OUTBOX_MAX_BYTES) {
-    throw new Error(`outbox too large: ${st.size} bytes > ${CRAFT_OUTBOX_MAX_BYTES} byte limit (${resolved})`);
+
+  let text: string;
+  let truncatedTail = false;
+  if (maxTailBytes !== undefined && st.size > maxTailBytes) {
+    // Bounded (automatic) mode: read only the tail — READ-ONLY, never written.
+    truncatedTail = true;
+    text = readTail(resolved, st.size, maxTailBytes).toString("utf-8").replace(/^\uFEFF/, "");
+  } else {
+    if (st.size > CRAFT_OUTBOX_MAX_BYTES) {
+      throw new Error(`outbox too large: ${st.size} bytes > ${CRAFT_OUTBOX_MAX_BYTES} byte limit (${resolved})`);
+    }
+    // READ-ONLY: the outbox is read exactly once and never written.
+    const buf = fs.readFileSync(resolved);
+    if (buf.length > CRAFT_OUTBOX_MAX_BYTES) {
+      throw new Error(`outbox too large: ${buf.length} bytes > ${CRAFT_OUTBOX_MAX_BYTES} byte limit (${resolved})`);
+    }
+    text = decodeTextFile(buf).replace(/^\uFEFF/, "");
   }
-  // READ-ONLY: the outbox is read exactly once and never written.
-  const buf = fs.readFileSync(resolved);
-  if (buf.length > CRAFT_OUTBOX_MAX_BYTES) {
-    throw new Error(`outbox too large: ${buf.length} bytes > ${CRAFT_OUTBOX_MAX_BYTES} byte limit (${resolved})`);
-  }
-  const text = decodeTextFile(buf).replace(/^\uFEFF/, "");
 
   const consumedPath = opts.consumedPath ?? craftIngestConsumedPath();
   const summary: IngestCraftSummary = {
@@ -278,6 +388,10 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
     unknown_rule: 0,
     rejected_noise: 0,
     failed: 0,
+    independent_downgraded: 0,
+    trust_independent_verifier: trust,
+    truncated_tail: truncatedTail,
+    deferred_budget: 0,
     invalid_reasons: {},
     errors: [],
   };
@@ -290,14 +404,32 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
     if (summary.errors.length < MAX_ERROR_SAMPLES) summary.errors.push(`line ${lineNo}: ${msg}`);
   };
 
-  await withLock("craft-ingest", async () => {
-    const consumed = readConsumedKeys(consumedPath);
+  // Non-blank lines with their 1-based line numbers; maxLines keeps only the newest.
+  let entries: Array<{ lineNo: number; raw: string }> = [];
+  {
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
-      const rawLine = lines[i];
-      if (!rawLine.trim()) continue;
+      if (lines[i].trim()) entries.push({ lineNo: i + 1, raw: lines[i] });
+    }
+  }
+  if (maxLines !== undefined && entries.length > maxLines) entries = entries.slice(entries.length - maxLines);
+
+  let newWrites = 0;
+  const lockOpts = lockMaxWaitMs !== undefined ? { maxTotalWaitMs: lockMaxWaitMs } : {};
+
+  await withLock("craft-ingest", async () => {
+    const consumed = readConsumedKeys(consumedPath);
+    for (let idx = 0; idx < entries.length; idx++) {
+      // Budget stop (bounded mode only): the rest stays UNCONSUMED for the next run.
+      if (
+        (maxNewWrites !== undefined && newWrites >= maxNewWrites) ||
+        (deadlineMs !== undefined && Date.now() - startedAt >= deadlineMs)
+      ) {
+        summary.deferred_budget = entries.length - idx;
+        break;
+      }
+      const { lineNo, raw: rawLine } = entries[idx];
       summary.lines_total += 1;
-      const lineNo = i + 1;
 
       let parsed: unknown;
       try {
@@ -312,8 +444,16 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
         continue;
       }
       const line = v.line;
-      const key = craftSemanticKey(line);
-      if (consumed.has(key)) {
+      // Trust gate: a violated line is adjudicated only when it claims
+      // independence AND this call was explicitly trusted. Delivered /
+      // premise lines keep their legacy key (trust never changes their effect).
+      const claimedIndependent = line.independent === true;
+      const effectiveIndependent = line.type === "violated" ? claimedIndependent && trust : line.independent;
+      const key = craftSemanticKey({ ...line, independent: effectiveIndependent });
+      const strongerAlreadyConsumed =
+        line.type === "violated" && claimedIndependent && !trust &&
+        consumed.has(craftSemanticKey({ ...line, independent: true }));
+      if (consumed.has(key) || strongerAlreadyConsumed) {
         summary.duplicates += 1;
         continue;
       }
@@ -335,6 +475,7 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
           });
           if (res.staged) {
             summary.pending_proposals += 1;
+            newWrites += 1;
           } else if (res.rejected) {
             // Durably audited in _pending/_rejected.jsonl — consumed, not retried.
             summary.rejected_noise += 1;
@@ -359,8 +500,9 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
               session_id: `craft:${line.sop_id}`,
             });
             summary.delivered += 1;
+            newWrites += 1;
           } else {
-            const prefix = line.independent ? CRAFT_INDEPENDENT_VERIFIER_PREFIX : CRAFT_SELF_REPORT_PREFIX;
+            const prefix = effectiveIndependent ? CRAFT_INDEPENDENT_VERIFIER_PREFIX : CRAFT_SELF_REPORT_PREFIX;
             await recordOutcome({
               correction_id: ruleId,
               project: target,
@@ -369,8 +511,13 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
               evidence: `${prefix}${line.sop_id}`,
               session_id: `craft:${line.sop_id}`,
             });
-            if (line.independent) summary.violated_adjudicated += 1;
-            else summary.violated_weak += 1;
+            newWrites += 1;
+            if (effectiveIndependent) {
+              summary.violated_adjudicated += 1;
+            } else {
+              summary.violated_weak += 1;
+              if (claimedIndependent) summary.independent_downgraded += 1;
+            }
           }
         }
       } catch (e) {
@@ -387,6 +534,7 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
           sop_id: line.sop_id,
           ...(line.rule_id ? { rule_id: line.rule_id } : {}),
           event_id: line.event_id,
+          ...(claimedIndependent ? { claimed_independent: true, trusted: trust } : {}),
           ingested_at: new Date().toISOString(),
         });
       } catch (e) {
@@ -397,7 +545,105 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
         }
       }
     }
-  });
+  }, lockOpts);
 
   return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Wave 4 — automatic consumption (ar hook-end)
+// ---------------------------------------------------------------------------
+
+/** Read-only view of an environment (process.env or a test-supplied object). */
+export type CraftEnv = Readonly<Record<string, string | undefined>>;
+
+export type CraftAutoIngestStatus =
+  | "disabled"
+  | "no-outbox"
+  | "skipped"
+  | "empty"
+  | "ingested"
+  | "busy"
+  | "error";
+
+export interface CraftAutoIngestResult {
+  status: CraftAutoIngestStatus;
+  /** Resolved outbox path (absent only when resolution itself failed or auto-ingest is disabled). */
+  outbox?: string;
+  summary?: IngestCraftSummary;
+  error?: string;
+}
+
+function nonEmpty(v: string | undefined): string | undefined {
+  return typeof v === "string" && v.trim() !== "" ? v : undefined;
+}
+
+/**
+ * Where agent-craft writes its AgentRecall outbox. Priority:
+ *   1. AGENT_CRAFT_AR_OUTBOX_PATH (non-empty)
+ *   2. $AGENT_CRAFT_HOME/ar-outbox.jsonl (non-empty AGENT_CRAFT_HOME)
+ *   3. <HOME or os.homedir()>/.agent-craft/ar-outbox.jsonl
+ * Pure path computation — never touches the filesystem.
+ */
+export function resolveCraftOutboxPath(env: CraftEnv = process.env): string {
+  const explicit = nonEmpty(env.AGENT_CRAFT_AR_OUTBOX_PATH);
+  if (explicit) return path.resolve(explicit);
+  const craftHome = nonEmpty(env.AGENT_CRAFT_HOME);
+  if (craftHome) return path.resolve(craftHome, CRAFT_AR_OUTBOX_FILENAME);
+  const home = nonEmpty(env.HOME) ?? os.homedir();
+  return path.resolve(home, ".agent-craft", CRAFT_AR_OUTBOX_FILENAME);
+}
+
+function isAutoIngestDisabled(env: CraftEnv): boolean {
+  const v = (env.AGENT_RECALL_CRAFT_AUTO_INGEST ?? "").trim().toLowerCase();
+  return v === "0" || v === "false" || v === "off" || v === "no";
+}
+
+function isLockContention(e: unknown): boolean {
+  return e instanceof LockContentionError || (e instanceof Error && e.name === "LockContentionError");
+}
+
+/**
+ * Safe-mode automatic consumption of the agent-craft outbox (called by
+ * `ar hook-end`). NEVER throws. NEVER trusts `independent: true` — there is
+ * deliberately no parameter that could enable trust; every violated line lands
+ * as weak "craft-self-report:" evidence. Bounded by the CRAFT_AUTO_INGEST_*
+ * constants (tail bytes, lines, new writes, wall clock, lock wait).
+ *
+ *   disabled   AGENT_RECALL_CRAFT_AUTO_INGEST=0 (also false/off/no)
+ *   no-outbox  the resolved path does not exist (nothing is created)
+ *   skipped    not a regular file (directory, symlink, device, …) — lstat, no follow
+ *   empty      zero-byte file
+ *   ingested   ingest ran (see `summary`)
+ *   busy       another process holds the craft-ingest lock past the wait cap
+ *   error      anything else (`error` carries the message)
+ */
+export async function autoIngestCraftOutbox(env: CraftEnv = process.env): Promise<CraftAutoIngestResult> {
+  let outbox: string | undefined;
+  try {
+    if (isAutoIngestDisabled(env)) return { status: "disabled" };
+    outbox = resolveCraftOutboxPath(env);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(outbox);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") return { status: "no-outbox", outbox };
+      return { status: "error", outbox, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (!st.isFile()) return { status: "skipped", outbox };
+    if (st.size === 0) return { status: "empty", outbox };
+    const summary = await ingestCraftOutbox(outbox, {
+      trustIndependentVerifier: false,
+      maxTailBytes: CRAFT_AUTO_INGEST_MAX_TAIL_BYTES,
+      maxLines: CRAFT_AUTO_INGEST_MAX_LINES,
+      maxNewWrites: CRAFT_AUTO_INGEST_MAX_NEW_WRITES,
+      deadlineMs: CRAFT_AUTO_INGEST_DEADLINE_MS,
+      lockMaxWaitMs: CRAFT_AUTO_INGEST_LOCK_MAX_WAIT_MS,
+    });
+    return { status: "ingested", outbox, summary };
+  } catch (e) {
+    if (isLockContention(e)) return { status: "busy", ...(outbox ? { outbox } : {}) };
+    return { status: "error", ...(outbox ? { outbox } : {}), error: e instanceof Error ? e.message : String(e) };
+  }
 }
