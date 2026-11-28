@@ -3,9 +3,15 @@
  *
  *   GET  /review            signed out: provider buttons; signed in: this account's staged proposals
  *   POST /review/start      → GitHub / Google (same callback URL as the MCP sign-in, told apart by state)
- *   POST /review/approve    {id, project, csrf} → confirmPendingCorrection, as the owner
- *   POST /review/reject     {id, project, csrf} → resolvePendingCorrection(reject), as the owner
+ *   POST /review/approve    {id, scope, project, csrf} → confirmPendingCorrection, as the owner
+ *   POST /review/reject     {id, scope, project, csrf} → resolvePendingCorrection(reject), as the owner
  *   POST /review/logout     {csrf}
+ *
+ * Scope (v3.6): `scope=project` (or no scope field, as before) acts on `project`, which
+ * must be an existing project of this account. `scope=user` acts on the account's USER
+ * scope (rules every agent follows in every project) and then `project` must be absent
+ * or empty. The user scope is chosen ONLY by that explicit field: the core sentinel
+ * (`_user`) or any `_`-prefixed value is never accepted as a project (PROJECT_RE).
  *
  * Why a separate browser session and not an MCP token: since the owner gate (#51)
  * whoever holds a tenant's ar_/aro_ token is treated as an AGENT, and an agent must
@@ -27,12 +33,12 @@
  */
 import * as fs from "node:fs";
 import express from "express";
-import { listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal } from "agent-recall-core";
+import { listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT } from "agent-recall-core";
 import type { OAuthConfig } from "./oauth-config.js";
 import { pageHeaders } from "./oauth-pages.js";
 import { siteHeaders } from "./site-pages.js";
 import { reviewListPage, noticeKey, type ReviewItem } from "./review-pages.js";
-import { asOwner, tenantProjects, tenantRoot, PROJECT_RE } from "./tenant-paths.js";
+import { asOwner, tenantProjects, tenantRoot, tenantHasUserScope, PROJECT_RE } from "./tenant-paths.js";
 import { WebSession, REVIEW_SESSION_COOKIE, REVIEW_SESSION_TTL_MS, REVIEW_LOGIN_TTL_MS, str, page, type WebResult } from "./web-session.js";
 
 export { REVIEW_SESSION_COOKIE, REVIEW_SESSION_TTL_MS, REVIEW_LOGIN_TTL_MS };
@@ -60,6 +66,17 @@ export interface TenantProposals {
   hidden: number;
 }
 
+/**
+ * What a decision acts on: one project of the account, or the account's user scope.
+ * Built only by the route's validation (or trusted code), never from a raw project value.
+ */
+export type ReviewTarget = { scope: "project"; project: string } | { scope: "user" };
+
+/** The core ledger a target maps to: the project slug, or the user-scope sentinel. */
+function ledgerOf(t: ReviewTarget): string {
+  return t.scope === "user" ? USER_SCOPE_PROJECT : t.project;
+}
+
 /** Every staged correction of `uid`, as the owner. Ready proposals are what approving activates, verbatim. */
 export async function listTenantProposals(dataDir: string, uid: string): Promise<TenantProposals> {
   const root = tenantRoot(dataDir, uid);
@@ -67,13 +84,17 @@ export async function listTenantProposals(dataDir: string, uid: string): Promise
   return asOwner(dataDir, uid, async () => {
     const ready: ReviewItem[] = [];
     let incomplete = 0;
-    for (const project of tenantProjects(root)) {
-      for (const row of await listPendingCorrections(project, { strict: true })) {
+    const targets: ReviewTarget[] = tenantProjects(root).map((project): ReviewTarget => ({ scope: "project", project }));
+    // The user scope is listed even when the account has no project directory; never created by looking.
+    if (tenantHasUserScope(root)) targets.push({ scope: "user" });
+    for (const target of targets) {
+      for (const row of await listPendingCorrections(ledgerOf(target), { strict: true })) {
         if (row.kind !== "correction") continue;
         const p = readStagedProposal(row);
         if (!p) { incomplete++; continue; }
         ready.push({
-          id: row.id, project, severity: row.severity, seenCount: row.seen_count, firstSeen: row.ts, lastSeen: row.last_seen,
+          id: row.id, scope: target.scope, project: target.scope === "user" ? "" : target.project,
+          severity: row.severity, seenCount: row.seen_count, firstSeen: row.ts, lastSeen: row.last_seen,
           rule: p.rule, why: p.why, appliesWhen: p.applies_when,
         });
       }
@@ -89,30 +110,47 @@ export type ReviewOutcome = "approved" | "merged" | "rejected" | "gone" | "faile
 /**
  * Approve or reject one staged proposal of `uid`, as the owner. Only a row that
  * readStagedProposal accepts is acted on: its id ends in the digest of exactly the
- * text the page showed, so a tampered id or an altered row is simply "gone".
+ * text the page showed, so a tampered id or an altered row is simply "gone". The
+ * same holds for a user-scope row: it is looked up only in the user scope's own
+ * pending store, so a project row's id is "gone" there and vice versa.
  */
-export async function decideProposal(dataDir: string, uid: string, project: string, id: string, action: "approve" | "reject"): Promise<ReviewOutcome> {
+export async function decideProposal(dataDir: string, uid: string, target: ReviewTarget, id: string, action: "approve" | "reject"): Promise<ReviewOutcome> {
+  const ledger = ledgerOf(target);
   return asOwner(dataDir, uid, async () => {
     let rows;
     try {
-      rows = await listPendingCorrections(project, { strict: true });
+      rows = await listPendingCorrections(ledger, { strict: true });
     } catch {
       return "unavailable"; // nothing has been decided yet, so "nothing was changed" is true
     }
     const row = rows.find((r) => r.id === id);
     if (!row || !readStagedProposal(row)) return "gone";
     if (action === "approve") {
-      const out = await confirmPendingCorrection(project, id);
+      const out = await confirmPendingCorrection(ledger, id);
       // A second click (or a parallel tab) finds the row already retired: that is "gone", not a failure.
       if (!out.ok) return out.reason?.startsWith("pending correction not found") ? "gone" : "failed";
       return out.merged ? "merged" : "approved";
     }
-    const out = await resolvePendingCorrection(project, id, "reject", {
+    const out = await resolvePendingCorrection(ledger, id, "reject", {
       reason: "rejected by the owner (review page)",
       refuse: (r) => (readStagedProposal(r) ? undefined : "not a proposal awaiting the owner"),
     });
     return out.success ? "rejected" : "gone";
   });
+}
+
+/**
+ * The target a form post names, or null when the post is not valid. `scope=user` needs an
+ * absent or empty `project`; `scope=project` or no scope needs an existing project of the
+ * account (PROJECT_RE, so never `_user` or any `_`-prefixed or path-like value). Any other
+ * scope value (including an empty or repeated one) is refused.
+ */
+export function reviewTargetOf(scope: unknown, project: unknown, existingProjects: () => string[]): ReviewTarget | null {
+  if (scope === "user") return project === undefined || project === "" ? { scope: "user" } : null;
+  if (scope !== undefined && scope !== "project") return null;
+  const p = str(project, 64);
+  if (p === null || !PROJECT_RE.test(p) || !existingProjects().includes(p)) return null;
+  return { scope: "project", project: p };
 }
 
 // ---- routes ----------------------------------------------------------------
@@ -223,17 +261,17 @@ export function mountReview(app: express.Express, d: ReviewRouteDeps): void {
   for (const action of ["approve", "reject"] as const) {
     app.post(`/review/${action}`, ...signedPost(async (req, res, { s }) => {
       const id = str(field(req, "id"), MAX_ID_CHARS);
-      const project = str(field(req, "project"), 64);
+      const target = reviewTargetOf(field(req, "scope"), field(req, "project"), () => tenantProjects(tenantRoot(d.dataDir, s.uid)));
       // eslint-disable-next-line no-control-regex
-      if (id === null || /[\u0000-\u001f\u007f]/.test(id) || project === null || !PROJECT_RE.test(project) ||
-        !tenantProjects(tenantRoot(d.dataDir, s.uid)).includes(project)) {
+      if (id === null || /[\u0000-\u001f\u007f]/.test(id) || target === null) {
         return void message(res, 400, "Not valid", MSG_BAD_INPUT);
       }
       // A throw after the read (rare: confirm/resolve report their own failures) goes to the error handler,
       // never to an "unavailable / nothing was changed" notice that might be untrue.
-      const outcome = await decideProposal(d.dataDir, s.uid, project, id, action);
-      d.log(`[review] ${action} uid=${s.uid} project=${project} result=${outcome}`);
-      s.flash = outcome;
+      const outcome = await decideProposal(d.dataDir, s.uid, target, id, action);
+      // Scope and project only; never rule text.
+      d.log(`[review] ${action} uid=${s.uid} project=${target.scope === "user" ? "-" : target.project} result=${outcome} scope=${target.scope}`);
+      s.flash = outcome === "approved" && target.scope === "user" ? "approved_user" : outcome;
       send(res, { kind: "redirect", status: 303, location: "/review", cookies: [] });
     }));
   }

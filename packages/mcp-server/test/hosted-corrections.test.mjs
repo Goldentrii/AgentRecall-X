@@ -270,4 +270,49 @@ describe("hosted owner gate", () => {
     assert.match(cli("corrections", "list", "--uid", "alice"), /deploy on Fridays/, "still waiting after the failed attempts");
     assert.ok(!fs.existsSync(path.join(dataDir, "tenants", "nobody")), "a failed command creates no tenant");
   });
+
+  it("user scope: list marks a user-scope proposal (scope=user) and approve / reject take --scope user", async () => {
+    const alice = await connect(tokenAlice);
+    const userRule = "Never invoice a client twice without asking the owner.";
+    const proposeUser = (rule) => alice.callTool({ name: "check", arguments: {
+      goal: "record what the owner said", project: "alpha",
+      human_correction: { rule, why: "The owner said so in chat on the last deploy.", applies_when: ["billing"], scope: "user" },
+    } });
+    assert.match(textOf(await proposeUser(userRule)), /"status":\s*"staged"/);
+    const userPending = path.join(dataDir, "tenants", "alice", "user", "corrections", "_pending");
+    assert.ok(fs.existsSync(userPending), "staged in alice's user scope");
+
+    const summary = cli("corrections", "list");
+    assert.match(summary, /uid=alice\s+ready=2\s+incomplete=0\s+projects=main\s+scope=user:1/, summary);
+    assert.ok(!summary.includes("invoice"), "the cross-user view still prints no rule text");
+    const out = cli("corrections", "list", "--uid", "alice");
+    const id = idOf(out, "invoice a client twice");
+    assert.ok(out.split("\n").some((l) => l.startsWith(`${id}  uid=alice  scope=user  `) && /\bready\b/.test(l)), `marked scope=user:\n${out}`);
+    assert.match(out, /uid=alice\s+project=main\s+p[01]\s+ready/, "project rows are listed as before");
+    assert.match(out, /approve or reject them with --scope user/);
+
+    assert.equal(cliRaw("corrections", "approve", id, "--uid", "alice").status, 2, "without --scope only the project (main) is searched");
+    assert.equal(cliRaw("corrections", "approve", id, "--uid", "alice", "--scope", "user", "--project", "main").status, 2, "--scope user takes no --project");
+    assert.equal(cliRaw("corrections", "approve", id, "--uid", "alice", "--scope", "everywhere").status, 2, "unknown scope");
+    assert.equal(cliRaw("corrections", "approve", id, "--uid", "alice", "--project", "_user").status, 2, "the sentinel is not a project");
+    assert.equal(cliRaw("corrections", "approve", id, "--uid", "bob", "--scope", "user").status, 2, "bob cannot approve alice's user rule");
+    assert.equal(fs.existsSync(path.join(dataDir, "tenants", "bob", "user")), false, "and the attempt created no user scope for bob");
+    assert.ok(cli("corrections", "list", "--uid", "alice").includes(id), "still waiting after the refused commands");
+
+    const approved = cli("corrections", "approve", id, "--uid", "alice", "--scope", "user");
+    assert.match(approved, /approved for uid "alice" scope user \(all projects\)/);
+    assert.match(approved, /active in ALL projects/);
+    const beta = textOf(await alice.callTool({ name: "session_start", arguments: { project: "beta" } }));
+    assert.ok(beta.includes(`(all projects) ${userRule}`), `active in another project, marked:\n${beta}`);
+    const bob = await connect(tokenBob);
+    assert.ok(!textOf(await bob.callTool({ name: "session_start", arguments: { project: "beta" } })).includes("invoice"), "another tenant never sees it");
+    await bob.close();
+
+    await proposeUser("Never refund a client without asking the owner.");
+    const second = idOf(cli("corrections", "list", "--uid", "alice"), "refund a client");
+    assert.match(cli("corrections", "reject", second, "--uid", "alice", "--scope", "user"), /rejected .* scope user \(all projects\)/);
+    assert.ok(!cli("corrections", "list", "--uid", "alice").includes("refund a client"));
+    assert.ok(!textOf(await alice.callTool({ name: "session_start", arguments: { project: "beta" } })).includes("refund a client"), "a rejected user proposal never activates");
+    await alice.close();
+  });
 });

@@ -15,9 +15,11 @@
  * `classifyPath` is the policy: relative, forward slashes, no empty/./.. segments, no
  * control characters, no Windows-reserved names, bounded length and depth, then an
  * allowlist of what a memory is (projects/<slug>/** and a fixed list of root files, with
- * extensions .md .json .jsonl .txt, plus the exact user-scope files user/habits.json,
- * user/corrections/<name>.json and user/corrections/_pending/<name>.json). Everything else
- * is skipped and counted.
+ * extensions .md .json .jsonl .txt, plus the user scope: user/habits.json and the files
+ * directly in user/corrections/ or user/corrections/_pending/ ending in .json, .jsonl or .md,
+ * lower case only, which is what core writes there: records, _index.md, _outcomes.jsonl,
+ * _rejected.jsonl, _pending rows, _pending/_rejected.jsonl and _pending/_resolved.jsonl).
+ * Everything else is skipped and counted.
  */
 import { PROJECT_RE } from "./tenant-paths.js";
 
@@ -174,8 +176,10 @@ const BAD_CHARS_RE = /[\u0000-\u001f\u007f\\<>:"|?*]/;
  *  - projects/<slug>/palace/behavior-policies.json   IF-THEN behaviour policies, loaded as rules
  *  - projects/<slug>/personal/**      the corrections-derived behavioural profile
  *  - identity-card.md                 the owner identity card, loaded first at every session_start
- *  - user/**                          user-scope rules for every project: user/habits.json and the user
- *                                     corrections (user/corrections/*.json, user/corrections/_pending/*.json)
+ *  - user/**                          user-scope rules for every project: user/habits.json and everything
+ *                                     isUserFile admits in user/corrections/ and user/corrections/_pending/
+ *                                     (records and their ledgers: .json, .jsonl, .md). Every user/ file is a
+ *                                     rule file, the ledgers included, so the box decides the whole user scope.
  */
 export function isRuleFile(segs: readonly string[]): boolean {
   if (segs[0] === "user") return true;
@@ -186,18 +190,26 @@ export function isRuleFile(segs: readonly string[]): boolean {
 
 /** The user-scope directories an import may pass through, and nothing under user/ beyond them. */
 const USER_DIRS: readonly string[] = ["user", "user/corrections", "user/corrections/_pending"];
-const USER_JSON_RE = /^[^/]+\.json$/;
+/**
+ * A file name core writes in the two user-scope corrections directories: records and pending rows (.json),
+ * the ledgers _outcomes.jsonl, _rejected.jsonl, _pending/_rejected.jsonl, _pending/_resolved.jsonl (.jsonl)
+ * and the generated _index.md (.md). Case-sensitive, lower case only; a dotfile never reaches here
+ * (classifyPath refuses any segment starting with "."), and segmentOk already refused separators,
+ * control characters, reserved names and a trailing dot or space.
+ */
+const USER_CORRECTIONS_FILE_RE = /^[^/]+\.(?:json|jsonl|md)$/;
 
 /**
- * The exact user-scope files a memory has: user/habits.json, user/corrections/<name>.json and
- * user/corrections/_pending/<name>.json (.json only, no deeper paths). Anything else under user/ is not memory.
+ * The user-scope files a memory has: user/habits.json, and a single-level file directly in
+ * user/corrections/ or user/corrections/_pending/ ending in .json, .jsonl or .md (USER_CORRECTIONS_FILE_RE).
+ * No deeper paths, no other names directly in user/, no other extensions. Anything else under user/ is not memory.
  */
 function isUserFile(segs: readonly string[]): boolean {
   if (segs[0] !== "user") return false;
   if (segs.length === 2) return segs[1] === "habits.json";
   if (segs[1] !== "corrections") return false;
-  if (segs.length === 3) return USER_JSON_RE.test(segs[2]);
-  return segs.length === 4 && segs[2] === "_pending" && USER_JSON_RE.test(segs[3]);
+  if (segs.length === 3) return USER_CORRECTIONS_FILE_RE.test(segs[2]);
+  return segs.length === 4 && segs[2] === "_pending" && USER_CORRECTIONS_FILE_RE.test(segs[3]);
 }
 
 /** Does a path segment stay safe on every common file system? */

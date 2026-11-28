@@ -10,7 +10,7 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { ensureDir, renameAtomic, readTextFileTolerant } from "./fs-utils.js";
 import { byteCap, sanitizeName } from "./sanitize.js";
-import { journalDir, projectSubPath } from "./paths.js";
+import { journalDir, projectSubPath, isUserScopeProject } from "./paths.js";
 import { withLock, LockContentionError } from "./filelock.js";
 import { scrubForCloud } from "./content-guard.js";
 import { tokenizeWords, HAN_RUN_RE } from "../helpers/tokenize.js";
@@ -202,6 +202,12 @@ export interface CorrectionRecord {
    * which is a different fact than "computed watch".
    */
   tier?: CorrectionTier;
+  /**
+   * v3.6 Wave 2 — "user" on a rule stored in the user scope (`<root>/user/corrections/`), which applies in
+   * every project. ADDITIVE + OPTIONAL: absent means project scope (every record before v3.6). Stamped by
+   * writeCorrection itself whenever it writes to the user-scope sentinel, so no caller can forget it.
+   */
+  scope?: "user";
 }
 
 /**
@@ -1466,6 +1472,9 @@ export async function writeCorrection(
   // against post-scrub placeholder text).
   const severity = correction.severity ?? detectSeverity(`${correction.rule} ${correction.context}`);
   const record = applyCorrectionDefaults({ ...correction, severity }, todayDate());
+  // v3.6: a record written to the user-scope sentinel (<root>/user/corrections/) says so on disk.
+  if (isUserScopeProject(project)) record.scope = "user";
+  else delete record.scope;
 
   // Scrub rule/context on the RECORD OBJECT itself (not just at writeRecordAtomic's
   // JSON-serialize step) — `record.rule` also drives every on-disk FILENAME below

@@ -17,8 +17,8 @@
  *   agent-recall-server oauth revoke <grant-id> | --uid <uid> [--data DIR]
  *   agent-recall-server corrections list [--data DIR]                       (counts per user)
  *   agent-recall-server corrections list --uid <uid> [--limit 20] [--data DIR]
- *   agent-recall-server corrections approve <id> --uid <uid> [--project main] [--data DIR]
- *   agent-recall-server corrections reject  <id> --uid <uid> [--project main] [--data DIR]
+ *   agent-recall-server corrections approve <id> --uid <uid> [--project main | --scope user] [--data DIR]
+ *   agent-recall-server corrections reject  <id> --uid <uid> [--project main | --scope user] [--data DIR]
  *
  * OAuth (optional): serve [--public-url URL], plus GitHub and/or Google client env vars
  * AR_PUBLIC_URL + AR_OAUTH_{GITHUB,GOOGLE}_CLIENT_ID/_SECRET; see docs/hosted-server.md.
@@ -28,9 +28,9 @@
  * can never silently write tenants into the operator's home).
  */
 import * as path from "node:path";
-import { VERSION, flushAllBookkeeping, listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal } from "agent-recall-core";
+import { VERSION, flushAllBookkeeping, listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT } from "agent-recall-core";
 import * as fs from "node:fs";
-import { tenantRoot, tenantProjects, asOwner, PROJECT_RE, HOSTED_DEFAULT_PROJECT } from "./tenant-paths.js";
+import { tenantRoot, tenantProjects, tenantHasUserScope, asOwner, PROJECT_RE, HOSTED_DEFAULT_PROJECT } from "./tenant-paths.js";
 import { startHttpServer, DEFAULT_QUOTA_BYTES, DEFAULT_RATE_PER_MIN, formatMb } from "./serve.js";
 import { createToken, listTokens, revokeToken, UID_RE, TokenStoreUnavailableError } from "./tokens.js";
 import { dirSize } from "./limits.js";
@@ -60,12 +60,14 @@ Usage:
   agent-recall-server oauth revoke --uid <uid> [--data DIR]
   agent-recall-server corrections list [--data DIR]
   agent-recall-server corrections list --uid <uid> [--limit 20] [--data DIR]
-  agent-recall-server corrections approve <id> --uid <uid> [--project main] [--data DIR]
-  agent-recall-server corrections reject <id> --uid <uid> [--project main] [--data DIR]
+  agent-recall-server corrections approve <id> --uid <uid> [--project main | --scope user] [--data DIR]
+  agent-recall-server corrections reject <id> --uid <uid> [--project main | --scope user] [--data DIR]
 
 Corrections: agents can only PROPOSE an always-follow rule. It becomes active when the owner
 approves it here. 'corrections list' counts what is waiting per user; with --uid it prints that
 user's proposals in full. Read the rule before you approve it: the id names exactly that text.
+A row marked scope=user is a USER-scope proposal: approved, every agent of that user follows it
+in EVERY project. Approve or reject it with --scope user (instead of --project).
 
 OAuth sign-in with GitHub / Google is on only when a public URL and at least one provider are set:
   --public-url / $AR_PUBLIC_URL            public https origin of this server (the OAuth issuer)
@@ -358,15 +360,23 @@ async function main(argv: string[]): Promise<void> {
           let ready = 0;
           let incomplete = 0;
           const projects: string[] = [];
-          for (const project of tenantProjects(tenantRoot(dir, uid))) {
+          const root = tenantRoot(dir, uid);
+          for (const project of tenantProjects(root)) {
             const rows = (await asOwner(dir, uid, () => listPendingCorrections(project))).filter((x) => x.kind === "correction");
             if (rows.length === 0) continue;
             projects.push(project);
             for (const r of rows) if (readStagedProposal(r)) ready++; else incomplete++;
           }
+          // The user scope (rules for every project) is counted too; never created by looking.
+          let userRows = 0;
+          if (tenantHasUserScope(root)) {
+            const rows = (await asOwner(dir, uid, () => listPendingCorrections(USER_SCOPE_PROJECT))).filter((x) => x.kind === "correction");
+            userRows = rows.length;
+            for (const r of rows) if (readStagedProposal(r)) ready++; else incomplete++;
+          }
           if (ready + incomplete === 0) continue;
           users++;
-          process.stdout.write(`uid=${uid}  ready=${ready}  incomplete=${incomplete}  projects=${projects.join(",")}\n`);
+          process.stdout.write(`uid=${uid}  ready=${ready}  incomplete=${incomplete}  projects=${projects.join(",") || "-"}${userRows > 0 ? `  scope=user:${userRows}` : ""}\n`);
         }
         if (users === 0) process.stdout.write("no corrections waiting\n");
         else process.stdout.write(`\n${users} user${users === 1 ? " has" : "s have"} corrections waiting. Show one user's: corrections list --uid <uid>\n`);
@@ -381,10 +391,16 @@ async function main(argv: string[]): Promise<void> {
       const limitArg = flag(args, "--limit") ?? "20";
       if (!/^\d{1,3}$/.test(limitArg) || Number(limitArg) < 1 || Number(limitArg) > 200) fail(`--limit must be 1-200, got "${limitArg}"`);
       const limit = Number(limitArg);
-      const all: Array<{ project: string; row: Awaited<ReturnType<typeof listPendingCorrections>>[number] }> = [];
-      for (const project of tenantProjects(tenantRoot(dir, uidArg))) {
+      // project === null: a USER-scope row (approved, it applies in every project of this user).
+      const all: Array<{ project: string | null; row: Awaited<ReturnType<typeof listPendingCorrections>>[number] }> = [];
+      const root = tenantRoot(dir, uidArg);
+      for (const project of tenantProjects(root)) {
         const rows = await asOwner(dir, uidArg, () => listPendingCorrections(project));
         for (const row of rows.filter((x) => x.kind === "correction")) all.push({ project, row });
+      }
+      if (tenantHasUserScope(root)) {
+        const rows = await asOwner(dir, uidArg, () => listPendingCorrections(USER_SCOPE_PROJECT));
+        for (const row of rows.filter((x) => x.kind === "correction")) all.push({ project: null, row });
       }
       // Ready proposals first (they are what the owner can act on), newest first within each group.
       const isReady = (r: (typeof all)[number]["row"]): boolean => readStagedProposal(r) !== null;
@@ -393,16 +409,18 @@ async function main(argv: string[]): Promise<void> {
         // The SAME parse confirmPendingCorrection activates: what is printed here, in full, is what approve writes.
         const p = readStagedProposal(r);
         process.stdout.write(
-          `${printable(r.id, 160)}  uid=${uidArg}  project=${project}  ${r.severity}  ${p ? "ready" : "incomplete"}  seen=${r.seen_count}  last=${r.last_seen}\n` +
+          `${printable(r.id, 160)}  uid=${uidArg}  ${project === null ? "scope=user" : `project=${project}`}  ${r.severity}  ${p ? "ready" : "incomplete"}  seen=${r.seen_count}  last=${r.last_seen}\n` +
           (p
             ? `    rule: ${printable(p.rule, 1000)}\n    why:  ${printable(p.why, 2000)}\n    when: ${printable(JSON.stringify(p.applies_when), 1000)}\n`
-            : `    rule: ${printable(r.rule)}\n    text: ${printable(r.context, 600)}\n`),
+            : `    rule: ${printable(r.rule)}\n    text: ${printable(r.context, 600)}\n`) +
+          (project === null ? "    scope: [GLOBAL - ALL PROJECTS] approved, it applies in every project of this user (use --scope user)\n" : ""),
         );
       }
       if (all.length === 0) process.stdout.write("no corrections waiting\n");
       else {
         const more = all.length > limit ? ` Showing ${limit} of ${all.length} (ready first, then newest); raise --limit (max 200) to see more.` : "";
-        process.stdout.write(`\n${all.length} waiting.${more} 'ready' rows can be approved and are shown in full; the id ends in a digest of exactly the text shown. 'incomplete' ones need the agent to re-submit them in the structured form.\n`);
+        process.stdout.write(`\n${all.length} waiting.${more} 'ready' rows can be approved and are shown in full; the id ends in a digest of exactly the text shown. 'incomplete' ones need the agent to re-submit them in the structured form.\n` +
+          (all.some((e) => e.project === null) ? "scope=user rows apply in ALL projects once approved: approve or reject them with --scope user.\n" : ""));
       }
       return;
     }
@@ -412,25 +430,38 @@ async function main(argv: string[]): Promise<void> {
       if (!id) fail(`corrections ${sub} needs <id> (see corrections list)`);
       if (uidArg === undefined) fail(`corrections ${sub} needs --uid <uid>`);
       if (!known.includes(uidArg)) fail(`no tenant with uid ${uidArg}`);
-      const project = flag(args, "--project") ?? HOSTED_DEFAULT_PROJECT;
-      if (!PROJECT_RE.test(project)) fail(`--project "${project}" is not a valid project slug`);
-      if (!tenantProjects(tenantRoot(dir, uidArg)).includes(project)) fail(`uid ${uidArg} has no project ${project}`);
+      // --scope user selects the user scope (rules for every project); it is never named by --project.
+      const scopeArg = flag(args, "--scope");
+      if (scopeArg !== undefined && scopeArg !== "user" && scopeArg !== "project") fail(`--scope must be "user" or "project", got "${scopeArg}"`);
+      const userScope = scopeArg === "user";
+      const projectArg = flag(args, "--project");
+      if (userScope && projectArg !== undefined) fail("--scope user takes no --project: a user-scope rule applies in every project");
+      const root = tenantRoot(dir, uidArg);
+      const project = projectArg ?? HOSTED_DEFAULT_PROJECT;
+      if (userScope) {
+        if (!tenantHasUserScope(root)) fail(`uid ${uidArg} has no user-scope corrections`);
+      } else {
+        if (!PROJECT_RE.test(project)) fail(`--project "${project}" is not a valid project slug`);
+        if (!tenantProjects(root).includes(project)) fail(`uid ${uidArg} has no project ${project}`);
+      }
+      const ledger = userScope ? USER_SCOPE_PROJECT : project;
+      const where = userScope ? "scope user (all projects)" : `project "${project}"`;
 
       if (sub === "approve") {
-        const out = await asOwner(dir, uidArg, () => confirmPendingCorrection(project, id));
+        const out = await asOwner(dir, uidArg, () => confirmPendingCorrection(ledger, id));
         if (!out.ok) fail(`not approved: ${printable(out.reason ?? "unknown reason")}`);
         process.stdout.write(
-          `approved for uid "${uidArg}" project "${project}": ${printable(out.rule ?? "", 1000)}\n` +
+          `approved for uid "${uidArg}" ${where}: ${printable(out.rule ?? "", 1000)}\n` +
           (out.merged
             ? "An active correction with the same rule identity already existed: this one was merged into it and the existing wording is kept.\n"
-            : "It is active from the next session_start.\n") +
+            : userScope ? "It is active in ALL projects of this user from the next session_start.\n" : "It is active from the next session_start.\n") +
           (out.reason ? `note: ${printable(out.reason)}\n` : ""),
         );
         return;
       }
-      const out = await asOwner(dir, uidArg, () => resolvePendingCorrection(project, id, "reject", { reason: "rejected by the owner (operator CLI)" }));
+      const out = await asOwner(dir, uidArg, () => resolvePendingCorrection(ledger, id, "reject", { reason: "rejected by the owner (operator CLI)" }));
       if (!out.success) fail(`not rejected: ${printable(out.error ?? "unknown reason")}`);
-      process.stdout.write(`rejected ${printable(id, 120)} for uid "${uidArg}" project "${project}"\n`);
+      process.stdout.write(`rejected ${printable(id, 120)} for uid "${uidArg}" ${where}\n`);
       return;
     }
     fail(`unknown corrections subcommand: ${sub ?? "(none)"}`);

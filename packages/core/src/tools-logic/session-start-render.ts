@@ -22,7 +22,7 @@ export const SESSION_START_MAX_BYTES_MIN = 1024;
 
 export type SectionId =
   | "dream_health" | "store_doctor" | "owner" | "alignment" | "continuity" | "header" | "behavior_rules" | "hard_rules"
-  | "state" | "watch_for" | "pending" | "recent" | "insights" | "rooms" | "cross_project" | "captures" | "mirror"
+  | "advisory_rules" | "state" | "watch_for" | "pending" | "recent" | "insights" | "rooms" | "cross_project" | "captures" | "mirror"
   | "unclaimed" | "empty_state" | "extra";
 
 /** `lines` include the section's own blank separators (exactly as formatTerse pushed them); [] when the section is absent. `rank` 0 = never dropped whole. */
@@ -39,6 +39,15 @@ export interface RenderSessionStartOptions {
   maxBytes?: number;
   /** Append the `[ab:<arm>]` experiment tag outside the fence (default true, as the MCP terse text always did). hook-start passes false: it never printed the arm. */
   abTag?: boolean;
+}
+
+/** v3.6 Wave 2A — header of the advisory (P1) rules block. The tray (apps/tray/src/view.ts) recognises it. */
+export const ADVISORY_HEADER = "📎 Advisory rules (P1: follow unless the owner says otherwise):";
+/** An advisory rule line is bounded to this many characters (a P0 keeps RULE_RENDER_MAX). */
+const ADVISORY_RULE_MAX = 160;
+/** "(all projects) " before a user-scope rule, nothing before a project rule. */
+export function scopeMarker(c: { scope?: "user" }): string {
+  return c.scope === "user" ? "(all projects) " : "";
 }
 
 /** Truncate to nearest word boundary (lifted verbatim from the MCP renderer). */
@@ -131,10 +140,19 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
     for (const c of result.corrections) {
       const tierTag = c.tier ? ` [${c.tier}]` : "";
       // Whole rule; bounded only by RULE_RENDER_MAX, always with a visible "…" (3.5.4: no 120-character cut).
-      hard.push(`  [${c.severity.toUpperCase()}] ${boundRule(c.rule)}${tierTag}`);
+      hard.push(`  [${c.severity.toUpperCase()}] ${scopeMarker(c)}${boundRule(c.rule)}${tierTag}`);
     }
   }
   add("hard_rules", 0, hard);
+
+  // ── Advisory rules (P1, v3.6 Wave 2A) — both modes, right after HARD RULES; droppable under the byte cap ─
+  const advisory: string[] = [];
+  if (result.advisory_rules && result.advisory_rules.length > 0) {
+    advisory.push("", ADVISORY_HEADER);
+    for (const c of result.advisory_rules) advisory.push(`  [P1] ${scopeMarker(c)}${boundRule(c.rule, ADVISORY_RULE_MAX)}`);
+    if (result.rules_more && result.rules_more > 0) advisory.push(`  … +${result.rules_more} more advisory rules not shown`);
+  }
+  add("advisory_rules", 2, advisory);
 
   // ── State card — right after HARD RULES; nothing for a card without fields ─
   const stateLines = result.state ? formatStateSection(result.state) : [];

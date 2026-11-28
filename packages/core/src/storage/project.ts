@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { getLegacyRoot, getTenantContext, isTenantScoped } from "../types.js";
-import { projectsRootDir, UNCLAIMED_PROJECT, isUnclaimedProject } from "./paths.js";
+import { projectsRootDir, UNCLAIMED_PROJECT, isUnclaimedProject, isUserScopeProject } from "./paths.js";
 import { bookkeep, inReadScope } from "./deferred-bookkeeping.js";
 import type { ProjectInfo } from "../types.js";
 
@@ -343,6 +343,16 @@ export async function resolveProject(project: string | undefined): Promise<strin
   // No allowlist registration, no dir probe: it is not a project.
   if (isUnclaimedProject(project)) return UNCLAIMED_PROJECT;
 
+  // v3.6 user scope: the user-scope sentinel is never a project. A tool's `project` argument must not be able to
+  // address the user scope (only check's human_correction.scope does, internally), so it is refused here even
+  // if a `projects/_user` directory were planted on disk.
+  if (isUserScopeProject(project)) {
+    throw new Error(
+      `Invalid project slug "${project}": it names the user scope, which is not a project. ` +
+      `To record a rule for every project, pass human_correction.scope "user" to check.`,
+    );
+  }
+
   if (!project || project === "auto") {
     // fix5 (2026-09-11, eval-standard S5 plan #5): a FAILED auto-detection no
     // longer throws, and an INVALID auto-detected slug no longer resolves to
@@ -372,7 +382,13 @@ export async function resolveProject(project: string | undefined): Promise<strin
   if (!isValidProjectSlug(project)) {
     // See comment above — deliberately raw, not routed through resolveProjectDirName.
     const projectDir = path.join(projectsRootDir(), project);
-    if (!fs.existsSync(projectDir)) {
+    // v3.6: the existing-dir escape hatch only covers a directory directly under projects/. A slug such as
+    // "../user" joins to `<root>/user` (the user scope), which exists once a user rule does; it must not count.
+    const rel = path.relative(projectsRootDir(), projectDir);
+    // Exactly ONE path segment: "user/corrections" would otherwise count once a real project named "user" has
+    // corrections (projects/user/corrections exists) and resolve to a nested slug.
+    const directChild = rel !== "" && !path.isAbsolute(rel) && rel !== ".." && !/[\\/]/.test(rel);
+    if (!directChild || !fs.existsSync(projectDir)) {
       throw new Error(
         `Invalid project slug "${project}". Slugs must contain at least one letter ` +
         `and cannot be UUIDs, end with .md, start with _, or be a reserved word ` +

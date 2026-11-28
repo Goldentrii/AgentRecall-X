@@ -8,7 +8,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { getRoot, getLegacyRoot } from "../types.js";
+import { getRoot, getLegacyRoot, isTenantScoped } from "../types.js";
 import { sanitizeName } from "./sanitize.js";
 import { getSessionId } from "./session.js";
 
@@ -68,6 +68,46 @@ export function unclaimedSessionDir(sid: string): string {
   const resolved = path.join(unclaimedRootDir(), safe);
   assertInsideRoot(resolved, getRoot(), `_unclaimed/${sid}`);
   return resolved;
+}
+
+// ---------------------------------------------------------------------------
+// User scope (v3.6 Wave 2) — rules that apply in every project of one store
+// ---------------------------------------------------------------------------
+
+/**
+ * The user-scope SENTINEL. Like `_unclaimed` it is not a valid project slug (`_` prefix), and
+ * `resolveProject()` refuses it outright, so no tool's `project` argument can ever address the user
+ * scope — only `human_correction.scope: "user"` (check) and the owner's confirm path do, by passing
+ * this constant internally. `projectSubPath()` routes it to `<root>/user/corrections/...`, which is
+ * the one choke point that lets every corrections/pending function work for the user scope unchanged.
+ */
+export const USER_SCOPE_PROJECT = "_user";
+/** `<root>/user` — sibling of `projects/`, so nothing that enumerates `projects/` ever sees it. */
+export const USER_SCOPE_DIRNAME = "user";
+/** The only subtree the user scope may hold. */
+const USER_SCOPE_SUBDIR = "corrections";
+
+/** Is this slug the user-scope sentinel? (Exact match — never a prefix or case-folded test.) */
+export function isUserScopeProject(project: string | undefined | null): boolean {
+  return project === USER_SCOPE_PROJECT;
+}
+
+/** `<root>/user/<segments...>`, jailed inside `<root>/user` (assertInsideRoot). */
+export function userSubPath(...segments: string[]): string {
+  const root = getRoot();
+  const base = path.resolve(root, USER_SCOPE_DIRNAME);
+  const resolved = path.resolve(base, ...segments);
+  assertInsideRoot(resolved, root, `${USER_SCOPE_DIRNAME}/${segments.join("/")}`);
+  assertInsideRoot(resolved, base, `${USER_SCOPE_DIRNAME}/${segments.join("/")}`);
+  return resolved;
+}
+
+/**
+ * Whether user-scope rules are read and written. Always on inside a tenant scope (hosted); locally
+ * opt-in with AGENT_RECALL_USER_RULES=1, so a local store without the variable behaves exactly as before.
+ */
+export function userScopeEnabled(): boolean {
+  return isTenantScoped() || process.env.AGENT_RECALL_USER_RULES === "1";
 }
 
 /**
@@ -293,6 +333,17 @@ export function projectSubPath(project: string, ...segments: string[]): string {
   if (isUnclaimedProject(project)) {
     const resolved = path.join(unclaimedSessionDir(getSessionId()), ...segments);
     assertInsideRoot(resolved, getRoot(), project);
+    return resolved;
+  }
+  // v3.6 user scope: the sentinel routes to `<root>/user/corrections/...` and nowhere else. Any other first
+  // segment (journal, palace, digest, the project root itself, ...) throws, so a writer that is handed the
+  // sentinel by mistake fails loudly instead of creating a user-scope file outside corrections/.
+  if (isUserScopeProject(project)) {
+    if (segments[0] !== USER_SCOPE_SUBDIR) {
+      throw new Error(`The user scope stores corrections only (asked for "${segments[0] ?? ""}")`);
+    }
+    const resolved = userSubPath(...segments);
+    assertInsideRoot(resolved, path.resolve(getRoot(), USER_SCOPE_DIRNAME, USER_SCOPE_SUBDIR), project);
     return resolved;
   }
   const root = getRoot();

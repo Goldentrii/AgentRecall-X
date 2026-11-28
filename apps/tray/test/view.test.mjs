@@ -72,6 +72,34 @@ test("behavior policies join the rules", () => {
   assert.equal(d.rules[0].text, "When releasing: run the checks");
 });
 
+test("a user-scope rule keeps its (all projects) mark in the text, and its tier is still parsed", () => {
+  const d = parseMemory("⛔ HARD RULES (always follow, no exceptions):\n  [P0] (all projects) Never force-push a shared branch. [gate]\n  [P0] Never deploy on a Friday.");
+  assert.equal(d.rules.length, 2);
+  assert.deepEqual(d.rules[0], { severity: "P0", text: "(all projects) Never force-push a shared branch.", tier: "gate" });
+  assert.deepEqual(d.rules[1], { severity: "P0", text: "Never deploy on a Friday.", tier: null });
+  assert.deepEqual(d.other, []);
+});
+
+test("the advisory block yields P1 rules; its '+N more' line lands in other", () => {
+  const text = [
+    "Owner (identity card v1)", "I am Tong.", "",
+    "⛔ HARD RULES (always follow, no exceptions):", "  [P0] Never push.", "",
+    "📎 Advisory rules (P1: follow unless the owner says otherwise):",
+    "  [P1] Prefer small diffs.", "  [P1] (all projects) Prefer British spelling in docs.",
+    "  … +4 more advisory rules not shown",
+  ].join("\n");
+  const d = parseMemory(text);
+  assert.equal(d.owner, "I am Tong.");
+  assert.deepEqual(d.rules.map((r) => [r.severity, r.text]), [
+    ["P0", "Never push."], ["P1", "Prefer small diffs."], ["P1", "(all projects) Prefer British spelling in docs."],
+  ]);
+  assert.deepEqual(d.other, ["… +4 more advisory rules not shown"]);
+  // The advisory header ends an owner card body like any other section start.
+  const owner = parseMemory("Owner (identity card v1)\nI am Tong.\n📎 Advisory rules (P1: follow unless the owner says otherwise):\n  [P1] Be kind.");
+  assert.equal(owner.owner, "I am Tong.");
+  assert.equal(owner.rules[0].severity, "P1");
+});
+
 test("unknown lines are kept as plain text, in order, never dropped and never parsed as markup", () => {
   const d = parseMemory("🔴 Store problem: <img src=x onerror=alert(1)>\nSomething new the server says\n  [P0] orphan indented line");
   assert.deepEqual(d.other, ["🔴 Store problem: <img src=x onerror=alert(1)>", "Something new the server says", "[P0] orphan indented line"]);

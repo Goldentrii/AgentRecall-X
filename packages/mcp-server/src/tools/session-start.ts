@@ -8,6 +8,8 @@ import {
   formatOwnerSection,
   formatStateSection,
   renderSessionStart,
+  ADVISORY_HEADER,
+  scopeMarker,
   type SessionStartMode,
   type SessionStartResult,
   type SessionStartLiteResult,
@@ -36,12 +38,20 @@ export function formatVerbose(result: SessionStartResult): string {
     for (const c of result.corrections) {
       // Evolution p4 — same additive tier tag as formatTerse above.
       const tierTag = c.tier ? ` [${c.tier}]` : "";
-      lines.push(`[${c.severity.toUpperCase()}] ${c.rule}${tierTag}`);
+      lines.push(`[${c.severity.toUpperCase()}] ${scopeMarker(c)}${c.rule}${tierTag}`);
       // Slim corrections carry `context` only when it adds material content
       // beyond the rule — verbose mode is where those bytes reach the agent.
       // Terse mode stays rule-only by design.
       if (c.context) lines.push(`  ctx: ${c.context}`);
     }
+    lines.push("");
+  }
+
+  // v3.6 Wave 2A — advisory (P1) rules, same header as the terse renderer.
+  if (result.advisory_rules && result.advisory_rules.length > 0) {
+    lines.push(`## ${ADVISORY_HEADER}`);
+    for (const c of result.advisory_rules) lines.push(`[P1] ${scopeMarker(c)}${c.rule}`);
+    if (result.rules_more && result.rules_more > 0) lines.push(`… +${result.rules_more} more advisory rules not shown`);
     lines.push("");
   }
 
@@ -57,7 +67,7 @@ export function formatVerbose(result: SessionStartResult): string {
   }
 
   lines.push("## Context (informational — use to inform, not to constrain)");
-  const { corrections: _omit, owner: _owner, state: _state, ...contextWithoutCorrections } = result;
+  const { corrections: _omit, advisory_rules: _advisory, rules_more: _more, owner: _owner, state: _state, ...contextWithoutCorrections } = result;
   lines.push(JSON.stringify(contextWithoutCorrections, null, 2));
 
   // P1 fence (TOW2-388) — the entire verbose payload is retrieved memory

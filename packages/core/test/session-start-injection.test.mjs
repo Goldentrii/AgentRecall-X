@@ -15,7 +15,8 @@
  *  12. P0-overflow: dense P0s intentionally exceed corrections_total; zero P1s.
  *  13. Context-heuristic boundary: +19 omitted, +21 included, shorter omitted.
  *  14. Realistic load: 6 P0s + 8 P1s + 5 insights + 3 rooms + captures — every
- *      section within budget (except the documented P0 exception).
+ *      section within budget (except the documented P0 exception); whole payload
+ *      ≤1800 tokens and ≤1500 tokens without the advisory (P1) block.
  *  15. Cards v1 §7.5: identity card at cap + state card at max add ≤ 4,200 chars.
  */
 
@@ -515,8 +516,8 @@ describe("session_start injection efficacy", () => {
         tags: ["process"], active: true, proof_count: 2, proof_confidence: 0.9,
       });
     }
-    // 8 P1s (by design NOT surfaced at session_start — readP0Corrections filters
-    // to P0; P1s surface via check/recall instead).
+    // 8 P1s (never in `corrections` — readP0Corrections filters to P0; since
+    // v3.6 Wave 2A they surface in the budgeted advisory block instead).
     for (let i = 0; i < 8; i++) {
       writeRawCorrection(TEST_ROOT, proj, {
         id: `2026-06-0${i + 1}-realistic-p1-${i}`,
@@ -572,15 +573,33 @@ describe("session_start injection efficacy", () => {
     assert.ok(sectionLen(result.active_rooms) <= 500 + 20, `active_rooms section ${sectionLen(result.active_rooms)} chars must be ≤520`);
     assert.ok(sectionLen(result.recent_captures) <= 550 + 20, `recent_captures section ${sectionLen(result.recent_captures)} chars must be ≤570`);
 
-    // Total payload within the 1500-token bar (chars/4 proxy).
-    const totalChars = JSON.stringify(result).length;
+    // v3.6 Wave 2A: the 8 P1s surface as the compact advisory block (rule only, at most 10), never in `corrections`
+    // (asserted above). Architect ruling (wave-2a-fix-4): the advisory block has a real serialized-size budget
+    // (SECTION_CHAR_LIMITS.advisory_total = 1200 JSON chars ≈ 300 tokens), and the WHOLE payload is measured again:
+    // documented total = 1500 tokens for the pre-v3.6 sections + 300 for the advisory block = 1800 tokens
+    // (proposal 2026-11-27 §2.5). Both bars are asserted: (a) whole payload ≤1800, (b) payload without the advisory
+    // block (advisory_rules, rules_more) ≤1500, the unchanged pre-v3.6 bar.
+    assert.equal(result.advisory_rules.length, 8, "all 8 P1s fit the advisory block (cap 10, 1200-char budget)");
+    assert.equal(result.rules_more, undefined);
+    assert.ok(result.advisory_rules.every((r) => r.severity === "p1" && !("context" in r)), "advisory rules are rule only");
+    assert.ok(sectionLen(result.advisory_rules) <= 1200, `advisory_rules section ${sectionLen(result.advisory_rules)} chars must be ≤1200`);
+    // (a) The whole payload, advisory block included.
+    const wholeChars = JSON.stringify(result).length;
+    const wholeTokens = Math.ceil(wholeChars / 4);
+    assert.ok(
+      wholeTokens <= 1800,
+      `realistic-load whole payload must be ≤1800 tokens; measured ${wholeTokens} tokens (${wholeChars} chars)`
+    );
+    // (b) The pre-v3.6 surface (everything but the advisory block) keeps the 1500-token bar.
+    const { advisory_rules: _advisory, rules_more: _more, ...preAdvisory } = result;
+    const totalChars = JSON.stringify(preAdvisory).length;
     const totalTokens = Math.ceil(totalChars / 4);
     assert.ok(
       totalTokens <= 1500,
-      `realistic-load payload must be ≤1500 tokens; measured ${totalTokens} tokens (${totalChars} chars)`
+      `realistic-load payload without the advisory block must be ≤1500 tokens; measured ${totalTokens} tokens (${totalChars} chars)`
     );
-    // Leave the measured number visible in test output for the report.
-    console.log(`[realistic-load] payload: ${totalChars} chars ≈ ${totalTokens} tokens; sections: corrections=${sectionLen(result.corrections)} insights=${sectionLen(result.insights)} rooms=${sectionLen(result.active_rooms)} captures=${sectionLen(result.recent_captures)}`);
+    // Leave the measured numbers visible in test output for the report.
+    console.log(`[realistic-load] whole payload: ${wholeChars} chars ≈ ${wholeTokens} tokens (bar 1800); without advisory: ${totalChars} chars ≈ ${totalTokens} tokens (bar 1500); advisory_rules ${sectionLen(result.advisory_rules)} chars (budget 1200); sections: corrections=${sectionLen(result.corrections)} insights=${sectionLen(result.insights)} rooms=${sectionLen(result.active_rooms)} captures=${sectionLen(result.recent_captures)}`);
   });
 
   it("Test 15 (Cards v1 §7.5): identity card at cap + state card at max add ≤ 4,200 chars", async () => {

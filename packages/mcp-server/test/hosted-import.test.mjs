@@ -840,6 +840,7 @@ describe("import — rules are opt-in, digests never", () => {
   });
 
   // v3.6: user-scope rules (user/habits.json, user/corrections/**) are an exact allowlist and always rule files.
+  // Wave 2B-2: single-level .json/.jsonl/.md files in user/corrections/ and user/corrections/_pending/ (core's ledgers).
   const USER_FILES = ["user/corrections/2026-01-01-u.json", "user/corrections/_pending/p.json", "user/habits.json"];
   const USER_ARCHIVE = () => tarOf([
     { name: "user", type: "5" },
@@ -866,15 +867,42 @@ describe("import — rules are opt-in, digests never", () => {
     assert.equal(classifyPath("agentrecall-gh-1/user/habits.json", false, undefined).rule, true, "wrapped too");
     for (const d of ["user", "user/", "user/corrections", "user/corrections/_pending/"]) assert.equal(why(d, true), "ok", d);
     for (const d of ["user/other", "user/corrections/deep", "user/corrections/_pending/deeper", "user/habits.json"]) assert.equal(why(d, true), "type", `dir ${d}`);
+    // The files core writes next to the records (Wave 2B-2): ledgers and the index, directly in either directory.
+    for (const p of [
+      "user/corrections/_index.md", "user/corrections/_outcomes.jsonl", "user/corrections/_rejected.jsonl",
+      "user/corrections/_pending/_rejected.jsonl", "user/corrections/_pending/_resolved.jsonl",
+      "user/corrections/a.md", "user/corrections/a.jsonl", "user/corrections/_pending/a.md", "user/corrections/_pending/a.jsonl",
+      "agentrecall-gh-1/user/corrections/_outcomes.jsonl", "agentrecall-gh-1/user/corrections/_pending/_resolved.jsonl",
+    ]) {
+      const v = classifyPath(p, false, undefined);
+      assert.equal(v.ok, true, p);
+      assert.equal(v.rule, true, `${p} is a rule file`);
+    }
     for (const p of [
       "user", "user/other.json", "user/habits.md", "user/habits.JSON", "user/habits.json.bak", "user/corrections",
-      "user/corrections/a.md", "user/corrections/a.JSON", "user/corrections/a.jsonl", "user/corrections/noext",
+      "user/corrections/a.JSON", "user/corrections/noext",
       "user/corrections/deep/a.json", "user/corrections/_pending/deep/a.json", "user/corrections/_pending/a.txt",
       "user/x/corrections/a.json", "user/.hidden.json", "user/corrections/.a.json", "user/habits/x.json",
+      // still refused after Wave 2B-2: other extensions, upper/mixed case, names directly in user/, deeper paths, dotfiles, temp files
+      "user/corrections/a.txt", "user/corrections/a.MD", "user/corrections/a.Md", "user/corrections/a.JSONL", "user/corrections/a.Jsonl",
+      "user/corrections/_pending/a.JSONL", "user/corrections/_pending/a.MD", "user/corrections/a.jsonl.bak", "user/corrections/a.mdx",
+      "user/corrections/a.json.tmp.123.456", "user/corrections/_index.md.tmp-ab12cd34", "user/corrections/.jsonl", "user/corrections/.md",
+      "user/habits.jsonl", "user/notes.md", "user/_outcomes.jsonl", "user/x.jsonl",
+      "user/corrections/deep/a.jsonl", "user/corrections/deep/a.md", "user/corrections/_pending/deep/a.jsonl", "user/corrections/_pending/deep/a.md",
+      "user/corrections/_pending/_pending/a.jsonl", "user/x/corrections/_outcomes.jsonl", "user/corrections/_archive/a.md",
+      "user/corrections/.a.jsonl", "user/corrections/.a.md", "user/corrections/_pending/.x.md", "user/corrections/.git/a.md",
     ]) assert.equal(why(p), "type", p);
-    for (const p of ["user/../x.json", "user/corrections/../../x.json", "user/./habits.json", "user\\habits.json", "/user/habits.json", "user//habits.json", "user/corrections/a:b.json"]) {
-      assert.equal(why(p), "path", p);
+    for (const p of [
+      "user/../x.json", "user/corrections/../../x.json", "user/./habits.json", "user\\habits.json", "/user/habits.json", "user//habits.json", "user/corrections/a:b.json",
+      "user/corrections/../_outcomes.jsonl", "user/corrections/_pending/../../x.jsonl", "user/corrections/./a.md", "user\\corrections\\a.jsonl",
+      "/user/corrections/a.md", "user/corrections//a.jsonl", "user/corrections/a\u0001.jsonl", "user/corrections/a\u007f.md",
+      "user/corrections/CON.jsonl", "user/corrections/nul.md", "user/corrections/_pending/aux.md", "user/corrections/a.jsonl.", "user/corrections/a.md ",
+      "user/corrections/a|b.jsonl", "user/corrections/a?.md", `user/corrections/${"a".repeat(256)}.jsonl`, "user/corrections/a.md/",
+    ]) {
+      assert.equal(why(p), "path", JSON.stringify(p));
     }
+    assert.equal(classifyPath("agentrecall-a/user/corrections/_outcomes.jsonl", false, "agentrecall-b").ok, false, "a second wrapper is refused");
+    assert.equal(classifyPath("user/corrections/_outcomes.jsonl", false, "agentrecall-b").ok, false, "unwrapped entry in a wrapped archive");
     assert.equal(isRuleFile(["user", "anything"]), true);
     assert.equal(isRuleFile(["user"]), true);
   });
@@ -886,14 +914,15 @@ describe("import — rules are opt-in, digests never", () => {
       const r1 = await off.b.upload({ csrf: off.csrf, rules: undefined }, USER_ARCHIVE());
       assert.equal(r1.status, 200, r1.text);
       assert.deepEqual(snapshot(env.tenants("gh-64")), ["projects/main/journal/ok.md"]);
-      assert.match(r1.text, /<strong>3<\/strong> always-follow rules were not imported/);
+      // Wave 2B-2: user/corrections/a.md is now a user-scope rule file (single level, .md), so 4 rule files, not 3.
+      assert.match(r1.text, /<strong>4<\/strong> always-follow rules were not imported/);
       assert.match(r1.text, /<strong>0<\/strong> always-follow corrections are now active/);
-      assert.match(r1.text, /left out/, "the extra-depth / wrong-extension user/ entries are refused and counted");
+      assert.match(r1.text, /left out/, "the extra-depth / wrong-place user/ entries are refused and counted");
 
       const on = await env.user(65);
       const r2 = await on.b.upload({ csrf: on.csrf, rules: "1" }, USER_ARCHIVE());
       assert.equal(r2.status, 200, r2.text);
-      assert.deepEqual(snapshot(env.tenants("gh-65")), ["projects/main/journal/ok.md", ...USER_FILES].sort());
+      assert.deepEqual(snapshot(env.tenants("gh-65")), ["projects/main/journal/ok.md", ...USER_FILES, "user/corrections/a.md"].sort());
       assert.match(r2.text, /<strong>1<\/strong> always-follow correction is now active/, "the user-scope p0 counts");
       assert.ok(!/were not imported/.test(r2.text));
       assert.ok(!fs.existsSync(path.join(env.tenants("gh-65"), "escape.json")) && !fs.existsSync(path.join(env.dataDir, "tenants", "escape.json")));
@@ -944,6 +973,161 @@ describe("import — rules are opt-in, digests never", () => {
       assert.equal((await u.b.upload({ csrf: u.csrf, rules: "yes" }, tarOf(GOOD))).status, 400, "a bad rules value");
       assert.equal((await u.b.upload({ csrf: u.csrf, mode: "merge" }, tarOf(GOOD))).status, 400, "a bad mode");
     } finally { await env.close(); }
+  });
+});
+
+// ---- user scope: "Download my memory" → "Import memory" is a faithful round trip (Wave 2B-2) ----------------
+
+describe("import — the user scope round-trips through download and import", () => {
+  // A user-scope rule is made through the REAL flow (check scope 'user' → owner approves on /review → session_start),
+  // so A's user/ holds exactly what core writes there: the record, _index.md, _outcomes.jsonl and the _pending ledgers.
+  const RULE = "Never push to the release branch on a Friday without asking the owner.";
+  const REJECTED = "Never delete the staging bucket without asking the owner.";
+  const WAITING = "Never rename the main repository without asking the owner.";
+  const D_RULE = "Never merge a dependency bump without asking the owner.";
+  const WRAP = "agentrecall-gh-301/";
+  let env, archive, aUser, userEntries, classifyPath;
+
+  const userDirOf = (uid) => path.join(env.tenants(uid), "user");
+  /** Every regular file under a tenant's user/, as { "user/<rel>": Buffer }. */
+  const userFiles = (uid) => Object.fromEntries(snapshot(userDirOf(uid)).map((rel) => [`user/${rel}`, fs.readFileSync(path.join(userDirOf(uid), ...rel.split("/")))]));
+  const pendingRows = (uid) => {
+    const dir = path.join(userDirOf(uid), "corrections", "_pending");
+    return !fs.existsSync(dir) ? [] : fs.readdirSync(dir).filter((f) => f.endsWith(".json") && !f.startsWith("_")).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")));
+  };
+  const proposeUser = (token, rule) => tool(env.base, token, "check", {
+    goal: "record what the owner said", project: "alpha",
+    human_correction: { rule, why: "The owner said so in chat on the last deploy.", applies_when: ["git", "deploy"], scope: "user" },
+  });
+  /** The owner decides a user-scope row on /review (the same browser session as /connect). */
+  async function decide(u, action, id) {
+    const page = await u.b.go("/review");
+    assert.equal(page.status, 200, page.text.slice(0, 300));
+    const r = await u.b.post(`/review/${action}`, { id, scope: "user", csrf: csrfOf(page.text) });
+    assert.equal(r.status, 303, r.text.slice(0, 300));
+    assert.equal(r.location, "/review");
+  }
+  const importLine = (uid) => env.logs.filter((l) => l.startsWith(`[connect] import uid=${uid} `)).at(-1);
+  const refusedIn = (line) => Number(/ refused=(\d+) /.exec(line)?.[1]);
+  /** What the import must decide for each archive entry, judged by the same classifyPath. */
+  const verdicts = () => readTar(archive).map((e) => ({ ...e, v: classifyPath(e.name, e.type === "5", undefined) }));
+
+  before(async () => {
+    ({ classifyPath } = await load("tar-import.js"));
+    env = await startEnv();
+    const a = await env.user(301);
+    const tok = await mcpOAuthToken(env.base, env.mock, { id: 301 }, "A agent");
+    for (const rule of [RULE, REJECTED, WAITING]) assert.match(await proposeUser(tok, rule), /"status":\s*"staged"/);
+    const idOf = (rule) => pendingRows("gh-301").find((r) => r.context.startsWith(rule))?.id;
+    await decide(a, "approve", idOf(RULE));
+    await decide(a, "reject", idOf(REJECTED));
+    const start = await tool(env.base, tok, "session_start", { project: "alpha" });
+    assert.ok(start.includes(`(all projects) ${RULE}`), `A's own session_start renders it:\n${start}`);
+    // session_start queues its "retrieved" outcome; the next write tool call applies it (deferred bookkeeping).
+    await tool(env.base, tok, "remember", { content: "a note so the queued bookkeeping is applied", project: "alpha" });
+    assert.ok(await until(() => fs.existsSync(path.join(userDirOf("gh-301"), "corrections", "_outcomes.jsonl"))), "the outcome row was written");
+
+    // What core wrote under A's user/: one active record, its index, the outcome ledger, the waiting row and both _pending ledgers.
+    const names = snapshot(userDirOf("gh-301"));
+    const records = names.filter((n) => /^corrections\/[^_/][^/]*\.json$/.test(n));
+    const rows = names.filter((n) => /^corrections\/_pending\/[^_/][^/]*\.json$/.test(n));
+    assert.equal(records.length, 1, names.join(","));
+    assert.equal(rows.length, 1, names.join(","));
+    assert.deepEqual(names, [...records, "corrections/_index.md", "corrections/_outcomes.jsonl", ...rows, "corrections/_pending/_rejected.jsonl", "corrections/_pending/_resolved.jsonl"].sort());
+    const rec = JSON.parse(fs.readFileSync(path.join(userDirOf("gh-301"), ...records[0].split("/")), "utf8"));
+    assert.equal(rec.scope, "user");
+    assert.equal(rec.severity, "p0");
+    assert.ok(rec.context.startsWith(RULE));
+
+    const res = await fetch(env.base + "/connect/download", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: a.b.cookieFor("/connect"), "sec-fetch-site": "same-origin", connection: "close" }, body: form({ csrf: a.csrf }) });
+    assert.equal(res.status, 200);
+    archive = Buffer.from(await res.arrayBuffer());
+    aUser = userFiles("gh-301");
+    userEntries = readTar(archive).filter((e) => e.type === "0" && e.name.startsWith(`${WRAP}user/`));
+    assert.deepEqual(userEntries.map((e) => e.name.slice(WRAP.length)).sort(), Object.keys(aUser).sort(), "the download has every file of A's user/");
+    for (const e of userEntries) assert.ok(aUser[e.name.slice(WRAP.length)].equals(e.data), `${e.name}: the download is byte-identical`);
+  });
+  after(async () => { await env?.close(); });
+
+  it("every user/ entry of the download is admitted, as a rule file; no user/ entry would be refused", () => {
+    for (const { name, type, v } of verdicts()) {
+      if (!name.startsWith(`${WRAP}user`)) continue;
+      assert.equal(v.ok, true, `${name} (${type === "5" ? "dir" : "file"}) is admitted`);
+      if (type === "0") assert.equal(v.rule, true, `${name} is a rule file`);
+    }
+  });
+
+  it("add mode with the rules box: B's user/ is byte-identical to A's, nothing of it refused, and B's agent gets the rule in another project", async () => {
+    const b = await env.user(302);
+    const tokB = await mcpOAuthToken(env.base, env.mock, { id: 302 }, "B agent");
+    assert.ok(!(await tool(env.base, tokB, "session_start", { project: "gamma" })).includes(RULE), "B starts without it");
+    assert.equal(fs.existsSync(userDirOf("gh-302")), false);
+    const r = await b.b.upload({ csrf: b.csrf, mode: "add", rules: "1" }, archive);
+    assert.equal(r.status, 200, r.text);
+
+    assert.deepEqual(Object.keys(userFiles("gh-302")).sort(), Object.keys(aUser).sort(), "exactly A's user/ files, nothing more or less");
+    for (const [rel, data] of Object.entries(userFiles("gh-302"))) assert.ok(data.equals(aUser[rel]), `${rel} is byte-identical`);
+    // Refusals are only what the policy refuses outside user/ (the log line carries the count); none is a user/ entry.
+    const refused = verdicts().filter((e) => !e.v.ok);
+    assert.ok(refused.every((e) => !e.name.startsWith(`${WRAP}user`)), refused.map((e) => e.name).join(","));
+    assert.equal(refusedIn(importLine("gh-302")), refused.length, importLine("gh-302"));
+    assert.ok(!/<code>[^<]*user\//.test(r.text), "no user/ path among the left-out samples");
+    assert.ok(!/not imported/.test(r.text), "no rule file was skipped");
+    assert.match(r.text, /<strong>1<\/strong> always-follow correction is now active/, "the user-scope p0 counts as always-follow");
+
+    const start = await tool(env.base, tokB, "session_start", { project: "gamma" });
+    assert.ok(start.includes(`(all projects) ${RULE}`), `B's agent gets it in gamma, marked (all projects):\n${start}`);
+    assert.ok(!start.includes(REJECTED), "the rejected proposal never activates");
+  });
+
+  it("add mode WITHOUT the box: nothing under user/ is created, every user/ file is counted as a skipped rule, and C's agent never gets it", async () => {
+    const c = await env.user(303);
+    const tokC = await mcpOAuthToken(env.base, env.mock, { id: 303 }, "C agent");
+    const r = await c.b.upload({ csrf: c.csrf, mode: "add", rules: undefined }, archive);
+    assert.equal(r.status, 200, r.text);
+    assert.equal(fs.existsSync(userDirOf("gh-303")), false, "no user/ directory at all");
+    const ruleFiles = verdicts().filter((e) => e.type === "0" && e.v.ok && e.v.rule);
+    assert.ok(userEntries.every((u) => ruleFiles.some((f) => f.name === u.name)), "every user/ file is among the rule files");
+    assert.ok(userEntries.length >= 6);
+    const n = ruleFiles.length;
+    assert.match(r.text, new RegExp(`<strong>${n}</strong> always-follow ${n === 1 ? "rule was" : "rules were"} not imported`), "the skipped count covers every user/ file");
+    assert.match(r.text, /<strong>0<\/strong> always-follow corrections are now active/);
+    const start = await tool(env.base, tokC, "session_start", { project: "gamma" });
+    assert.ok(!start.includes(RULE), `C's agent has no such rule:\n${start}`);
+    assert.equal(fs.existsSync(userDirOf("gh-303")), false, "session_start created no user scope either");
+  });
+
+  it("replace mode with the box over a user who has a different user rule: D's user/ becomes A's, the old tree is in trash", async () => {
+    const d = await env.user(304);
+    const tokD = await mcpOAuthToken(env.base, env.mock, { id: 304 }, "D agent");
+    assert.match(await proposeUser(tokD, D_RULE), /"status":\s*"staged"/);
+    await decide(d, "approve", pendingRows("gh-304")[0].id);
+    // (No session_start for D before the replace: it would queue a "retrieved" write for D's old rule, and a background
+    // flush landing after the swap would append to the NEW user/ ledger while this test compares it byte for byte.)
+    const oldUser = userFiles("gh-304");
+    const oldRecord = Object.keys(oldUser).find((k) => /^user\/corrections\/[^_/][^/]*\.json$/.test(k));
+    assert.ok(oldRecord, Object.keys(oldUser).join(","));
+    const oldRec = JSON.parse(oldUser[oldRecord].toString("utf8"));
+    assert.equal(oldRec.scope, "user", "D has an active user rule of their own before the replace");
+    assert.ok(oldRec.context.startsWith(D_RULE) && oldRec.active !== false);
+
+    const r = await d.b.upload({ csrf: d.csrf, mode: "replace", confirm: "REPLACE", rules: "1" }, archive);
+    assert.equal(r.status, 200, r.text);
+    const now = userFiles("gh-304");
+    assert.deepEqual(Object.keys(now).sort(), Object.keys(aUser).sort(), "D's user/ is exactly A's");
+    for (const [rel, data] of Object.entries(now)) assert.ok(data.equals(aUser[rel]), `${rel} is byte-identical`);
+    assert.ok(!(oldRecord in now), "D's old rule is no longer in the tenant");
+
+    const kept = fs.readdirSync(env.trash).filter((n) => n.startsWith("gh-304-"));
+    assert.equal(kept.length, 1, kept.join(","));
+    assert.match(kept[0], /^gh-304-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/);
+    const trashed = path.join(env.trash, kept[0]);
+    for (const [rel, data] of Object.entries(oldUser)) assert.ok(fs.readFileSync(path.join(trashed, ...rel.split("/"))).equals(data), `${rel} kept in trash`);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(trashed, ...oldRecord.split("/")), "utf8")).context.startsWith(D_RULE));
+
+    const start = await tool(env.base, tokD, "session_start", { project: "gamma" });
+    assert.ok(start.includes(`(all projects) ${RULE}`), `A's rule is active for D:\n${start}`);
+    assert.ok(!start.includes(D_RULE), "D's replaced rule is not");
   });
 });
 

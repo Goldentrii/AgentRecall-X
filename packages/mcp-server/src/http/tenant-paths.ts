@@ -33,6 +33,16 @@ export function tenantProjects(root: string): string[] {
 }
 
 /**
+ * Whether the tenant has a user scope on disk: `<root>/user`, the directory core's
+ * USER_SCOPE_PROJECT sentinel routes to (rules for every project of this memory).
+ * Only looks, never creates, so listing an account's proposals cannot conjure an
+ * empty user scope. "user" is the fixed on-disk name, never a value from a request.
+ */
+export function tenantHasUserScope(root: string): boolean {
+  return fs.existsSync(path.join(root, "user"));
+}
+
+/**
  * Run `fn` as the OWNER of tenant `uid`: a tenant scope WITHOUT
  * stageAgentCorrections, which is what lets confirmPendingCorrection activate.
  * Only the operator CLI and the owner's signed-in review page may call this;

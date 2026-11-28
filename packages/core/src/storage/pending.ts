@@ -7,6 +7,8 @@
  *   _rejected.jsonl    — hard-noise drops, cap evictions, TTL expiries, and
  *                        explicit review rejections (append-only, capped)
  *   _resolved.jsonl    — promotion audit trail (append-only, capped)
+ * User scope (v3.6): ~/.agent-recall/user/corrections/_pending/, same layout — the
+ * USER_SCOPE_PROJECT sentinel routes there through projectSubPath, so nothing below changes.
  *
  * WHY THIS EXISTS: every low-trust capture channel — check()'s legacy STRING
  * human_correction, the CLI hook channel (correction-detector /
@@ -44,7 +46,7 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { ensureDir } from "./fs-utils.js";
 import { byteCap, sanitizeName } from "./sanitize.js";
-import { projectSubPath } from "./paths.js";
+import { projectSubPath, isUserScopeProject } from "./paths.js";
 import { toCredentialRef, credentialKeyOf, type CredentialRef } from "../types.js";
 import { withLock } from "./filelock.js";
 import { scrubForCloud } from "./content-guard.js";
@@ -107,6 +109,12 @@ export interface PendingRecord {
    */
   authored_by?: CredentialRef;
   provenance: { source: string; mode: "told" | "observed" };
+  /**
+   * v3.6 Wave 2 — "user" on a row staged in the user scope (`<root>/user/corrections/_pending/`): approving it
+   * activates a rule for every project. Stamped by stagePendingCorrection when staging to the user-scope
+   * sentinel. Absent = project scope (every row before v3.6).
+   */
+  scope?: "user";
 }
 
 export interface StagePendingInput {
@@ -447,6 +455,7 @@ export async function stagePendingCorrection(project: string, input: StagePendin
         ...(toCredentialRef(input.authoredBy) ? { authored_by: toCredentialRef(input.authoredBy) } : {}),
         reason: input.reason,
         provenance: { source: input.source ?? input.channel, mode: "told" },
+        ...(isUserScopeProject(project) ? { scope: "user" as const } : {}),
       };
 
       writeRecordAtomic(path.join(dir, `${record.id}.json`), record);

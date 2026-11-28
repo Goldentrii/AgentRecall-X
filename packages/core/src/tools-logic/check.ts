@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { resolveProject } from "../storage/project.js";
+import { USER_SCOPE_PROJECT, isUserScopeProject, userScopeEnabled } from "../storage/paths.js";
 import { todayISO } from "../storage/fs-utils.js";
 import { extractKeywords, generateSlug } from "../helpers/auto-name.js";
 import { generateTags } from "../helpers/tag-generator.js";
@@ -66,6 +67,14 @@ export interface HumanCorrectionStructured {
   applies_when?: string[];
   pending_id?: string;
   resolution?: "promote" | "reject";
+  /**
+   * v3.6 Wave 2 — where the rule lives. "project" (default, same as absent): the resolved project's
+   * corrections. "user": the user scope (`<root>/user/corrections/`), a rule for EVERY project of this
+   * memory; staging, activation and pending_id resolution all target the user scope, while the rest of
+   * check() (goal, action matching, alignment log) keeps the resolved project. Refused (nothing stored)
+   * when the store has the user scope disabled (userScopeEnabled). Any other value is invalid.
+   */
+  scope?: "user" | "project";
 }
 
 export interface CheckInput {
@@ -161,6 +170,8 @@ export interface CheckResult {
     status: "staged" | "rejected_junk" | "invalid_structured" | "promoted" | "review_rejected" | "not_found" | "staging_failed";
     reason?: string;
     agent_instruction?: string;
+    /** v3.6: "user" when this disposition targeted the user scope (human_correction.scope "user"). */
+    scope?: "user";
   };
   /**
    * Wave 5 — forward anticipation: does this goal resemble a tendency the user
@@ -296,12 +307,23 @@ export interface ConfirmPendingResult {
  * Confirms a row only when it carries a complete {rule, why, applies_when}.
  * The write goes through check()'s normal validated path, so the quality gate,
  * severity classifier and audit trail are the same as a direct capture.
+ *
+ * v3.6: `project` may be USER_SCOPE_PROJECT (a user-scope proposal, staged under
+ * `<root>/user/corrections/_pending/`). That sentinel is taken as is — never passed
+ * through resolveProject, which refuses it — and the inner check() runs with
+ * scope "user" and the trusted `userScopeOnly` origin, so the active record lands
+ * in `<root>/user/corrections/` and no project-side file (alignment log,
+ * telemetry, palace) is written for the confirmation.
  */
 export async function confirmPendingCorrection(project: string, id: string): Promise<ConfirmPendingResult> {
   if (agentCorrectionsStaged()) {
     return { ok: false, reason: "only the owner (operator) can confirm a correction; this is an agent channel" };
   }
-  const slug = await resolveProject(project);
+  const userScope = isUserScopeProject(project);
+  if (userScope && !userScopeEnabled()) {
+    return { ok: false, reason: "the user scope (rules for every project) is not enabled on this store" };
+  }
+  const slug = userScope ? USER_SCOPE_PROJECT : await resolveProject(project);
   let rows: PendingRecord[];
   try {
     rows = await listPendingCorrections(slug, { strict: true });
@@ -332,9 +354,10 @@ export async function confirmPendingCorrection(project: string, id: string): Pro
     res = await check({
       goal: `owner confirmation of staged correction ${id}`,
       confidence: "high",
-      project: slug,
-      human_correction: { rule, why, applies_when, pending_id: id },
-    }, { authoredBy: credentialKeyOf(row.authored_by) });
+      // User scope: no project — check() never resolves one under userScopeOnly.
+      ...(userScope ? {} : { project: slug }),
+      human_correction: { rule, why, applies_when, pending_id: id, ...(userScope ? { scope: "user" as const } : {}) },
+    }, { authoredBy: credentialKeyOf(row.authored_by), ...(userScope ? { userScopeOnly: true } : {}) });
   } catch (err) {
     // The write may or may not have happened: say which, never a bare failure.
     const a = added();
@@ -357,10 +380,54 @@ export async function confirmPendingCorrection(project: string, id: string): Pro
 export interface CheckOrigin {
   /** Credential id ("token:<id>") of the agent that proposed the staged correction being activated (confirmPendingCorrection). */
   authoredBy?: string;
+  /**
+   * v3.6 — confirmPendingCorrection activating a USER-scope proposal. No project is resolved (there is
+   * none), only the human_correction is processed (it must carry scope "user"), and check() returns right
+   * after it: no alignment log, telemetry, palace, prediction or action matching is attributed to any
+   * project for the confirmation. Unreachable from a tool call: tools never pass an origin.
+   */
+  userScopeOnly?: boolean;
+}
+
+/**
+ * v3.6 — human_correction.scope gate. undefined / "project" keep the pre-3.6 behaviour; "user" is allowed only
+ * when the store has the user scope enabled; anything else is refused. A refusal stores nothing.
+ */
+function scopeRefusal(scope: unknown): { reason: string; agent_instruction: string } | undefined {
+  if (scope === undefined || scope === "project") return undefined;
+  if (scope === "user") {
+    if (userScopeEnabled()) return undefined;
+    return {
+      reason: "scope: the user scope is not enabled on this store",
+      agent_instruction:
+        "The user scope (rules that apply to every project) is not enabled on this store, so nothing was stored. " +
+        "To record the rule for this project only, call check() again without scope (or with scope \"project\"). " +
+        "The store owner can enable user rules locally with AGENT_RECALL_USER_RULES=1.",
+    };
+  }
+  const shown = typeof scope === "string" ? JSON.stringify(scope.slice(0, 40)) : typeof scope;
+  return {
+    reason: `scope: must be "user" or "project" (got ${shown})`,
+    agent_instruction:
+      "human_correction.scope must be \"user\" (a rule for every project of this memory) or \"project\" " +
+      "(the default: this project only). Call check() again with one of those, or without scope. Nothing was stored.",
+  };
 }
 
 export async function check(input: CheckInput, origin: CheckOrigin = {}): Promise<CheckResult> {
-  const slug = await resolveProject(input.project);
+  const hcIn = input.human_correction;
+  const hcScope: unknown = hcIn && typeof hcIn === "object" ? (hcIn as { scope?: unknown }).scope : undefined;
+  const userOnly = origin.userScopeOnly === true;
+  if (userOnly && hcScope !== "user") {
+    throw new Error('check(): userScopeOnly requires a structured human_correction with scope "user"');
+  }
+  // userScopeOnly never resolves a project: the sentinel is refused by resolveProject, and nothing below
+  // the correction disposition runs (early return after it).
+  const slug = userOnly ? USER_SCOPE_PROJECT : await resolveProject(input.project);
+  // v3.6: where the correction itself is staged / written / resolved. Everything else keeps `slug`.
+  const userScope = hcScope === "user";
+  const target = userScope ? USER_SCOPE_PROJECT : slug;
+  const refusedScope = hcIn && typeof hcIn === "object" ? scopeRefusal(hcScope) : undefined;
 
   // Set when the correction quality gate rejects a human_correction (surfaced
   // in the result so the rejection is never silent).
@@ -413,12 +480,16 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         correctionPending = { status: "staging_failed", reason: stageRes.reason };
       }
     }
+  } else if (hc && typeof hc === "object" && refusedScope) {
+    // v3.6: an invalid scope, or "user" on a store without the user scope — nothing is staged or written.
+    gateRejection = refusedScope.reason;
+    correctionPending = { status: "invalid_structured", ...refusedScope };
   } else if (hc && typeof hc === "object") {
     if (hc.resolution === "reject") {
       if (!hc.pending_id) {
         correctionPending = { status: "not_found", reason: "resolution:'reject' requires a pending_id" };
       } else {
-        const res = await resolvePendingCorrection(slug, hc.pending_id, "reject", {
+        const res = await resolvePendingCorrection(target, hc.pending_id, "reject", {
           reason: hc.why,
           // Owner gate: an agent may discard a partial capture, never a proposal awaiting the owner.
           ...(agentCorrectionsStaged() ? { refuse: refuseUnlessPartialCapture } : {}),
@@ -469,7 +540,7 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         // and STAGED (never silently dropped).
         const reason = validation.failures.map((f) => `${f.field}: ${f.reason}`).join("; ");
         gateRejection = reason;
-        const stageRes = await stagePendingCorrection(slug, {
+        const stageRes = await stagePendingCorrection(target, {
           kind: "correction",
           channel: "check_structured_incomplete",
           text: [hc.rule?.trim(), hc.why?.trim()].filter(Boolean).join("\n\nWhy: ") || "(empty structured correction)",
@@ -489,7 +560,7 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         // proposal. It is staged with everything the owner needs (rule, why,
         // applies_when) and only confirmPendingCorrection() can activate it.
         const rule = proposed.rule!;
-        const stageRes = await stagePendingCorrection(slug, {
+        const stageRes = await stagePendingCorrection(target, {
           kind: "correction",
           channel: "check_structured_unconfirmed",
           text: `${rule}${WHY_SEPARATOR}${proposed.why!}`,
@@ -509,7 +580,7 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           // already retired same-rule partials; this covers a reworded rule. A
           // proposal awaiting the owner is never retired from here.
           if (hc.pending_id && hc.pending_id !== stageRes.id) {
-            await resolvePendingCorrection(slug, hc.pending_id, "reject", {
+            await resolvePendingCorrection(target, hc.pending_id, "reject", {
               reason: `superseded by ${stageRes.id}`,
               refuse: refuseUnlessPartialCapture,
             });
@@ -518,7 +589,11 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
             id: stageRes.id,
             status: "staged",
             agent_instruction:
-              "The correction was STAGED for the owner's confirmation and is NOT active. On this server agents cannot " +
+              (userScope
+                ? "The rule was STAGED as a USER rule for the owner's confirmation and is NOT active. Once the owner " +
+                  `approves it, it applies to ALL projects of this memory, not only "${slug}". `
+                : "The correction was STAGED for the owner's confirmation and is NOT active. ") +
+              "On this server agents cannot " +
               "activate corrections. Tell the user it is waiting for the owner to confirm" +
               (ownerReviewUrl() ? ` in the browser at ${ownerReviewUrl()}` : "") + "; do not retry or re-submit it.",
           };
@@ -555,11 +630,11 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           const corrId = slugPart.replace(/-/g, "")
             ? `${corrDate}-${slugPart}`
             : `${corrDate}-r${crypto.createHash("sha256").update(corrRule).digest("hex").slice(0, 8)}`;
-          const writeResult = await writeCorrection(slug, {
+          const writeResult = await writeCorrection(target, {
             id: corrId,
             date: corrDate,
             severity,
-            project: slug,
+            project: target,
             rule: corrRule,
             context: corrText,
             tags: corrTags,
@@ -585,7 +660,7 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           } else {
             activatedRule = rule;
             if (hc.pending_id) {
-              const res = await resolvePendingCorrection(slug, hc.pending_id, "promote", {
+              const res = await resolvePendingCorrection(target, hc.pending_id, "promote", {
                 correction_id: writeResult.id,
               });
               correctionPending = res.success
@@ -603,6 +678,22 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         }
       }
     }
+  }
+
+  // v3.6: every disposition that targeted the user scope says so.
+  if (correctionPending && userScope) correctionPending = { ...correctionPending, scope: "user" };
+
+  // v3.6: the owner's confirmation of a user-scope proposal stops here — there is no project to record
+  // an alignment check, telemetry, prediction or action match against.
+  if (userOnly) {
+    return {
+      recorded: false,
+      project: USER_SCOPE_PROJECT,
+      watch_for: [],
+      similar_past_deltas: [],
+      correction_gate_rejected: gateRejection,
+      ...(correctionPending ? { correction_pending: correctionPending } : {}),
+    };
   }
 
   // 1. Record this alignment check. Fix #2: the `corrections` field is fed

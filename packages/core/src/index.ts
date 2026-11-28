@@ -206,6 +206,16 @@ export {
   unclaimedRootDir,
   unclaimedSessionDir,
 } from "./storage/paths.js";
+// Storage — v3.6 user scope: rules that apply in every project of one store
+// (`<root>/user/corrections/`). Addressed only through check()'s
+// human_correction.scope "user" and the owner's confirm path, never a tool's
+// `project` argument (resolveProject refuses the sentinel).
+export {
+  USER_SCOPE_PROJECT,
+  isUserScopeProject,
+  userSubPath,
+  userScopeEnabled,
+} from "./storage/paths.js";
 export {
   UNCLAIMED_TTL_MS,
   recordUnclaimedProvenance,
@@ -566,7 +576,7 @@ export {
   type SessionStartMode,
   type SlimCorrection,
 } from "./tools-logic/session-start.js";
-export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN } from "./tools-logic/session-start-render.js";
+export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN, ADVISORY_HEADER, scopeMarker } from "./tools-logic/session-start-render.js";
 export type { RenderSessionStartOptions, RenderedSection, SectionId } from "./tools-logic/session-start-render.js";
 export {
   buildRecognition,

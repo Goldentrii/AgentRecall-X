@@ -41,6 +41,28 @@ it("cards mode renders owner, header, hard rules and state (plus behaviour polic
   assert.deepEqual(ids(withRules), ["owner", "header", "behavior_rules", "hard_rules", "state", "pending"]);
 });
 
+it("v3.6 user rules and the advisory block: (all projects) marks, right after HARD RULES, rank 2 (droppable), +N more line", () => {
+  const r = {
+    ...CARDS,
+    corrections: [{ id: "u", severity: "p0", rule: "Never force-push.", tier: "gate", scope: "user" }, { id: "c", severity: "p0", rule: "Never push." }],
+    advisory_rules: [{ id: "a", severity: "p1", rule: "Prefer small diffs." }, { id: "b", severity: "p1", rule: "x".repeat(300), scope: "user" }],
+    rules_more: 3,
+  };
+  assert.deepEqual(ids(r), ["owner", "header", "hard_rules", "advisory_rules", "state"]);
+  assert.equal(sessionStartSections(r).find((s) => s.id === "advisory_rules").rank, 2);
+  const text = strip(renderSessionStart(r));
+  assert.ok(text.includes("  [P0] (all projects) Never force-push. [gate]\n  [P0] Never push.\n\n📎 Advisory rules (P1: follow unless the owner says otherwise):\n  [P1] Prefer small diffs.\n  [P1] (all projects) x"), text);
+  const long = text.split("\n").find((l) => l.startsWith("  [P1] (all projects) x"));
+  assert.ok(long.endsWith("…") && long.length <= "  [P1] (all projects) ".length + 161, long);
+  assert.ok(text.includes("\n  … +3 more advisory rules not shown\n"));
+  // Under a tight cap the advisory block goes before any rank-0 section loses a line; HARD RULES stay whole.
+  const bytes = Buffer.byteLength(renderSessionStart(r));
+  const capped = renderSessionStart(r, { maxBytes: bytes - 1 });
+  assert.ok(!capped.includes("📎") && capped.includes("[P0] (all projects) Never force-push.") && capped.includes("State (updated"), capped);
+  // No advisory field → no section lines (the pinned fixture path).
+  assert.deepEqual(sessionStartSections(CARDS).find((s) => s.id === "advisory_rules").lines, []);
+});
+
 it("a bare cards payload is the header plus the empty line core sets; the full-mode header keeps the session counts", () => {
   const bare = { ...CARDS, corrections: [], empty_state: "No cards yet for p — session_end writes the state card; ar identity init creates the owner card." };
   delete bare.owner;

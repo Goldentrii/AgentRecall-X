@@ -31,6 +31,8 @@ const FRESH_COACHING = /^No memory yet for (.+?): /;
 const HEADER = /^AgentRecall — (.+?)(?:\s{2,}.*)?$/;
 const OWNER_HEAD = /^Owner \(identity card v\d+\)$/;
 const HARD_HEAD = /^⛔ HARD RULES\b/;
+/** The advisory (P1) rules block: its lines have the same shape as HARD RULES lines. */
+const ADVISORY_HEAD = /^📎 Advisory rules\b/;
 const POLICY_HEAD = /^📜 Behavior policies\b/;
 const STATE_HEAD = /^State \(updated (\d{4}-\d{2}-\d{2})(?:, stale: \d+ d)?\)$/;
 const PENDING = /^⏳ (\d+) proposed corrections? awaits? the owner's confirmation\b/;
@@ -40,7 +42,7 @@ const STATE_SCALAR = /^(Goal|Next|Last session): (.*)$/;
 const STATE_LIST = /^(Blockers|Open decisions|Pointers):$/;
 const LIST_ITEM = /^\s+- (.*)$/;
 /** Section starts after an owner card body, which is free text and may itself contain blank lines. */
-const SECTION_START = /^(?:⛔|📜|⏳|📓|💡|🏛|🔗|📝|🪞|📥|⚠|🎯|🟡|🔴)|^State \(updated |^AgentRecall — |^No memory yet for /;
+const SECTION_START = /^(?:⛔|📎|📜|⏳|📓|💡|🏛|🔗|📝|🪞|📥|⚠|🎯|🟡|🔴)|^State \(updated |^AgentRecall — |^No memory yet for /;
 
 /** Fixed display order of the state card rows. */
 const STATE_ORDER = ["Goal", "Next", "Blockers", "Open decisions", "Pointers", "Last session"];
@@ -84,7 +86,7 @@ export function parseMemory(text: string): MemoryDoc {
     if ((m = HEADER.exec(line))) { doc.project = m[1]; mode = "none"; continue; }
     if ((m = FRESH_COACHING.exec(line))) { doc.fresh = true; mode = "none"; continue; }
     if (OWNER_HEAD.test(line)) { mode = "owner"; continue; }
-    if (HARD_HEAD.test(line)) { mode = "hard"; continue; }
+    if (HARD_HEAD.test(line) || ADVISORY_HEAD.test(line)) { mode = "hard"; continue; }
     if (POLICY_HEAD.test(line)) { mode = "policy"; continue; }
     if ((m = STATE_HEAD.exec(line))) { mode = "state"; doc.stateUpdated = m[1]; list = null; continue; }
     if ((m = PENDING.exec(line))) { doc.pending = Number(m[1]); mode = "none"; continue; }

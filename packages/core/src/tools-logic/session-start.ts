@@ -21,11 +21,11 @@ import { readIdentityCard } from "../storage/identity-card.js";
 import { readStateCard, stateCardHasContent, type StateCard } from "../storage/state-card.js";
 import { readAwarenessState, fetchDashboardArchivedTitles } from "../palace/awareness.js";
 import { recallInsights, readInsightsIndex } from "../palace/insights-index.js";
-import { journalDirs, projectSubPath } from "../storage/paths.js";
+import { journalDirs, projectSubPath, USER_SCOPE_PROJECT, userScopeEnabled } from "../storage/paths.js";
 import { extractSection } from "../helpers/sections.js";
 import { todayISO, truncateUtf8Bytes } from "../storage/fs-utils.js";
 import { readAlignmentLog, extractWatchPatterns, computeDecisionCalibration, type WatchForPattern } from "../helpers/alignment-patterns.js";
-import { readCorrections, readActiveCorrections, readP0Corrections, recordOutcome, getCorrectionKPIs, rankCorrections, fullRuleOf, displayRule, type CorrectionRecord } from "../storage/corrections.js";
+import { readCorrections, readActiveCorrections, readP0Corrections, recordOutcome, getCorrectionKPIs, rankCorrections, fullRuleOf, displayRule, distillRuleIdentity, type CorrectionRecord } from "../storage/corrections.js";
 import { activationEnabled, activationTieBreak, loadAssocGraph, todayDayString } from "../retrieval/activation.js";
 // Evolution p4 (2026-09-17) — soft-constraint ladder render tag. `tierOf` is
 // recomputed FRESH here (never reads CorrectionRecord.tier — that field is a
@@ -175,6 +175,8 @@ function toSlimCorrection(c: CorrectionRecord, asOfDay: string): SlimCorrection 
     // which only ever reads `severity`/`rule`/`context` from this shape.
     tier: tierOf(c, asOfDay),
   };
+  // v3.6 Wave 2A: set only on a user-scope rule, so a project rule's slim shape is unchanged.
+  if (c.scope === "user") slim.scope = "user";
   const rule = fullRuleOf(c);
   let ctx = (c.context ?? "").trim();
   // The rule is already in `rule` (whole since 3.5.4): keep only what context adds.
@@ -184,6 +186,41 @@ function toSlimCorrection(c: CorrectionRecord, asOfDay: string): SlimCorrection 
     slim.context = sliceAtWord(ctx, 300);
   }
   return slim;
+}
+
+/** v3.6 Wave 2A — at most this many P1 rules are shown in `advisory_rules`; the rest are counted in `rules_more`. */
+const ADVISORY_RULES_MAX = 10;
+
+/** An advisory (P1) rule for the payload: the rule only, no context and no KPI fields; `scope` only on a user rule. */
+function toAdvisoryRule(c: CorrectionRecord): SlimCorrection {
+  return { id: c.id, severity: c.severity, rule: displayRule(c), ...(c.scope === "user" ? { scope: "user" as const } : {}) };
+}
+
+/**
+ * In-memory copies tagged by the scope they were READ from (never by what the file claims): user-scope records get
+ * `scope: "user"`, project records lose any `scope` field. The tag decides the render marker and the outcome ledger.
+ */
+function tagScope(records: CorrectionRecord[], user: boolean): CorrectionRecord[] {
+  return records.map((r) => {
+    const { scope: _ignored, ...rest } = r;
+    return user ? { ...rest, scope: "user" as const } : rest;
+  });
+}
+
+/**
+ * Keep the first record of each distilled rule identity (distillRuleIdentity of the whole rule), skipping identities
+ * already in `seen`, and add the kept identities to `seen`. Callers list user-scope records first so the user record
+ * wins a cross-scope duplicate. An empty identity never matches anything.
+ */
+function dedupeByRuleIdentity(records: CorrectionRecord[], seen: Set<string>): CorrectionRecord[] {
+  const out: CorrectionRecord[] = [];
+  for (const r of records) {
+    const key = distillRuleIdentity(fullRuleOf(r));
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push(r);
+  }
+  return out;
 }
 
 /**
@@ -209,9 +246,15 @@ function toSlimCorrection(c: CorrectionRecord, asOfDay: string): SlimCorrection 
  *   recent briefs:   300+250 raw chars (today+yesterday, per-field caps)
  *   behavior_rules:  per-field caps only (when≤100, do≤120 raw chars)
  *   continuity:      500  (~125 tokens) — F2 continuity wave (2026-07-31)
+ *   advisory_rules:  1200 (~300 tokens) — v3.6 Wave 2A advisory (P1) block, see applyAdvisoryBudget
  *   other sections:  unbounded (already small or absent-when-empty)
  *
- * Total: ~6000 serialized chars → ~1500 tokens (target: ≤1500 tokens median).
+ * Total: ~6000 serialized chars → ~1500 tokens for the pre-v3.6 sections, plus
+ * the advisory block's 1200 chars → ~300 tokens = ~1800 tokens documented total
+ * (target: ≤1800 tokens median, ≤1500 without the advisory block; the v3.6 token
+ * budget is docs/proposals/2026-11-27-fable-5-2-agent-first-architecture.md §2.5).
+ * The advisory budget never touches a P0: it applies to P1 rules only, and every
+ * active P1 it does not show is counted in `rules_more` (never dropped silently).
  */
 const SECTION_CHAR_LIMITS = {
   // correction_rule: removed in 3.5.4 — rules are shown whole (bounded by RULE_RENDER_MAX in toSlimCorrection).
@@ -234,7 +277,28 @@ const SECTION_CHAR_LIMITS = {
   continuity_title: 120,      // per continuity entry title (UTF-8 BYTES)
   continuity_next_step: 160,  // per continuity entry next_step (UTF-8 BYTES, only when present)
   continuity_total: 500,     // total serialized continuity budget (JSON chars)
+  advisory_total: 1200,      // total serialized advisory_rules budget (JSON chars, P1 only; first P1 always shown)
 } as const;
+
+/**
+ * v3.6 Wave 2A — which ranked P1s the advisory block shows. Admits P1s in rank order while fewer than
+ * ADVISORY_RULES_MAX are shown and the serialized block (JSON.stringify of the shown toAdvisoryRule items,
+ * i.e. the per-item JSON lengths plus the array's brackets and commas) stays within advisory_total; stops at
+ * the first P1 that does not fit. The first P1 is always admitted, however long. The caller counts every
+ * P1 not returned in `rules_more`. Never sees a P0.
+ */
+function applyAdvisoryBudget(p1Ranked: CorrectionRecord[]): CorrectionRecord[] {
+  const shown: CorrectionRecord[] = [];
+  let used = 1; // "[" (each item then adds its JSON length + one "," or the closing "]")
+  for (const c of p1Ranked) {
+    if (shown.length >= ADVISORY_RULES_MAX) break;
+    const itemSize = JSON.stringify(toAdvisoryRule(c)).length + 1;
+    if (shown.length > 0 && used + itemSize > SECTION_CHAR_LIMITS.advisory_total) break;
+    shown.push(c);
+    used += itemSize;
+  }
+  return shown;
+}
 
 /** Apply per-section char limits to slim corrections, respecting P0 priority. */
 function applyCorrectionBudget(corrections: SlimCorrection[]): SlimCorrection[] {
@@ -334,6 +398,11 @@ export interface SlimCorrection {
    * produces has one.
    */
   tier?: "gate" | "nudge" | "watch";
+  /**
+   * v3.6 Wave 2A — "user" on a rule from the user scope (`<root>/user/corrections/`), which applies in every
+   * project; renderers mark it "(all projects)". Absent on a project rule.
+   */
+  scope?: "user";
 }
 
 export interface SessionStartResult {
@@ -416,7 +485,19 @@ export interface SessionStartResult {
    */
   recent_captures: Array<{ date: string; question: string; answer: string }>;
   watch_for: WatchForPattern[];
+  /**
+   * Every active P0 of the project and (when userScopeEnabled()) of the user scope, ranked, deduplicated by rule
+   * identity (the user-scope record wins). Never capped: no P0 is ever dropped.
+   */
   corrections: SlimCorrection[];
+  /**
+   * v3.6 Wave 2A — active P1 rules of both scopes, ranked, deduplicated against each other and against the P0s,
+   * at most 10 and at most SECTION_CHAR_LIMITS.advisory_total serialized chars (the first P1 always shown), rule only
+   * (no context). Absent when there is none to show, and in the A/B OFF arm.
+   */
+  advisory_rules?: SlimCorrection[];
+  /** v3.6 Wave 2A — active P1 rules not shown in `advisory_rules`. Absent when 0. */
+  rules_more?: number;
   /**
    * Fix #2 (dual-channel capture gate, 2026-09-11) — captures awaiting
    * review in corrections/_pending/ (staged string-form corrections, hook
@@ -1037,9 +1118,9 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     }
   }
 
-  // 7. P0 corrections — always-load behavioral rules (max 10).
-  // P5: rank by severity → proof_confidence → recency → proof_count so the most
-  // authoritative, evidence-backed rules win the cap (was: arbitrary newest-10).
+  // 7. P0 corrections — always-load behavioral rules, ALL of them (v3.6 Wave 2A removed the old 10 cap: a P0 is
+  // never dropped), of the project and of the user scope.
+  // P5: rank by severity → proof_confidence → recency → proof_count (the order they are shown in).
   // We read the FULL records for outcome tracking, then slim them for the payload.
   //
   // PERF (2026-07-27): read the corrections directory ONCE for this whole
@@ -1059,7 +1140,28 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // not just this one, and is out of scope for this project-scoped fix.)
   const allCorrectionsOnce = readCorrections(slug);
   const activeCorrectionsOnce = readActiveCorrections(slug, allCorrectionsOnce);
-  const severityRanked = rankCorrections(readP0Corrections(slug, allCorrectionsOnce), 10);
+  // v3.6 Wave 2A — user-scope rules apply in every project. Read once, and only when the user scope is enabled
+  // (always in a tenant scope; locally AGENT_RECALL_USER_RULES=1). readCorrections never creates a directory.
+  const userScopeOn = userScopeEnabled();
+  const userCorrectionsOnce = userScopeOn ? readCorrections(USER_SCOPE_PROJECT) : [];
+  // P0: EVERY active P0 of both scopes (no cap: a P0 is never dropped), user records first so a cross-scope
+  // duplicate keeps the user record; then ranked as before.
+  const seenRuleIdentities = new Set<string>();
+  const p0Pool = dedupeByRuleIdentity([
+    ...tagScope(readP0Corrections(USER_SCOPE_PROJECT, userCorrectionsOnce), true),
+    ...tagScope(readP0Corrections(slug, allCorrectionsOnce), false),
+  ], seenRuleIdentities);
+  const severityRanked = rankCorrections(p0Pool);
+  // P1: active P1s of both scopes, deduplicated against each other and against the P0s above, ranked; at most
+  // ADVISORY_RULES_MAX and at most SECTION_CHAR_LIMITS.advisory_total serialized chars are shown (the first P1
+  // always), the rest counted. `p1Shown` is the post-budget list: it alone feeds the payload, the "retrieved"
+  // outcomes and `hasRules`.
+  const p1Ranked = rankCorrections(dedupeByRuleIdentity([
+    ...tagScope(readActiveCorrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter((r) => r.severity !== "p0"), true),
+    ...tagScope(activeCorrectionsOnce.filter((r) => r.severity !== "p0"), false),
+  ], seenRuleIdentities));
+  const p1Shown = applyAdvisoryBudget(p1Ranked);
+  const p1More = p1Ranked.length - p1Shown.length;
   // Evolution p3 (AGENT_RECALL_ACTIVATION=1, default OFF): activation
   // TIE-BREAK applied strictly AFTER rankCorrections' own severity/
   // proof_confidence keys (see activation.ts::activationTieBreak's own doc
@@ -1095,13 +1197,15 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     // is "yesterday" in UTC). "sv" locale formats as YYYY-MM-DD.
     const todayStr = new Date().toLocaleDateString("sv");
     const nowISO = new Date().toISOString();
-    for (const c of rawCorrections) {
+    // v3.6 Wave 2A: every rule actually returned — the P0s and the shown P1s — each in its own ledger.
+    for (const c of [...rawCorrections, ...p1Shown]) {
       if (c.last_retrieved && new Date(c.last_retrieved).toLocaleDateString("sv") === todayStr) continue; // already counted today
+      const ledger = c.scope === "user" ? USER_SCOPE_PROJECT : slug;
       try {
         // Ranking input (retrieved_count, last_retrieved, the alignment KPI): queued inside a read.
-        await bookkeep({ key: `retrieved:${slug}:${c.id}`, apply: () => recordOutcome({
+        await bookkeep({ key: `retrieved:${ledger}:${c.id}`, apply: () => recordOutcome({
           correction_id: c.id,
-          project: slug,
+          project: ledger,
           kind: "retrieved",
           at: nowISO,
           evidence: "surfaced at session_start",
@@ -1123,6 +1227,10 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     rawCorrections.map((c) => toSlimCorrection(c, todayDayString())),
   );
   const corrections: SlimCorrection[] = abArm === "off" ? [] : correctionsSlim;
+  // v3.6 Wave 2A advisory block — absent when empty and in the A/B OFF arm (correction-derived).
+  const advisorySlim = p1Shown.map(toAdvisoryRule);
+  const advisoryRules: SlimCorrection[] | undefined = abArm !== "off" && advisorySlim.length > 0 ? advisorySlim : undefined;
+  const rulesMore: number | undefined = abArm !== "off" && p1More > 0 ? p1More : undefined;
 
   // 7b. Fix #2 (dual-channel capture gate, 2026-09-11): pending-review
   // counter. listPendingCorrections runs the TTL/cap sweep, so an expired
@@ -1133,7 +1241,11 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   let pendingCorrections: SessionStartResult["pending_corrections"];
   if (abArm !== "off") {
     try {
-      const staged = await listPendingCorrections(slug);
+      // v3.6 Wave 2A: user-scope proposals count too (count only — their text is never shown here).
+      const staged = [
+        ...await listPendingCorrections(slug),
+        ...(userScopeOn ? await listPendingCorrections(USER_SCOPE_PROJECT) : []),
+      ];
       if (staged.length > 0) { // Cards v2: surfaced in both modes — session_start is the only place an agent learns that staged items await check() before the TTL expires them
         pendingCorrections = { count: staged.length, ids: staged.slice(0, 3).map((p) => p.id) };
       }
@@ -1223,9 +1335,11 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // corrections-only project must not flash the "No memory found" banner.
   // Cards v1: a state card with any field filled is project memory; a frontmatter-only file is not.
   const hasStateContent = Boolean(stateCard && stateCardHasContent(stateCard));
+  // v3.6 Wave 2A: advisory (P1) rules are rules shown to the agent, so they make the project non-empty too.
+  const hasRules = correctionsSlim.length > 0 || advisorySlim.length > 0;
   const isEmpty = full
-    ? !resume && correctionsSlim.length === 0 && !todayBrief && !yesterdayBrief && olderCount === 0 && !hasCaptures && !hasPalaceContent && !hasStateContent
-    : !ownerCard && correctionsSlim.length === 0 && !hasStateContent && readBehaviorPolicies(slug).rules.length === 0; // Cards v2: empty when it would render no card and no rule (P0 or behaviour policy)
+    ? !resume && !hasRules && !todayBrief && !yesterdayBrief && olderCount === 0 && !hasCaptures && !hasPalaceContent && !hasStateContent
+    : !ownerCard && !hasRules && !hasStateContent && readBehaviorPolicies(slug).rules.length === 0; // Cards v2: empty when it would render no card and no rule (P0 or behaviour policy)
 
   // Trigger backfill if Supabase is configured (non-blocking)
   const sbConfig = readSupabaseConfig();
@@ -1508,6 +1622,8 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     recent_captures: capturesBudgeted,
     watch_for,
     corrections,
+    ...(advisoryRules ? { advisory_rules: advisoryRules } : {}),
+    ...(rulesMore !== undefined ? { rules_more: rulesMore } : {}),
     ...(pendingCorrections ? { pending_corrections: pendingCorrections } : {}),
     resume,
     behavior_rules: rulesBudgeted,

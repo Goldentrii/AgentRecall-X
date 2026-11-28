@@ -6,8 +6,17 @@
  */
 import { esc, shell } from "./oauth-pages.js";
 
+/**
+ * Where approving a proposal activates it. "project": that project only. "user": the
+ * user scope, a rule every agent of this memory follows in every project.
+ */
+export type ReviewScope = "user" | "project";
+
 export interface ReviewItem {
   id: string;
+  /** Absent is read as "project" (the only kind before v3.6). */
+  scope?: ReviewScope;
+  /** The project slug; empty for a user-scope item (it belongs to no single project). */
   project: string;
   severity: string;
   seenCount: number;
@@ -39,8 +48,13 @@ export interface ReviewSignInView {
   privacyUrl?: string;
 }
 
+/** The exact badge a user-scope proposal carries. */
+export const GLOBAL_BADGE = "[GLOBAL · ALL PROJECTS]";
+const GLOBAL_SENTENCE = "Approving this makes every one of your agents follow it in every project of this memory, not only the project it was proposed in.";
+
 const NOTICES: Record<string, string> = {
   approved: "Approved. It is active from the next session_start.",
+  approved_user: "Approved. It is active in all projects of this memory from the next session_start.",
   merged: "Approved. An active correction with the same rule already existed, so this one was merged into it and the existing wording is kept.",
   rejected: "Rejected. It will not become active.",
   gone: "That proposal is no longer waiting, or its text changed after it was shown. Nothing was activated.",
@@ -55,6 +69,8 @@ export function noticeKey(v: unknown): string | undefined {
 const REVIEW_STYLE = `
 main{max-width:760px}
 .p{background:var(--sunk);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:16px 0}
+.p.global{border-color:var(--gold);border-width:2px}
+.badge{display:inline-block;background:var(--gold);color:var(--bg);font:700 13px/1.4 var(--mono);letter-spacing:.04em;border-radius:6px;padding:3px 8px;margin:0 0 8px}
 .meta{font-size:13px;color:var(--dim);margin:0 0 6px}
 .rule{font-size:17px;font-weight:600;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}
 .why{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -82,9 +98,16 @@ export function reviewSignInPage(v: ReviewSignInView): string {
 }
 
 function item(it: ReviewItem, csrf: string): string {
-  const fields = hidden("id", it.id) + hidden("project", it.project) + hidden("csrf", csrf);
-  return `<section class="p">` +
-    `<p class="meta">project <strong>${esc(it.project)}</strong> · ${esc(it.severity)} · proposed ${esc(it.seenCount)}× · first ${esc(it.firstSeen)} · last ${esc(it.lastSeen)}</p>` +
+  const user = it.scope === "user";
+  // A user-scope form names the scope and carries NO project field: the server picks the user scope
+  // only from scope=user, never from a project value.
+  const fields = hidden("id", it.id) + hidden("scope", user ? "user" : "project") + (user ? "" : hidden("project", it.project)) + hidden("csrf", csrf);
+  const where = user ? `scope <strong>all projects</strong>` : `project <strong>${esc(it.project)}</strong>`;
+  return `<section class="p${user ? " global" : ""}">` +
+    (user
+      ? `<p class="badge" data-scope="user">${esc(GLOBAL_BADGE)}</p><p class="warn">${esc(GLOBAL_SENTENCE)}</p>`
+      : "") +
+    `<p class="meta">${where} · ${esc(it.severity)} · proposed ${esc(it.seenCount)}× · first ${esc(it.firstSeen)} · last ${esc(it.lastSeen)}</p>` +
     `<p class="rule">${esc(it.rule)}</p>` +
     `<p class="why"><strong>Why:</strong> ${esc(it.why)}</p>` +
     `<p class="when"><strong>Applies when:</strong> ${it.appliesWhen.map((w) => `<code>${esc(w)}</code>`).join("")}</p>` +

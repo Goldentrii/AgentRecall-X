@@ -61,6 +61,11 @@ function cliIn(dataDir, ...args) {
   assert.equal(r.status, 0, `cli ${args.join(" ")} failed: ${r.stderr}`);
   return r.stdout;
 }
+/** The operator CLI without asserting its exit status. */
+function cliRawIn(dataDir, ...args) {
+  const r = spawnSync(process.execPath, [CLI, ...args, "--data", dataDir], { env: cleanEnv(), encoding: "utf-8" });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
 
 /** Spawn the real binary and wait for its "listening on" line. */
 async function spawnServer(env, args = []) {
@@ -124,12 +129,12 @@ class Browser {
 }
 
 const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)?.[1];
-/** [{id, project}] of every proposal the page offers to approve. */
+/** [{id, project, scope}] of every proposal the page offers to approve (project is undefined on a user-scope form). */
 function proposalsOn(html) {
   const out = [];
   const re = /<form method="post" action="\/review\/approve">([\s\S]*?)<\/form>/g;
   for (let m; (m = re.exec(html));) {
-    out.push({ id: /name="id" value="([^"]+)"/.exec(m[1])?.[1], project: /name="project" value="([^"]+)"/.exec(m[1])?.[1] });
+    out.push({ id: /name="id" value="([^"]+)"/.exec(m[1])?.[1], project: /name="project" value="([^"]+)"/.exec(m[1])?.[1], scope: /name="scope" value="([^"]+)"/.exec(m[1])?.[1] });
   }
   return out;
 }
@@ -174,6 +179,26 @@ const propose = (client, rule, extra = {}) =>
     human_correction: { rule, why: "The owner said so in chat on the last deploy.", applies_when: ["git", "deploy"], ...extra },
   } });
 const sessionStart = async (client) => textOf(await client.callTool({ name: "session_start", arguments: {} }));
+/** check() with a structured correction while the agent works in `project`. */
+const proposeIn = (client, project, rule, extra = {}) =>
+  client.callTool({ name: "check", arguments: {
+    goal: "record what the owner said", project,
+    human_correction: { rule, why: "The owner said so in chat on the last deploy.", applies_when: ["git", "deploy"], ...extra },
+  } });
+const sessionStartIn = async (client, project) => textOf(await client.callTool({ name: "session_start", arguments: { project } }));
+const BADGE = "[GLOBAL · ALL PROJECTS]";
+/** The user scope of a tenant: staged rows and active records (top-level *.json, not the _pending/ directory). */
+const userDir = (dataDir, uid) => path.join(dataDir, "tenants", uid, "user");
+const userStagedIds = (dataDir, uid) => {
+  const dir = path.join(userDir(dataDir, uid), "corrections", "_pending");
+  return !fs.existsSync(dir) ? [] : fs.readdirSync(dir).filter((f) => f.endsWith(".json") && !f.startsWith("_"))
+    .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf-8")).id);
+};
+const userActive = (dataDir, uid) => {
+  const dir = path.join(userDir(dataDir, uid), "corrections");
+  return !fs.existsSync(dir) ? [] : fs.readdirSync(dir).filter((f) => f.endsWith(".json") && !f.startsWith("_"))
+    .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf-8")));
+};
 
 /** The full MCP OAuth flow for `profile` → an aro_ access token (what an agent holds). */
 async function mcpOAuthToken(base, mock, profile) {
@@ -456,6 +481,161 @@ describe("review page — real agent-recall-server binary", () => {
     assert.ok((await sessionStart(agent)).includes("resize the volume"));
     await agent.close();
   });
+
+  // ---- v3.6: USER-scope proposals (a rule for every project of this memory) ----
+
+  it("user scope: proposed in alpha, shown with the GLOBAL badge and escaped; approved, another credential sees it in beta; another user sees nothing", async () => {
+    const agent = await mcp(srv.base, tokenAlice);
+    const rule = `Never paste <b>"x"</b> & 'secrets' into any chat without asking the owner.`;
+    const staged = textOf(await proposeIn(agent, "alpha", rule, { scope: "user" }));
+    assert.match(staged, /"status":\s*"staged"/);
+    const [id] = userStagedIds(dataDir, "alice");
+    assert.ok(id, "staged in alice's user scope");
+    assert.deepEqual(stagedIds(dataDir, "alice"), [], "not in a project's pending store");
+
+    // Bob (another user) sees neither the proposal nor, later, the rule; he cannot decide alice's row.
+    const bobAgent = await mcp(srv.base, await mcpOAuthToken(srv.base, mock, BOB));
+    const bob = new Browser(srv.base);
+    const bobPage = await signIn(bob, mock, "github", BOB);
+    assert.ok(!bobPage.text.includes("secrets") && !bobPage.text.includes(BADGE), "B's page shows nothing of A's user scope");
+    for (const action of ["approve", "reject"]) {
+      assert.equal(await decided(bob, await bob.post(`/review/${action}`, { id, scope: "user", csrf: csrfOf(bobPage.text) })), "gone", `${action}: A's user id does not exist for B`);
+    }
+    assert.deepEqual(userStagedIds(dataDir, "alice"), [id], "A's row is untouched");
+    assert.equal(fs.existsSync(userDir(dataDir, "gh-202")), false, "B's look created no user scope for B");
+
+    const page = await owner.go("/review");
+    assert.ok(page.text.includes(BADGE), "the badge is shown");
+    assert.equal(page.text.split(BADGE).length - 1, 1, "exactly once: only the user-scope item carries it");
+    assert.match(page.text, /follow it in every project of this memory/);
+    assert.ok(!page.text.includes("<b>"), "proposal text is never live markup");
+    assert.ok(page.text.includes("&lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; &#39;secrets&#39;"), "shown, escaped, in full");
+    const offered = proposalsOn(page.text);
+    assert.equal(offered.length, 1);
+    assert.deepEqual({ ...offered[0], id: unesc(offered[0].id) }, { id, project: undefined, scope: "user" }, "the form names scope=user and carries no project");
+    assert.ok(!page.text.includes('value="_user"'), "the core sentinel never reaches the page");
+
+    const r = await owner.post("/review/approve", { id, scope: "user", csrf: ownerCsrf });
+    const notice = await decided(owner, r);
+    assert.equal(notice, "approved_user");
+    assert.deepEqual(userStagedIds(dataDir, "alice"), [], "the staged row is retired");
+    const active = userActive(dataDir, "alice");
+    assert.equal(active.length, 1);
+    assert.equal(active[0].scope, "user");
+    assert.ok(active[0].context.startsWith(rule), "exactly the text the page showed");
+
+    // A DIFFERENT credential of the same user (OAuth sign-in, not the token that proposed it), in another project.
+    const other = await mcp(srv.base, aroAlice);
+    const beta = await sessionStartIn(other, "beta");
+    assert.ok(beta.includes(`(all projects) ${rule}`), `active in beta, marked (all projects):\n${beta}`);
+    assert.ok((await sessionStartIn(agent, "alpha")).includes(`(all projects) ${rule}`), "and in alpha");
+    await other.close();
+
+    assert.ok(!(await sessionStartIn(bobAgent, "beta")).includes("secrets"), "another user never gets it");
+    assert.ok(!(await sessionStartIn(bobAgent, "alpha")).includes("secrets"));
+    assert.equal(fs.existsSync(userDir(dataDir, "gh-202")), false);
+    await bobAgent.close();
+    await agent.close();
+  });
+
+  it("user scope: tampered posts are refused or gone, the guards still apply, and a rejected proposal never activates", async () => {
+    const agent = await mcp(srv.base, tokenAlice);
+    const rule = "Never rewrite the release notes without asking the owner.";
+    await proposeIn(agent, "alpha", rule, { scope: "user" });
+    await propose(agent, "Never reboot the build host without asking the owner.");
+    const [id] = userStagedIds(dataDir, "alice");
+    const [projectId] = stagedIds(dataDir, "alice");
+    const activeBefore = userActive(dataDir, "alice").length;
+    const csrf = ownerCsrf;
+    const b = owner;
+
+    for (const [label, body] of [
+      ["scope=user with a project", { id, scope: "user", project: "alpha" }],
+      ["scope=user with project main", { id, scope: "user", project: "main" }],
+      ["scope=user with the sentinel as project", { id, scope: "user", project: "_user" }],
+      ["unknown scope", { id, scope: "global" }],
+      ["unknown scope with a project", { id, scope: "global", project: "main" }],
+      ["empty scope", { id, scope: "" }],
+      ["case-folded scope", { id, scope: "User" }],
+      ["the sentinel as project", { id, project: "_user" }],
+      ["the sentinel as project, scope=project", { id, scope: "project", project: "_user" }],
+      ["a path as project", { id, project: "../user" }],
+      ["the user dir as project", { id, project: "user" }],
+      ["no scope, no project", { id }],
+    ]) {
+      for (const action of ["approve", "reject"]) {
+        assert.equal((await b.post(`/review/${action}`, { ...body, csrf })).status, 400, `${action}: ${label}`);
+      }
+    }
+    // A wrong digest, or an id of the other scope, is "gone".
+    const flipped = id.slice(0, -1) + (id.endsWith("0") ? "1" : "0");
+    assert.equal(await decided(b, await b.post("/review/approve", { id: flipped, scope: "user", csrf })), "gone", "wrong digest");
+    assert.equal(await decided(b, await b.post("/review/approve", { id: id.slice(0, -32) + "0".repeat(32), scope: "user", csrf })), "gone", "zeroed digest");
+    assert.equal(await decided(b, await b.post("/review/approve", { id: projectId, scope: "user", csrf })), "gone", "a project row is not in the user scope");
+    assert.equal(await decided(b, await b.post("/review/approve", { id, scope: "project", project: "main", csrf })), "gone", "a user row is not in a project");
+    assert.equal(await decided(b, await b.post("/review/approve", { id, project: "main", csrf })), "gone", "nor without a scope");
+
+    // Every /review guard holds for a user-scope decision.
+    const auth = { authorization: `Bearer ${tokenAlice}` };
+    assert.equal((await b.post("/review/approve", { id, scope: "user", csrf }, { headers: auth })).status, 403, "Authorization header, even next to a valid session");
+    assert.equal((await b.post("/review/approve", { id, scope: "user", csrf }, { headers: { authorization: `Bearer ${aroAlice}` } })).status, 403, "aro_ token too");
+    assert.equal((await b.post("/review/approve", { id, scope: "user" })).status, 403, "missing CSRF");
+    assert.equal((await b.post("/review/approve", { id, scope: "user", csrf: csrf.slice(0, -2) + "xx" })).status, 403, "wrong CSRF");
+    assert.equal((await b.post("/review/approve", { id, scope: "user", csrf }, { site: "cross-site" })).status, 403, "cross-site");
+    assert.equal((await b.post("/review/approve", { id, scope: "user", csrf }, { site: null, headers: { origin: "https://evil.example" } })).status, 403, "foreign Origin");
+    assert.equal((await b.post("/review/approve", { id, scope: "user", csrf }, { cookie: "" })).status, 401, "no session");
+
+    assert.deepEqual(userStagedIds(dataDir, "alice"), [id], "still waiting after every refused post");
+    assert.deepEqual(stagedIds(dataDir, "alice"), [projectId], "the project row too");
+    assert.equal(userActive(dataDir, "alice").length, activeBefore, "nothing was activated");
+    assert.ok(!(await sessionStartIn(agent, "beta")).includes("release notes"));
+
+    // Reject: gone from the queue, never active.
+    assert.equal(await decided(b, await b.post("/review/reject", { id, scope: "user", csrf })), "rejected");
+    assert.deepEqual(userStagedIds(dataDir, "alice"), []);
+    assert.equal(userActive(dataDir, "alice").length, activeBefore, "a rejected proposal never activates");
+    assert.ok(!(await sessionStartIn(agent, "alpha")).includes("release notes"));
+    assert.equal(await decided(b, await b.post("/review/approve", { id, scope: "user", csrf })), "gone", "and cannot be approved afterwards");
+    assert.equal(userActive(dataDir, "alice").length, activeBefore);
+    assert.equal(await decided(b, await b.post("/review/reject", { id: projectId, scope: "project", project: "main", csrf })), "rejected", "scope=project acts on the project as before");
+    assert.deepEqual(stagedIds(dataDir, "alice"), []);
+    await agent.close();
+  });
+
+  it("user scope: the operator CLI lists it marked scope=user and approves it with --scope user", async () => {
+    const agent = await mcp(srv.base, tokenAlice);
+    const rule = "Never close a customer ticket without asking the owner.";
+    await proposeIn(agent, "alpha", rule, { scope: "user" });
+    const [id] = userStagedIds(dataDir, "alice");
+    const summary = cliIn(dataDir, "corrections", "list");
+    assert.match(summary, /uid=alice\s+ready=1\s+incomplete=0\s+projects=-\s+scope=user:1/, summary);
+    const out = cliIn(dataDir, "corrections", "list", "--uid", "alice");
+    assert.ok(out.includes(`${id}  uid=alice  scope=user  `), out);
+    assert.ok(out.includes("ticket"), "the rule is printed in full");
+    assert.match(out, /GLOBAL - ALL PROJECTS/);
+    assert.match(out, /--scope user/);
+
+    assert.equal(cliRawIn(dataDir, "corrections", "approve", id, "--uid", "alice").status, 2, "without --scope the project (main) is searched, not the user scope");
+    assert.equal(cliRawIn(dataDir, "corrections", "approve", id, "--uid", "alice", "--scope", "user", "--project", "main").status, 2, "--scope user takes no project");
+    assert.equal(cliRawIn(dataDir, "corrections", "approve", id, "--uid", "alice", "--scope", "global").status, 2, "unknown scope");
+    assert.equal(cliRawIn(dataDir, "corrections", "approve", id, "--uid", "alice", "--project", "_user").status, 2, "the sentinel is not a project");
+    assert.equal(cliRawIn(dataDir, "corrections", "approve", id, "--uid", "gh-202", "--scope", "user").status, 2, "another user cannot approve it");
+    assert.deepEqual(userStagedIds(dataDir, "alice"), [id], "still waiting after the refused commands");
+
+    assert.match(cliIn(dataDir, "corrections", "approve", id, "--uid", "alice", "--scope", "user"), /approved for uid "alice" scope user \(all projects\)[\s\S]*ALL projects/);
+    assert.deepEqual(userStagedIds(dataDir, "alice"), []);
+    const other = await mcp(srv.base, aroAlice);
+    assert.ok((await sessionStartIn(other, "gamma")).includes(`(all projects) ${rule}`));
+    await other.close();
+
+    // And reject --scope user.
+    await proposeIn(agent, "alpha", "Never archive a customer thread without asking the owner.", { scope: "user" });
+    const [second] = userStagedIds(dataDir, "alice");
+    assert.match(cliIn(dataDir, "corrections", "reject", second, "--uid", "alice", "--scope", "user"), /rejected .* scope user \(all projects\)/);
+    assert.deepEqual(userStagedIds(dataDir, "alice"), []);
+    assert.ok(!(await sessionStartIn(agent, "alpha")).includes("archive a customer thread"));
+    await agent.close();
+  });
 });
 
 describe("review page — off unless OAuth is configured", () => {
@@ -636,6 +816,40 @@ describe("review page — sessions and invites (in-process)", () => {
     }
   });
 
+  it("a tenant with only user-scope proposals and no projects directory lists and approves them; looking creates nothing", async () => {
+    const env = await startEnv();
+    try {
+      const b = new Browser(env.base);
+      const csrf = csrfOf((await signIn(b, env.mock, "github", { id: 6161 })).text);
+      const tenant = path.join(env.dataDir, "tenants", "gh-6161");
+      assert.match((await b.go("/review")).text, /Nothing is waiting for your review/);
+      assert.equal(fs.existsSync(path.join(tenant, "user")), false, "looking never creates the user scope");
+
+      const agent = await mcp(env.base, await mcpOAuthToken(env.base, env.mock, { id: 6161 }));
+      const rule = "Never schedule a meeting on Sunday without asking the owner.";
+      assert.match(textOf(await proposeIn(agent, "alpha", rule, { scope: "user" })), /"status":\s*"staged"/);
+      await agent.close();
+      fs.rmSync(path.join(tenant, "projects"), { recursive: true, force: true });
+
+      const page = await b.go("/review");
+      assert.equal(page.status, 200, page.text);
+      assert.ok(page.text.includes(BADGE));
+      assert.ok(page.text.includes("schedule a meeting on Sunday"));
+      const [p] = proposalsOn(page.text);
+      assert.equal(p.scope, "user");
+      assert.equal(fs.existsSync(path.join(tenant, "projects")), false, "listing creates no projects directory");
+
+      assert.equal(await decided(b, await b.post("/review/approve", { id: unesc(p.id), scope: "user", csrf })), "approved_user");
+      assert.match((await b.go("/review")).text, /Nothing is waiting for your review/);
+      assert.equal(fs.existsSync(path.join(tenant, "projects")), false, "a user-scope approval writes nothing under projects/");
+      const line = env.logs.find((l) => l.startsWith("[review] approve uid=gh-6161"));
+      assert.equal(line, "[review] approve uid=gh-6161 project=- result=approved scope=user");
+      assert.ok(!env.logs.some((l) => l.includes("Sunday")), "rule text is never logged");
+    } finally {
+      await env.close();
+    }
+  });
+
   it("signing in and approving is logged without proposal text", async () => {
     const env = await startEnv();
     try {
@@ -667,6 +881,47 @@ describe("review page — rendering (units)", () => {
     const { reviewListPage } = await load("review-pages.js");
     const html = reviewListPage({ account: "GitHub 1", uid: "alice", csrf: "tok", incomplete: 0, hidden: 3, items: [] });
     assert.match(html, /3 more waiting/);
+  });
+
+  it("the GLOBAL badge renders only for user-scope items, whose form names scope=user and no project; hostile text stays escaped", async () => {
+    const { reviewListPage } = await load("review-pages.js");
+    const evil = `"><img src=x onerror=alert(1)><script>x</script>'\``;
+    const base = { severity: "p1", seenCount: 1, firstSeen: "2026-11-28T00:00:00Z", lastSeen: "2026-11-28T00:00:00Z", why: evil, appliesWhen: [evil] };
+    const projectOnly = reviewListPage({ account: "GitHub 1", uid: "alice", csrf: "tok", incomplete: 0, hidden: 0,
+      items: [{ ...base, id: "p1", scope: "project", project: "main", rule: "Never A." }, { ...base, id: "p2", project: "main", rule: "Never B." }] });
+    assert.ok(!projectOnly.includes(BADGE), "no badge on project items (scope given or absent)");
+    assert.equal((projectOnly.match(/name="scope" value="project"/g) ?? []).length, 4, "project forms post scope=project");
+    assert.equal((projectOnly.match(/name="project" value="main"/g) ?? []).length, 4);
+
+    const html = reviewListPage({ account: "GitHub 1", uid: "alice", csrf: "tok", notice: "approved_user", incomplete: 0, hidden: 0,
+      items: [{ ...base, id: evil, scope: "user", project: "", rule: evil }, { ...base, id: "p3", scope: "project", project: "main", rule: "Never C." }] });
+    assert.equal(html.split(BADGE).length - 1, 1, "one badge, for the one user item");
+    assert.ok(!html.includes("<img") && !html.includes("<script"), "no live markup");
+    assert.ok(html.includes("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;"), "shown, escaped");
+    const forms = [...html.matchAll(/<form method="post" action="\/review\/(approve|reject)">([\s\S]*?)<\/form>/g)].map((m) => m[2]);
+    const userForms = forms.filter((f) => f.includes('name="scope" value="user"'));
+    assert.equal(userForms.length, 2);
+    for (const f of userForms) assert.ok(!f.includes('name="project"'), "a user-scope form carries no project field");
+    assert.match(html, /data-notice="approved_user"/);
+    assert.match(html, /active in all projects of this memory/);
+    // Attribute values are quoted and their content escaped (no raw "), so strip them; what is left of every tag must hold no on*= handler.
+    assert.doesNotMatch(html.replace(/"[^"]*"/g, '""'), /<[^>]*\son[a-z]+\s*=/i, "no inline event handler in any tag");
+  });
+
+  it("reviewTargetOf: scope=user only with no project; the sentinel or a path is never a project", async () => {
+    const { reviewTargetOf } = await load("review.js");
+    const projects = () => ["main", "alpha", "user"];
+    assert.deepEqual(reviewTargetOf("user", undefined, projects), { scope: "user" });
+    assert.deepEqual(reviewTargetOf("user", "", projects), { scope: "user" });
+    assert.deepEqual(reviewTargetOf(undefined, "main", projects), { scope: "project", project: "main" });
+    assert.deepEqual(reviewTargetOf("project", "alpha", projects), { scope: "project", project: "alpha" });
+    assert.deepEqual(reviewTargetOf(undefined, "user", projects), { scope: "project", project: "user" }, "a real project named user is an ordinary project");
+    for (const [scope, project] of [
+      ["user", "alpha"], ["user", "_user"], ["user", ["", ""]], ["global", undefined], ["", undefined], ["User", undefined], [["user", "user"], undefined],
+      [undefined, "_user"], ["project", "_user"], [undefined, "../user"], [undefined, "_unclaimed"], [undefined, "nope"], [undefined, ""], [undefined, undefined], ["project", undefined],
+    ]) {
+      assert.equal(reviewTargetOf(scope, project, projects), null, `refused: scope=${JSON.stringify(scope)} project=${JSON.stringify(project)}`);
+    }
   });
 
   it("an unknown notice is ignored rather than echoed", async () => {
