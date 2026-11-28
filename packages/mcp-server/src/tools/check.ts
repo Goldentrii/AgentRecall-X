@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { check, fenceMemory, agentCorrectionsStaged } from "agent-recall-core";
 import { ADD } from "./annotations.js";
 
@@ -27,7 +28,7 @@ export function register(server: McpServer): void {
         }).describe("STRUCTURED correction — the ONLY form that reaches the active corrections ledger. Incomplete input is rejected with an agent_instruction explaining the fix."),
       ]).optional().describe("After human responds: what they actually wanted. Pass the OBJECT form {rule, why, applies_when} to activate a durable correction; a plain string is only staged for review."),
       delta: z.string().optional().describe("The gap between your understanding and reality (or 'none')."),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
       prior: z.number().min(0).max(1).optional().describe("Initial probability estimate (0-1). Start of Bayesian decision trail."),
       evidence: z.array(z.object({
         factor: z.string().describe("What was observed"),

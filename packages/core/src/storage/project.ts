@@ -353,6 +353,13 @@ export async function resolveProject(project: string | undefined): Promise<strin
     );
   }
 
+  // Hosted: one spelling per project. Hosted slugs are lowercase-only (TENANT_SLUG_RE, the server's PROJECT_RE,
+  // TenantContext.lastProject), but an explicit argument used to pass through with its own case, so
+  // "AgentRecall-X" and "agentrecall-x" became two directories on the case-sensitive server, and the mixed-case one
+  // was invisible to tenantProjectSlugs (routing, /review). Fold case here, before any path use; refuse anything
+  // else that is not a hosted slug instead of creating a directory hosted listing can never see.
+  if (isTenantScoped() && project !== undefined) project = canonicalTenantSlug(project);
+
   if (!project || project === "auto") {
     // v3.6 Wave 3 — hosted only: "auto" is routed by evidence strength (routeTenantProject below) instead of always
     // landing in the tenant's default project. The local stdio path below is untouched.
@@ -440,6 +447,23 @@ export interface ProjectRoute { slug: string; routed_by: RoutedBy }
 
 /** Hosted project slug shape (the server's PROJECT_RE); a tenant directory not matching it is never a routing target. */
 const TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/**
+ * The hosted spelling of an explicit project argument: trimmed and lowercased. Empty (after trimming) stays empty,
+ * which resolveProject treats as "auto". Throws, with the slug the caller probably meant, when the folded value is
+ * still not a hosted slug — never maps it silently, so two different names can never merge into one project.
+ */
+export function canonicalTenantSlug(project: string): string {
+  if (typeof project !== "string") throw new Error("Invalid project slug: a project must be a string, or \"auto\".");
+  const folded = project.trim().toLowerCase();
+  if (folded === "" || folded === "auto" || TENANT_SLUG_RE.test(folded)) return folded;
+  const suggestion = folded.replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|-+$/g, "").slice(0, 64);
+  throw new Error(
+    `Invalid project slug "${project.slice(0, 100)}" for the hosted server: use 1-64 lowercase letters, digits, ` +
+    `"-" or "_", starting with a letter or digit` + (suggestion && TENANT_SLUG_RE.test(suggestion) ? ` (for example "${suggestion}")` : "") +
+    `, or pass "auto".`,
+  );
+}
+
 /** Upper bound on project directories considered per routing decision (a hosted tenant has a handful). */
 const ROUTE_SCAN_MAX = 200;
 /** A context match needs at least this score (a slug-token hit counts 2, a goal/next word 1) and a unique winner. */
@@ -519,7 +543,9 @@ async function routeByRecency(slugs: string[]): Promise<string | null> {
 export async function routeTenantProject(project: string | undefined, context?: string): Promise<ProjectRoute> {
   const tenant = getTenantContext();
   if (!tenant) throw new Error("routeTenantProject: hosted (tenant-scoped) requests only");
-  if (project && project !== "auto") return { slug: await resolveProject(project), routed_by: "explicit" };
+  // Fold first, so "AUTO" or "  " routes by evidence like "auto" instead of being labelled an explicit choice.
+  const explicit = project === undefined ? "" : canonicalTenantSlug(project);
+  if (explicit && explicit !== "auto") return { slug: await resolveProject(explicit), routed_by: "explicit" };
   const slugs = tenantProjectSlugs();
   try {
     const byContext = await routeByContext(context, slugs);

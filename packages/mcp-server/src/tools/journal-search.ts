@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalSearch } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -8,8 +9,7 @@ export function register(server: McpServer): void {
     description: "Full-text search across all journal entries for a project.",
     inputSchema: {
       query: z.string().describe("Search term (plain text, case-insensitive)"),
-      project: z
-        .string()
+      project: projectArg()
         .default("auto")
         .describe("Project slug. Defaults to auto-detect."),
       section: z

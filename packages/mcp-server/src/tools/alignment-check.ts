@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { alignmentCheck } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -15,7 +16,7 @@ export function register(server: McpServer): void {
       human_correction: z.string().optional().describe("Human's correction or 'confirmed'"),
       delta: z.string().optional().describe("The gap, or 'none'"),
       category: z.enum(["goal", "scope", "priority", "technical", "aesthetic"]).default("goal"),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ goal, confidence, assumptions, unclear, human_correction, delta, category, project }) => {
     const result = await alignmentCheck({ goal, confidence, assumptions, unclear, human_correction, delta, category, project });

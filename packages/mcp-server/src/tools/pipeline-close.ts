@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { pipelineClose } from "agent-recall-core";
 import { ADD } from "./annotations.js";
 
@@ -26,7 +27,7 @@ export function register(server: McpServer): void {
           .describe("Final phase status. Default 'closed'."),
         related_journal: REF_LIST.optional().describe("Optional journal date refs (e.g. ['2026-05-29'])."),
         related_insights: REF_LIST.optional().describe("Optional insight slug refs."),
-        project: z.string().max(100).default("auto"),
+        project: projectArg().default("auto"),
       },
     },
     async ({ what_was_hard, how_solved, synthesis, status, related_journal, related_insights, project }) => {

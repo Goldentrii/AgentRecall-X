@@ -660,7 +660,8 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // v3.6 Wave 3: hosted requests are routed by evidence strength (and echo routed_by); local resolution is unchanged.
   const route = isTenantScoped() ? await routeTenantProject(input.project, input.context) : null;
   const slug = route ? route.slug : await resolveProject(input.project);
-  const projectNamed = Boolean(input.project && input.project !== "auto");
+  // Hosted: named means the router took it as an explicit choice ("AUTO" or "  " fold to auto there).
+  const projectNamed = route ? route.routed_by === "explicit" : Boolean(input.project && input.project !== "auto");
   // Cards v2 (G6): "cards" skips every read below that is not Owner / HARD RULES / State; side effects run in both modes.
   const mode: SessionStartMode = input.mode ?? "full";
   const full = mode === "full";

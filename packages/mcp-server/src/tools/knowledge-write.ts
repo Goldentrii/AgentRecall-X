@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { knowledgeWrite } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -10,7 +11,7 @@ export function register(server: McpServer): void {
       "Category is now dynamic — any string creates a topic file in the knowledge room. " +
       "Also writes to legacy knowledge/ dir for backward compatibility.",
     inputSchema: {
-      project: z.string().default("auto").describe("Project name for scoping"),
+      project: projectArg().default("auto").describe("Project name for scoping"),
       category: z.string().describe("Knowledge category (any string — creates a topic file in the knowledge room)"),
       title: z.string().describe("Short title of the lesson"),
       what_happened: z.string().describe("What went wrong or right"),

@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalList } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -7,8 +8,7 @@ export function register(server: McpServer): void {
     title: "List Journal Entries",
     description: "List available journal entries for a project.",
     inputSchema: {
-      project: z
-        .string()
+      project: projectArg()
         .default("auto")
         .describe("Project slug. Defaults to auto-detect."),
       limit: z

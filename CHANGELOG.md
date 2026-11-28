@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Hosted: one project, one spelling.** On the hosted server an explicit `project` such as `"AgentRecall-X"` kept its case, so it became a second project directory next to `agentrecall-x` (the server's file system is case-sensitive). The mixed-case directory was invisible to hosted routing and `/review`, and an eviction of the project's own lesson was reported as "another project's". Hosted project names are now trimmed and lowercased before any use; a name that is still not a hosted slug (`a-z`, `0-9`, `-`, `_`, 1–64 characters) is refused (with a suggested slug where one can be derived) instead of creating a directory. `"AUTO"` or a blank name routes like `"auto"`. Local resolution keeps the case it is given. **Existing mixed-case hosted directories are not moved by this change;** until they are migrated, their content is not reachable under the lowercase name.
+- **Lessons are filed under the resolved project.** `remember` passed its raw `project` argument to the lesson store, so a lesson could be filed under the literal name `auto`, or under a second spelling of the project. It now uses the resolved slug, as `session_end` and `check` already did; a staged (unclaimed) resolution files the lesson as global. The lesson index now compares project names without regard to case (eviction reports, contributor lists, the same-project recall boost, the handoff's top insights).
+- **Every tool's `project` argument is bounded at the schema:** at most 100 characters, no `/`, `\`, `..` or control characters. Core's own checks still run after it. The character check runs on the server and is not published as a JSON Schema `pattern`, so strict clients that reject unsupported patterns still see every tool.
+
 ## [3.6.0] — 2026-11-28
 
 ### Upgrade notes — read before upgrading

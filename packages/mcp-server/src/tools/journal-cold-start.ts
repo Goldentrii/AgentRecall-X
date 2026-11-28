@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalColdStart } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -13,7 +13,7 @@ export function register(server: McpServer): void {
       "COLD: older (count only). " +
       "Designed for minimal context consumption on session start.",
     inputSchema: {
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ project }) => {
     const result = await journalColdStart({ project });

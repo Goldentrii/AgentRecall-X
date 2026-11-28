@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { smartRemember, fenceMemory } from "agent-recall-core";
 import { OVERWRITE } from "./annotations.js";
 
@@ -19,7 +20,7 @@ export function register(server: McpServer): void {
         "Omit for auto-classification. " +
         "Note: bug/fix/error content previously routed to standalone knowledge/ dir now routes to journal (purity-census-2026-07-05: knowledge/ is write-only, not surfaced by recall or session_start)."
       ),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ content, context, project }) => {
     const result = await smartRemember({ content, context, project });

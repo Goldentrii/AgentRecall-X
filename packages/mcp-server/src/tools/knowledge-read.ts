@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { knowledgeRead } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -9,7 +10,7 @@ export function register(server: McpServer): void {
       "Read lessons from knowledge files. Used before starting work to learn from past mistakes. " +
       "Can filter by project, category, and search query.",
     inputSchema: {
-      project: z.string().optional().describe("Specific project, or omit for all projects"),
+      project: projectArg().optional().describe("Specific project, or omit for all projects"),
       category: z
         .enum(["extraction", "build", "verification", "tools", "general"])
         .optional()

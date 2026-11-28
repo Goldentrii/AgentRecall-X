@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalCapture } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -24,8 +25,7 @@ export function register(server: McpServer): void {
         ),
       palace_room: z.string().optional()
         .describe("Optional: also capture this Q&A into a palace room"),
-      project: z
-        .string()
+      project: projectArg()
         .default("auto")
         .describe("Project slug. Defaults to auto-detect."),
     },
