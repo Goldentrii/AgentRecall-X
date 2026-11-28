@@ -247,7 +247,11 @@ export {
   MANIFEST_LESSON_FILES,
 } from "./storage/store-manifest.js";
 export type { ManifestState, ManifestInspection, ManifestUpgradeOutcome } from "./storage/store-manifest.js";
-export { detectProject, resolveProject, listAllProjects, isValidProjectSlug } from "./storage/project.js";
+export { detectProject, resolveProject, listAllProjects, isValidProjectSlug, routeTenantProject, tenantProjectSlugs, significantWords } from "./storage/project.js";
+export type { RoutedBy, ProjectRoute } from "./storage/project.js";
+// v3.6 Wave 3 — Portfolio panorama (session_start)
+export { buildPortfolio, formatPortfolioSection, PORTFOLIO_MAX } from "./tools-logic/portfolio.js";
+export type { PortfolioEntry } from "./tools-logic/portfolio.js";
 export { readCwdAllowlist, addCwdToAllowlist, findProjectByCwd } from "./storage/cwd-allowlist.js";
 export type { CwdAllowlist } from "./storage/cwd-allowlist.js";
 export { getDreamHealth } from "./storage/dream-health.js";
@@ -571,6 +575,7 @@ export {
   isCurrentProjectContinuityEntry,
   continuityEntryMarker,
   continuityHeaderText,
+  unroutedState,
   type SessionStartInput,
   type SessionStartResult,
   type SessionStartMode,

@@ -13,6 +13,7 @@ import { boundRule } from "../storage/corrections.js";
 import { agentCorrectionsStaged, ownerReviewUrl } from "../types.js";
 import { formatOwnerSection } from "../storage/identity-card.js";
 import { formatStateSection } from "../storage/state-card.js";
+import { formatPortfolioSection } from "./portfolio.js";
 import { continuityEntryMarker, continuityHeaderText, type SessionStartResult } from "./session-start.js";
 
 export const SESSION_START_MAX_BYTES_DEFAULT = 16_384;
@@ -23,7 +24,7 @@ export const SESSION_START_MAX_BYTES_MIN = 1024;
 export type SectionId =
   | "dream_health" | "store_doctor" | "owner" | "alignment" | "continuity" | "header" | "behavior_rules" | "hard_rules"
   | "advisory_rules" | "state" | "watch_for" | "pending" | "recent" | "insights" | "rooms" | "cross_project" | "captures" | "mirror"
-  | "unclaimed" | "empty_state" | "extra";
+  | "unclaimed" | "empty_state" | "extra" | "routing" | "portfolio";
 
 /** `lines` include the section's own blank separators (exactly as formatTerse pushed them); [] when the section is absent. `rank` 0 = never dropped whole. */
 export interface RenderedSection { id: SectionId; lines: string[]; rank: number }
@@ -125,6 +126,15 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
   }
   add("header", 0, header);
 
+  // ── Routing (hosted, v3.6 Wave 3) — one line, only when evidence (not the caller) picked the project ─
+  // Rank 0: tiny, and it tells the agent which project to pass on its later calls.
+  const rb = result.routed_by;
+  add("routing", 0, rb && rb !== "explicit" && rb !== "default"
+    ? [rb === "none"
+        ? "Project: not routed (routed_by: none) — writes without a project are staged in _unclaimed."
+        : `Project: ${result.project} (routed_by: ${rb}) — pass project "${result.project}" on later calls.`]
+    : []);
+
   // ── Behaviour policies (both modes: always-follow rules the owner registered) ─
   const rules: string[] = [];
   if (result.behavior_rules && result.behavior_rules.length > 0) {
@@ -157,6 +167,12 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
   // ── State card — right after HARD RULES; nothing for a card without fields ─
   const stateLines = result.state ? formatStateSection(result.state) : [];
   add("state", 0, stateLines.length > 0 ? ["", ...stateLines] : []);
+
+  // ── Portfolio (v3.6 Wave 3) — both modes; orientation only, so droppable under the byte cap (rank 5, like
+  // continuity), always before any rule: HARD RULES are rank 0 and advisory rules rank 2, and a cut leaves the
+  // visible cut marker, so nothing is dropped silently.
+  const portfolioLines = formatPortfolioSection(result.portfolio ?? [], result.routed_by);
+  add("portfolio", 5, portfolioLines.length > 0 ? ["", ...portfolioLines] : []);
 
   // ── Full-mode sections, in the order formatTerse printed them ───────────
   const watch: string[] = [];

@@ -111,6 +111,12 @@ export interface TenantContext {
    * same session. Absent locally and on requests without a derived session.
    */
   sessionRef?: string;
+  /**
+   * Hosted only: the project slug this request's credential last named explicitly in a tool call (the server's
+   * activity record, `last_project`). Set by the server, never from tool input. One evidence step of
+   * routeTenantProject (storage/project.ts), used only when that project exists in this tenant.
+   */
+  lastProject?: string;
 }
 
 /** The shape of a credential id, as TenantContext.credential and the server's activity keys carry it. */
@@ -173,6 +179,7 @@ export function withTenant<T>(ctx: TenantContext, fn: () => T): T {
   const stage = ctx.stageAgentCorrections === true || outer?.stageAgentCorrections === true;
   if (ctx.credential !== undefined && !CREDENTIAL_ID_RE.test(ctx.credential)) throw new Error("withTenant: credential must match " + CREDENTIAL_ID_RE);
   if (ctx.sessionRef !== undefined && !TENANT_SID_RE.test(ctx.sessionRef)) throw new Error("withTenant: sessionRef must match " + TENANT_SID_RE);
+  if (ctx.lastProject !== undefined && !TENANT_PROJECT_RE.test(ctx.lastProject)) throw new Error("withTenant: lastProject must match " + TENANT_PROJECT_RE);
   // Like the gate, the review URL is inherited by a nested scope that does not set its own.
   const reviewUrl = ctx.reviewUrl !== undefined ? assertReviewUrl(ctx.reviewUrl) : outer?.reviewUrl;
   return _tenantScope.run({

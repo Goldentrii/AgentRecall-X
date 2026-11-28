@@ -302,7 +302,10 @@ export function createRequestHandler(opts: ServeOptions): RequestHandler {
       // nothing storable: a one-off random sid and no sessionRef, as before.
       const derived = obs.toolCalls > 0 ? activity.sessionFor(uid, who.key, obs.project ?? HOSTED_DEFAULT_PROJECT, obs.sessionRef) : null;
       const session = derived !== null ? { sid: derived, sessionRef: derived } : { sid: randomUUID() };
-      await withTenant({ root, ...session, defaultProject: HOSTED_DEFAULT_PROJECT, stageAgentCorrections: true, reviewUrl, credential: who.key }, async () => {
+      // Project routing evidence (v3.6 Wave 3): the project this credential last named explicitly. Server-derived, never
+      // from tool input; core uses it only when that project exists in this tenant (routeTenantProject).
+      const lastProject = activity.lastProjectOf(uid, who.key);
+      await withTenant({ root, ...session, defaultProject: HOSTED_DEFAULT_PROJECT, stageAgentCorrections: true, reviewUrl, credential: who.key, ...(lastProject !== undefined ? { lastProject } : {}) }, async () => {
         const server = buildServer({ tier: "B", full: opts.full, extras: false, ambientCapture: false, redactPaths: true });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on("close", () => {

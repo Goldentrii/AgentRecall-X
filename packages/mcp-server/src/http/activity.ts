@@ -12,7 +12,8 @@
  * (last_call: initialize and tools/list do not move it), last tool NAME, count of
  * tool calls, and its derived session windows (below). No request content, IPs
  * or tokens are stored; of a tool call's arguments, only the project slug (as the
- * session-window key).
+ * session-window key, and as `last_project`: the slug this credential last named
+ * explicitly, one evidence step of hosted project routing in core).
  *
  * Derived sessions (v3.6): the hosted server is stateless, so each request used to
  * get a random session id. Now a request with a tool call gets a session id derived
@@ -65,6 +66,12 @@ export interface ActivityEntry {
   calls: number;
   /** Derived session windows by project slug (see the file header). Absent until a tool call. */
   sessions?: Record<string, SessionWindow[]>;
+  /**
+   * v3.6 Wave 3: the project slug this credential last named EXPLICITLY in a tool call ("auto"/absent never moves it).
+   * Fed back to core as TenantContext.lastProject, one evidence step of project routing; core uses it only when that
+   * project exists in the same tenant. Absent until such a call.
+   */
+  last_project?: string;
 }
 
 export interface ActivityObservation {
@@ -185,6 +192,7 @@ function parseEntries(raw: unknown): Record<string, ActivityEntry> {
       last_tool: typeof e.last_tool === "string" && TOOL_NAMES.has(e.last_tool) ? e.last_tool : undefined,
       calls: Number.isSafeInteger(e.calls) && (e.calls as number) >= 0 ? (e.calls as number) : 0,
       sessions: parseSessions(e.sessions),
+      last_project: typeof e.last_project === "string" && PROJECT_RE.test(e.last_project) ? e.last_project : undefined,
     };
   }
   return out;
@@ -284,6 +292,7 @@ export class ActivityStore {
         last_tool: obs.tool ?? prev?.last_tool,
         calls: (prev?.calls ?? 0) + obs.toolCalls,
         sessions: prev?.sessions,
+        last_project: obs.project ?? prev?.last_project,
       };
       const keys = Object.keys(s.entries);
       if (keys.length > MAX_ENTRIES_PER_UID) {
@@ -343,6 +352,21 @@ export class ActivityStore {
     } catch (err) {
       this.complain(err);
       return null;
+    }
+  }
+
+  /**
+   * The project credential `key` of user `uid` last named explicitly (see ActivityEntry.last_project), or undefined.
+   * Read from this uid's own slot only. Never throws.
+   */
+  lastProjectOf(uid: string, key: string): string | undefined {
+    try {
+      if (typeof uid !== "string" || typeof key !== "string" || !UID_RE.test(uid) || !CREDENTIAL_ID_RE.test(key)) return undefined;
+      const p = this.slot(uid)?.entries[key]?.last_project;
+      return typeof p === "string" && PROJECT_RE.test(p) ? p : undefined;
+    } catch (err) {
+      this.complain(err);
+      return undefined;
     }
   }
 

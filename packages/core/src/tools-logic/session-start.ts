@@ -10,7 +10,8 @@
  * payload. Side effects run in both modes — see the `full` guards below.
  */
 
-import { resolveProject, isValidProjectSlug } from "../storage/project.js";
+import { resolveProject, isValidProjectSlug, routeTenantProject, type RoutedBy } from "../storage/project.js";
+import { buildPortfolio, type PortfolioEntry } from "./portfolio.js";
 import { resetOwnedFiles, getSessionId, claimSessionStartOnce } from "../storage/session.js";
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
 import { bookkeep } from "../storage/deferred-bookkeeping.js";
@@ -150,6 +151,15 @@ export function hostedEmptyState(slug: string, staged: boolean = agentCorrection
     ? "then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it."
     : "then record each one with check, passing a structured human_correction {rule, why, applies_when}.";
   return `No memory yet for ${slug}: this is a new AgentRecall memory. Ask the user which rules every agent should follow, ${how} Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.`;
+}
+
+/**
+ * v3.6 Wave 3 — hosted: the one-line state of a session_start whose project could not be routed (routed_by "none").
+ * Nothing is guessed: the agent is told to name a project, and that unnamed writes are staged, not filed in main.
+ */
+export function unroutedState(portfolio: Array<{ slug: string }>): string {
+  const names = portfolio.slice(0, 6).map((p) => p.slug).join(", ");
+  return `No project matched this session (routed_by: none), so nothing was guessed. Ask the user which project this is${names ? ` (active: ${names})` : ""} and pass it as project on session_start and every later call; writes without a project are staged in _unclaimed, not filed into a project.`;
 }
 
 /**
@@ -604,6 +614,18 @@ export interface SessionStartResult {
    */
   session_ref?: string;
   /**
+   * v3.6 Wave 3 — hosted only: how `project` was chosen (routeTenantProject: explicit → context → the credential's
+   * last_project → recency → default/none). "none" means no evidence picked a project and writes are staged in
+   * `_unclaimed`. OMITTED outside a tenant scope, so local payloads are unchanged.
+   */
+  routed_by?: RoutedBy;
+  /**
+   * v3.6 Wave 3 — Portfolio panorama: up to 6 active projects (`slug, goal, next, blockers, age_days, current`)
+   * from the store's state cards and recency index. Present only when the caller did not name a project
+   * (absent/"auto") and at least two projects are active, or whenever routing found no project (routed_by "none").
+   */
+  portfolio?: PortfolioEntry[];
+  /**
    * C4 A/B experiment — which arm this session ran.
    *
    * Present ONLY when AR_AB_ENABLED=1. When the experiment is disabled (default)
@@ -628,7 +650,10 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // Reset owned-files state from any previous session in the same process
   resetOwnedFiles();
 
-  const slug = await resolveProject(input.project);
+  // v3.6 Wave 3: hosted requests are routed by evidence strength (and echo routed_by); local resolution is unchanged.
+  const route = isTenantScoped() ? await routeTenantProject(input.project, input.context) : null;
+  const slug = route ? route.slug : await resolveProject(input.project);
+  const projectNamed = Boolean(input.project && input.project !== "auto");
   // Cards v2 (G6): "cards" skips every read below that is not Owner / HARD RULES / State; side effects run in both modes.
   const mode: SessionStartMode = input.mode ?? "full";
   const full = mode === "full";
@@ -1607,6 +1632,15 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     do: sliceAtWord(r.do, SECTION_CHAR_LIMITS.rule_do),
   }));
 
+  // v3.6 Wave 3 — Portfolio panorama (both modes): only when the caller named no project, so an explicit
+  // session_start keeps its exact payload; shown with ≥2 active projects, or with any when routing found none.
+  let portfolio: PortfolioEntry[] | undefined;
+  if (!projectNamed) {
+    const p = buildPortfolio(slug);
+    if (p.length >= 2 || (route?.routed_by === "none" && p.length > 0)) portfolio = p;
+  }
+  const unrouted = route?.routed_by === "none";
+
   const result: SessionStartResult = {
     project: slug,
     mode,
@@ -1646,7 +1680,9 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     // Hosted: a new user has no CLI, so the text names only tools the agent can call here. Rules go through
     // check's structured human_correction (remember only stores notes, which never become HARD RULES); behind
     // the owner gate they are proposals until the owner approves them.
-    empty_state: !isEmpty ? undefined : isTenantScoped()
+    empty_state: unrouted
+      ? unroutedState(portfolio ?? [])
+      : !isEmpty ? undefined : isTenantScoped()
       ? hostedEmptyState(slug)
       : full
         ? "No memory found for this project. Try `ar bootstrap` in a terminal to import existing projects, or start working and use remember() to save decisions."
@@ -1655,6 +1691,9 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     ab_arm: abArm ?? undefined,
     // Hosted derived session (absent-when-unset: no key at all locally).
     ...(sessionRef !== undefined ? { session_ref: sessionRef } : {}),
+    // v3.6 Wave 3 (absent-when-unset: no keys locally, no portfolio for an explicit project).
+    ...(route ? { routed_by: route.routed_by } : {}),
+    ...(portfolio ? { portfolio } : {}),
   };
 
   // C4: fill in the injected_count + payload_tokens in the ledger row now that

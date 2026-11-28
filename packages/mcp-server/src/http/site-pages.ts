@@ -165,6 +165,7 @@ code{font:.9em var(--mono);background:var(--sunk);padding:1px 6px;border-radius:
 .imp input[type=text],.imp input[type=file]{display:block;margin:6px 0 16px;font:inherit;color:var(--ink);max-width:100%}
 .imp input[type=text]{padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--sunk)}
 .imp .notice{margin:14px 0}
+.owner textarea{display:block;width:100%;min-height:11rem;margin:6px 0 12px;padding:10px 12px;font:15px/1.5 var(--mono);color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:8px;resize:vertical;box-sizing:border-box}
 .msg{max-width:560px;margin:40px auto}
 .legal{max-width:46rem;padding:12px 0 8px}
 .legal h1{font-size:clamp(2rem,5vw,3rem);margin-bottom:18px}

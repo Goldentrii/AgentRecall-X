@@ -354,6 +354,9 @@ export async function resolveProject(project: string | undefined): Promise<strin
   }
 
   if (!project || project === "auto") {
+    // v3.6 Wave 3 — hosted only: "auto" is routed by evidence strength (routeTenantProject below) instead of always
+    // landing in the tenant's default project. The local stdio path below is untouched.
+    if (isTenantScoped()) return (await routeTenantProject(undefined)).slug;
     // fix5 (2026-09-11, eval-standard S5 plan #5): a FAILED auto-detection no
     // longer throws, and an INVALID auto-detected slug no longer resolves to
     // a legacy junk dir — both return the staging sentinel instead, so the
@@ -427,6 +430,109 @@ export async function resolveProject(project: string | undefined): Promise<strin
     // never let allowlist write break resolution
   }
   return project;
+}
+
+// ── Hosted project routing by evidence strength (v3.6 Wave 3) ────────────────
+
+/** How a hosted request's project was chosen, strongest evidence first. Echoed by session_start as `routed_by`. */
+export type RoutedBy = "explicit" | "context" | "last_project" | "recency" | "default" | "none";
+export interface ProjectRoute { slug: string; routed_by: RoutedBy }
+
+/** Hosted project slug shape (the server's PROJECT_RE); a tenant directory not matching it is never a routing target. */
+const TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** Upper bound on project directories considered per routing decision (a hosted tenant has a handful). */
+const ROUTE_SCAN_MAX = 200;
+/** A context match needs at least this score (a slug-token hit counts 2, a goal/next word 1) and a unique winner. */
+const CONTEXT_MIN_SCORE = 2;
+const ROUTE_STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "onto", "over", "about", "what", "when", "where", "which",
+  "work", "working", "project", "session", "start", "continue", "resume", "please", "today", "need", "want", "let",
+  "fix", "add", "make", "use", "using", "new", "now", "then", "should", "will", "can", "are", "was", "were", "has",
+  "have", "not", "but", "all", "any", "our", "your", "you", "its", "via", "main", "auto",
+]);
+
+/** Significant lowercase words of `text` (ASCII alnum runs ≥3 chars, or any CJK run ≥2), stopwords out. */
+export function significantWords(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.toLowerCase().matchAll(/[a-z0-9]{3,}|[\u3040-\u30ff\u3400-\u9fff]{2,}/g)) {
+    if (!ROUTE_STOPWORDS.has(m[0])) out.add(m[0]);
+  }
+  return out;
+}
+
+/** The tenant's own project slugs on disk (valid hosted slugs only, `_`-namespace excluded). Never throws. */
+export function tenantProjectSlugs(): string[] {
+  try {
+    const dir = projectsRootDir();
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && TENANT_SLUG_RE.test(e.name) && isValidProjectSlug(e.name))
+      .map((e) => e.name)
+      .sort()
+      .slice(0, ROUTE_SCAN_MAX);
+  } catch {
+    return [];
+  }
+}
+
+/** The unique project whose slug/goal/next shares the most significant words with `context`, or null (tie, too weak, or no context). */
+async function routeByContext(context: string | undefined, slugs: string[]): Promise<string | null> {
+  const words = significantWords(context ?? "");
+  if (words.size === 0 || slugs.length === 0) return null;
+  const { readStateCard } = await import("./state-card.js");
+  let best: string | null = null;
+  let bestScore = 0;
+  let tie = false;
+  for (const slug of slugs) {
+    let score = 0;
+    for (const w of significantWords(slug.replace(/[-_]+/g, " "))) if (words.has(w)) score += 2;
+    const card = readStateCard(slug);
+    if (card) for (const w of significantWords(`${card.goal} ${card.next}`)) if (words.has(w)) score += 1;
+    if (score > bestScore) { best = slug; bestScore = score; tie = false; }
+    else if (score === bestScore && score > 0) tie = true;
+  }
+  return best !== null && !tie && bestScore >= CONTEXT_MIN_SCORE ? best : null;
+}
+
+/** The newest recency-index entry that names an existing tenant project, or null. */
+async function routeByRecency(slugs: string[]): Promise<string | null> {
+  const { readRecentSessions } = await import("./recency-index.js");
+  const known = new Set(slugs);
+  for (const e of readRecentSessions(50)) if (known.has(e.slug)) return e.slug;
+  return null;
+}
+
+/**
+ * HOSTED ONLY (`isTenantScoped()`): choose the project of a request by evidence strength — never a blind default.
+ *   1. explicit `project` (anything but absent/"auto") → resolveProject, unchanged;
+ *   2. `context` (session_start) sharing significant words with exactly one project's slug/goal/next;
+ *   3. the credential's `last_project` (the server's activity record, via TenantContext.lastProject), when that
+ *      project exists in THIS tenant;
+ *   4. the newest recency-index entry naming an existing project;
+ *   5. a tenant with no project yet, or exactly one, has nothing to choose between → that project / the default
+ *      (`routed_by: "default"`, a bootstrap rather than a guess);
+ *   6. otherwise `routed_by: "none"` and the `_unclaimed` staging sentinel: a low-confidence write is staged for an
+ *      explicit claim, never dropped into `main`.
+ * Every candidate comes from the tenant's own root (getRoot() is the tenant root inside withTenant), so routing can
+ * never name another tenant's project. Throws outside a tenant scope: local stdio resolution never goes through here.
+ */
+export async function routeTenantProject(project: string | undefined, context?: string): Promise<ProjectRoute> {
+  const tenant = getTenantContext();
+  if (!tenant) throw new Error("routeTenantProject: hosted (tenant-scoped) requests only");
+  if (project && project !== "auto") return { slug: await resolveProject(project), routed_by: "explicit" };
+  const slugs = tenantProjectSlugs();
+  try {
+    const byContext = await routeByContext(context, slugs);
+    if (byContext) return { slug: byContext, routed_by: "context" };
+  } catch { /* a weak signal that fails is no signal */ }
+  if (tenant.lastProject && slugs.includes(tenant.lastProject)) return { slug: tenant.lastProject, routed_by: "last_project" };
+  try {
+    const byRecency = await routeByRecency(slugs);
+    if (byRecency) return { slug: byRecency, routed_by: "recency" };
+  } catch { /* idem */ }
+  if (slugs.length === 0) return { slug: tenant.defaultProject, routed_by: "default" };
+  if (slugs.length === 1) return { slug: slugs[0], routed_by: "default" };
+  return { slug: UNCLAIMED_PROJECT, routed_by: "none" };
 }
 
 /**
