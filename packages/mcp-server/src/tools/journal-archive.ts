@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalArchive } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -10,7 +11,7 @@ export function register(server: McpServer): void {
       "Use after a project milestone or when journal count gets too high.",
     inputSchema: {
       older_than_days: z.number().int().default(7).describe("Archive entries older than this many days"),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ older_than_days, project }) => {
     const result = await journalArchive({ older_than_days, project });

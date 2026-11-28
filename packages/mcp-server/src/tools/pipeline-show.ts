@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { pipelineShow, fenceMemory } from "agent-recall-core";
 import { ADD } from "./annotations.js";
 
@@ -16,7 +17,7 @@ export function register(server: McpServer): void {
         "Lazy reconstruction: reads existing pipeline files + journal stats, no writes, no LLM. " +
         "Call this when you (or the user) want to see 'where is the project right now?'.",
       inputSchema: {
-        project: z.string().max(100).default("auto"),
+        project: projectArg().default("auto"),
         detail_last_n: z.number().int().min(0).max(50).default(3).describe(
           "Render full 'what was hard' + 'how solved' for the last N phases. Default 3.",
         ),

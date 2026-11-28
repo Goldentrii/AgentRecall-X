@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { smartRemember } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -12,7 +13,7 @@ export function register(server: McpServer): void {
     inputSchema: {
       content: z.string().describe("What you want to remember. Can be any length or format."),
       context: z.string().optional().describe("Optional hint: 'bug fix', 'architecture decision', 'insight', 'session note'"),
-      project: z.string().default("auto").describe("Project slug. Defaults to auto-detect."),
+      project: projectArg().default("auto").describe("Project slug. Defaults to auto-detect."),
     },
   }, async ({ content, context, project }) => {
     const result = await smartRemember({ content, context, project });

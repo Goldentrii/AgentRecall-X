@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { digestStore, digestRecall, digestRead, markStale, resolveProject, fenceMemory } from "agent-recall-core";
 import { OVERWRITE } from "./annotations.js";
 
@@ -32,7 +33,7 @@ export function register(server: McpServer): void {
       digest_id: z.string().optional().describe("Digest ID (read, invalidate)."),
       reason: z.string().optional().describe("Why invalidating (invalidate)."),
       // shared
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async (params) => {
     const { action } = params;

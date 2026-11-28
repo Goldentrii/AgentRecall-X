@@ -232,11 +232,15 @@ export async function addIndexedInsight(
       }
     }
     // Merge projects
+    // Case-insensitive, so a second spelling of the same project is not appended as another contributor.
     if (insight.projects) {
-      existing.projects = [
-        ...(existing.projects ?? []),
-        ...insight.projects.filter((p) => !existing.projects?.includes(p)),
-      ];
+      const known = new Set((existing.projects ?? []).map((p) => p.toLowerCase()));
+      const added: string[] = [];
+      for (const p of insight.projects) {
+        const k = p.toLowerCase();
+        if (!known.has(k)) { known.add(k); added.push(p); }
+      }
+      existing.projects = [...(existing.projects ?? []), ...added];
     }
     writeInsightsIndex(index);
     return existing;
@@ -343,7 +347,8 @@ export function recallInsights(
     // Layer 3: project correlation boost (insights from projects the user works on get a small boost)
     let projectBoost = 1.0;
     if (currentProject && insight.projects?.length) {
-      if (insight.projects.includes(currentProject)) {
+      const current = currentProject.toLowerCase();
+      if (insight.projects.some((p) => p.toLowerCase() === current)) {
         projectBoost = 1.2; // 20% boost for same-project insights
       } else if (insight.projects.length > 1) {
         projectBoost = 1.1; // 10% boost for multi-project insights (proven transferable)

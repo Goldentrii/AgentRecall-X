@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { checkAction, fenceMemory } from "agent-recall-core";
 import { ADD } from "./annotations.js";
 
@@ -28,7 +29,7 @@ export function register(server: McpServer): void {
           .max(10)
           .default(2)
           .describe("Minimum overlapping tokens between action and memory item. Default 2 (signal floor for relevance). Lower to 1 for permissive matching, raise to 3+ for strict."),
-        project: z.string().max(100).default("auto"),
+        project: projectArg().default("auto"),
       },
     },
     async ({ action_description, min_overlap, project }) => {

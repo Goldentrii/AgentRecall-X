@@ -159,8 +159,10 @@ export function generateHandoff(slug: string): string {
   // ── Top insights (≤3, highest confirmed_count for this project) ───────────
   try {
     const index = readInsightsIndex();
+    // Case-insensitive: an index entry may carry another spelling of this project (see evictedOf).
+    const own = slug.toLowerCase();
     const projectInsights = index.insights
-      .filter((i) => !i.projects || i.projects.length === 0 || i.projects.includes(slug))
+      .filter((i) => !i.projects || i.projects.length === 0 || i.projects.some((p) => p.toLowerCase() === own))
       .sort((a, b) => b.confirmed_count - a.confirmed_count)
       .slice(0, 3);
     if (projectInsights.length > 0) {

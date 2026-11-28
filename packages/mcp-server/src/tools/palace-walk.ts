@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { palaceWalk } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -14,7 +15,7 @@ export function register(server: McpServer): void {
         .describe("How deep to walk. Start with 'identity' or 'active'."),
       focus: z.string().optional()
         .describe("For 'relevant' depth: focus query to match rooms (e.g., 'authentication', 'deployment')"),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ depth, focus, project }) => {
     const result = await palaceWalk({ depth, focus, project });

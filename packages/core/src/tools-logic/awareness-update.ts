@@ -137,8 +137,11 @@ export function formatLessonWarnings(r: LessonSaveReport): string[] {
 
 function evictedOf(e: IndexedInsight, project: string | undefined): EvictedLesson {
   const projects = Array.isArray(e.projects) ? [...e.projects] : [];
-  // A global lesson (no projects) is never "another project's".
-  return { title: e.title, projects, other_project: projects.length > 0 && (!project || !projects.includes(project)) };
+  // A global lesson (no projects) is never "another project's". Case-insensitive: one project can be indexed under
+  // two spellings ("AgentRecall-X" from an explicit argument, "agentrecall-x" from hosted routing, or a git remote vs
+  // a directory name locally), and its own lesson must not be reported as another project's.
+  const own = project?.toLowerCase();
+  return { title: e.title, projects, other_project: projects.length > 0 && (!own || !projects.some((p) => p.toLowerCase() === own)) };
 }
 
 /**

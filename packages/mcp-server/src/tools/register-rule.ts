@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { registerRule } from "agent-recall-core";
 import { ADD } from "./annotations.js";
 
@@ -20,7 +21,7 @@ export function register(server: McpServer): void {
         name: z.string().min(1).max(80).describe("Short label for the rule (e.g. 'voice-to-text reorganization')."),
         when: z.string().min(1).max(400).describe("Trigger condition — when this rule applies."),
         do: z.string().min(1).max(800).describe("Required action — what to do when triggered."),
-        project: z.string().max(100).default("auto"),
+        project: projectArg().default("auto"),
       },
     },
     async ({ name, when, do: doField, project }) => {

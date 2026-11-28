@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalState } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -13,7 +14,7 @@ export function register(server: McpServer): void {
       action: z.enum(["read", "write"]).describe("'read' returns state, 'write' merges new data"),
       data: z.string().optional().describe("JSON string to merge into state (write mode only)"),
       date: z.string().regex(/^(\d{4}-\d{2}-\d{2}|latest)$/).default("latest").describe("ISO date YYYY-MM-DD or 'latest'"),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ action, data, date, project }) => {
     const result = await journalState({ action, data, date, project });

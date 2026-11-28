@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { nudge } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -12,7 +13,7 @@ export function register(server: McpServer): void {
       current_statement: z.string().describe("What the human is saying now"),
       question: z.string().describe("The clarifying question to ask"),
       category: z.enum(["goal", "scope", "priority", "technical", "aesthetic"]).default("goal"),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ past_statement, current_statement, question, category, project }) => {
     const result = await nudge({ past_statement, current_statement, question, category, project });

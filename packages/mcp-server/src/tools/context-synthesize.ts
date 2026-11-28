@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { contextSynthesize } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -13,7 +14,7 @@ export function register(server: McpServer): void {
       focus: z.enum(["full", "decisions", "blockers", "goals"]).default("full"),
       include_palace: z.boolean().default(true).describe("Include palace room summaries in synthesis"),
       consolidate: z.boolean().default(false).describe("Write synthesis results into palace rooms"),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ entries, focus, include_palace, consolidate, project }) => {
     const result = await contextSynthesize({ entries, focus, include_palace, consolidate, project });

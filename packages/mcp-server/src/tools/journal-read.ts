@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalRead } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -15,8 +16,7 @@ export function register(server: McpServer): void {
         .describe(
           "ISO date string YYYY-MM-DD or 'latest'. Defaults to 'latest'. Use 'latest' for most recent entry."
         ),
-      project: z
-        .string()
+      project: projectArg()
         .default("auto")
         .describe(
           "Project slug (directory name under ~/.agent-recall/projects/). Defaults to current git repo name."

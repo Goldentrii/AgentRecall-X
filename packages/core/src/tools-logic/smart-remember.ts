@@ -15,6 +15,7 @@ import { knowledgeWrite } from "./knowledge-write.js";
 import { awarenessUpdate, formatLessonWarnings, type LessonSaveReport } from "./awareness-update.js";
 import { toDisplayPath } from "../types.js";
 import { resolveProject } from "../storage/project.js";
+import { isUnclaimedProject } from "../storage/paths.js";
 import { getSessionId } from "../storage/session.js";
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
 import { cloudEmbeddingsEnabled } from "../vector/embedding.js";
@@ -224,6 +225,10 @@ export async function smartRemember(input: SmartRememberInput): Promise<SmartRem
     case "awareness_update": {
       // Extract title from first sentence
       const title = input.content.split(/[.\n]/)[0]?.trim().slice(0, 80) ?? "Auto-captured insight";
+      // The lesson is attributed to the RESOLVED slug, as session_end and check do. The raw argument filed lessons
+      // under the literal "auto", or under a second spelling of the project ("AgentRecall-X" vs "agentrecall-x").
+      // A staged (unclaimed) resolution is no project: the lesson stays global.
+      const lessonProject = isUnclaimedProject(resolvedProject) ? undefined : resolvedProject;
       result = await awarenessUpdate({
         insights: [
           {
@@ -231,10 +236,10 @@ export async function smartRemember(input: SmartRememberInput): Promise<SmartRem
             evidence: input.content,
             applies_when: slugResult.keywords,
             source: `smart_remember ${new Date().toISOString().slice(0, 10)}`,
-            source_project: input.project,
+            source_project: lessonProject,
           },
         ],
-        project: input.project,
+        project: lessonProject,
       });
       break;
     }

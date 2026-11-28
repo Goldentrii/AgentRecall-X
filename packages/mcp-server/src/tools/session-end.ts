@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { sessionEnd, requestSessionRef } from "agent-recall-core";
 import { OVERWRITE } from "./annotations.js";
 
@@ -69,7 +70,7 @@ export function register(server: McpServer): void {
         close_phase: closePhaseSchema,
         open_phase: openPhaseSchema,
         state: stateInputSchema,
-        project: z.string().default("auto"),
+        project: projectArg().default("auto"),
         session_ref: z
           .string()
           .optional()

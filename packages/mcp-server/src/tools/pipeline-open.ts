@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { pipelineOpen, fenceMemory } from "agent-recall-core";
 import { ADD } from "./annotations.js";
 
@@ -28,7 +29,7 @@ export function register(server: McpServer): void {
           "If a previous phase is still active, auto-close it with this synthesis sentence.",
         ),
         auto: z.boolean().default(false).describe("Mark this phase as auto-drafted (background process). Default false."),
-        project: z.string().max(100).default("auto"),
+        project: projectArg().default("auto"),
       },
     },
     async ({ phase_name, goal, close_previous_with_synthesis, auto, project }) => {

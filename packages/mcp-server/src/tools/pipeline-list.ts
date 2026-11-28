@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { pipelineList, fenceMemory } from "agent-recall-core";
 import { ADD } from "./annotations.js";
 
@@ -13,7 +13,7 @@ export function register(server: McpServer): void {
         "List all project phases (milestones) in order — the project's narrative spine. " +
         "Returns order, phase name, status, opened/closed timestamps, and synthesis (when closed).",
       inputSchema: {
-        project: z.string().default("auto"),
+        project: projectArg().default("auto"),
       },
     },
     async ({ project }) => {

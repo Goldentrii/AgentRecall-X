@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { projectArg } from "./project-param.js";
 import { journalRollup } from "agent-recall-core";
 
 export function register(server: McpServer): void {
@@ -14,7 +15,7 @@ export function register(server: McpServer): void {
       min_age_days: z.number().int().default(7).describe("Only roll up weeks where ALL entries are older than this"),
       min_entries: z.number().int().default(2).describe("Minimum daily entries in a week to trigger roll-up"),
       dry_run: z.boolean().default(false).describe("Preview without writing or archiving"),
-      project: z.string().default("auto"),
+      project: projectArg().default("auto"),
     },
   }, async ({ min_age_days, min_entries, dry_run, project }) => {
     const result = await journalRollup({ min_age_days, min_entries, dry_run, project });
