@@ -5,7 +5,7 @@
  *   1. computeArm determinism (same inputs → same arm, always)
  *   2. Balance over 100 synthetic sessions (40–60 split guaranteed)
  *   3. computeArm: different inputs → independently distributed (not trivially alternating)
- *   4. OFF-arm session_start: corrections empty, ab_arm="off" in payload
+ *   4. OFF-arm session_start: P0 hard rules still shown (never suppressed), P1 advisory dropped, ab_arm="off"
  *   5. ON-arm session_start: corrections populated, ab_arm="on"
  *   6. Forced arm: AR_AB_FORCE=on|off overrides, forced=true in ledger
  *   7. Forced sessions: ab_arm field reflects force
@@ -154,13 +154,14 @@ describe("A/B injection experiment", () => {
     );
   });
 
-  // ── Test 4: OFF arm — session_start payload has empty corrections + ab_arm ───
+  // ── Test 4: OFF arm — P0 hard rules are never suppressed; P1 advisory is ───
+  // 2026-11-28 owner fix: the OFF arm used to hide ALL corrections, P0 included.
 
-  it("OFF arm: session_start returns empty corrections and ab_arm='off'", async () => {
+  it("OFF arm: session_start still renders P0 hard rules, drops P1 advisory, ab_arm='off'", async () => {
     const proj = "ab-off-test-" + Date.now();
 
-    // Seed a P0 correction.
     writeRawCorrection(TEST_ROOT, proj, p0Fixture(0));
+    writeRawCorrection(TEST_ROOT, proj, { ...p0Fixture(1), id: "2026-07-02-ab-p1", severity: "p1", rule: "Prefer the helper over inline code", context: "Prefer the helper over inline code" });
 
     // Force the OFF arm + enable experiment.
     process.env["AR_AB_ENABLED"] = "1";
@@ -168,8 +169,14 @@ describe("A/B injection experiment", () => {
 
     const result = await core.sessionStart({ project: proj });
 
-    assert.equal(result.corrections.length, 0, "OFF arm must have empty corrections array");
+    assert.deepEqual(result.corrections.map((c) => c.id), [p0Fixture(0).id], "OFF arm keeps every P0 hard rule");
+    assert.ok(result.corrections.every((c) => c.severity === "p0"), "OFF arm shows no P1 among the hard rules");
+    assert.equal(result.advisory_rules, undefined, "OFF arm drops the P1 advisory block");
+    assert.equal(result.rules_more, undefined);
     assert.equal(result.ab_arm, "off", "ab_arm must be 'off' in payload");
+    const text = core.renderSessionStart(result);
+    assert.match(text, /Never skip the verify step — rule 0/, "the P0 is rendered in the text the agent reads");
+    assert.doesNotMatch(text, /Prefer the helper/, "the P1 is not rendered");
   });
 
   // ── Test 5: ON arm — session_start payload has corrections + ab_arm='on' ─────
@@ -363,30 +370,24 @@ describe("A/B injection experiment", () => {
     assert.equal(getForcedArm(), null);
   });
 
-  // ── Test 12: OFF arm does not record "retrieved" outcomes ─────────────────────
+  // ── Test 12: OFF arm records "retrieved" only for what it shows ───────────────
+  // "retrieved" means "injected": the P0s the OFF arm still shows are recorded, the P1s it suppresses never are.
 
-  it("OFF arm: does not record 'retrieved' outcome (no KPI pollution)", async () => {
+  it("OFF arm: records 'retrieved' only for the P0s it shows, never for suppressed P1s (no KPI pollution)", async () => {
     const proj = "ab-off-retrieved-" + Date.now();
     writeRawCorrection(TEST_ROOT, proj, p0Fixture(0));
+    writeRawCorrection(TEST_ROOT, proj, { ...p0Fixture(1), id: "2026-07-02-ab-p1-r", severity: "p1", rule: "Prefer small commits", context: "Prefer small commits" });
 
     process.env["AR_AB_ENABLED"] = "1";
     process.env["AR_AB_FORCE"] = "off";
 
     await core.sessionStart({ project: proj });
+    await core.flushAllBookkeeping?.();
 
-    // Check that no "retrieved" outcome was written for this project.
     const outcomesPath = path.join(TEST_ROOT, "projects", proj, "corrections", "_outcomes.jsonl");
-    if (fs.existsSync(outcomesPath)) {
-      const lines = fs.readFileSync(outcomesPath, "utf-8").split("\n").filter((l) => l.trim());
-      const retrieved = lines.filter((l) => {
-        try { return JSON.parse(l).kind === "retrieved"; } catch { return false; }
-      });
-      assert.equal(
-        retrieved.length, 0,
-        `OFF arm must not record 'retrieved' outcomes; found ${retrieved.length}`
-      );
-    }
-    // If the file does not exist at all, that is also correct.
+    const lines = fs.existsSync(outcomesPath) ? fs.readFileSync(outcomesPath, "utf-8").split("\n").filter((l) => l.trim()) : [];
+    const retrieved = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((o) => o && o.kind === "retrieved");
+    assert.deepEqual(retrieved.map((o) => o.correction_id), [p0Fixture(0).id], "only the shown P0 is recorded as retrieved");
   });
 
   // ── Test 13: session_key format ───────────────────────────────────────────────
@@ -410,9 +411,9 @@ describe("A/B injection experiment", () => {
     assert.ok(key.startsWith(proj + "/"), `session_key must start with project slug`);
   });
 
-  // ── Test 14 (RULING 1): OFF payload contains ZERO correction-derived keys ────
+  // ── Test 14 (RULING 1, amended 2026-11-28): OFF payload contains no correction-derived key except the P0 hard rules ──
 
-  it("OFF payload contains zero correction-derived keys (enumerated)", async () => {
+  it("OFF payload contains no correction-derived keys besides the P0 hard rules (enumerated)", async () => {
     const proj = "ab-off-enum-" + Date.now();
 
     // Seed a P0 correction WITH KPI counters so the ON arm demonstrably
@@ -441,7 +442,7 @@ describe("A/B injection experiment", () => {
     process.env["AR_AB_FORCE"] = "off";
     const offResult = await core.sessionStart({ project: proj });
 
-    assert.deepEqual(offResult.corrections, [], "OFF: corrections must be []");
+    assert.deepEqual(offResult.corrections.map((c) => c.id), [p0Fixture(0).id], "OFF: P0 hard rules are never suppressed");
     assert.deepEqual(offResult.watch_for, [], "OFF: watch_for must be []");
     assert.equal(offResult.predicted_risks, undefined, "OFF: predicted_risks must be absent");
     assert.deepEqual(offResult.blind_spots, [], "OFF: blind_spots must be []");
@@ -574,7 +575,8 @@ describe("ab-report.mjs", () => {
       { ts: "2026-07-01T10:00:00.000Z", project: proj, arm: "on",  forced: false, session_key: `${proj}/2026-07-01/0`, injected_count: 3, payload_tokens: 15 },
       { ts: "2026-07-01T14:00:00.000Z", project: proj, arm: "off", forced: false, session_key: `${proj}/2026-07-01/1`, injected_count: 0, payload_tokens: 0 },
       { ts: "2026-07-02T10:00:00.000Z", project: proj, arm: "on",  forced: false, session_key: `${proj}/2026-07-02/2`, injected_count: 3, payload_tokens: 15 },
-      { ts: "2026-07-02T15:00:00.000Z", project: proj, arm: "off", forced: false, session_key: `${proj}/2026-07-02/3`, injected_count: 0, payload_tokens: 0 },
+      // 2026-11-28 contract: the OFF arm still shows the P0 hard rules, so its injected_count can be > 0.
+      { ts: "2026-07-02T15:00:00.000Z", project: proj, arm: "off", forced: false, session_key: `${proj}/2026-07-02/3`, injected_count: 2, payload_tokens: 8 },
       { ts: "2026-07-03T09:00:00.000Z", project: proj, arm: "on",  forced: false, session_key: `${proj}/2026-07-03/4`, injected_count: 3, payload_tokens: 15 },
     ];
     for (const r of rows) {
@@ -591,6 +593,7 @@ describe("ab-report.mjs", () => {
     assert.equal(parsed.arms.off.sessions, 2, `expected 2 OFF sessions; got ${parsed.arms.off.sessions}`);
     assert.equal(parsed.forced_excluded, 0, "no forced sessions");
     assert.equal(parsed.arms.on.total_injected, 9, "total injected = 3+3+3");
+    assert.equal(parsed.arms.off.total_injected, 2, "OFF total injected = the P0s it showed (0+2), never hard-coded 0");
     // Gate: only 3+2=5 sessions, unlikely to have 6 discordant pairs.
     assert.equal(parsed.gate.passed, false, "gate cannot pass with <6 discordant pairs");
     assert.ok(parsed.gate.label.includes("CANNOT CLAIM"), "must show CANNOT CLAIM");

@@ -32,7 +32,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { isValidProjectSlug } from "../storage/project.js";
+import { slugForDetectedName } from "../storage/project.js";
 import { projectsRootDir } from "../storage/paths.js";
 
 // ---------------------------------------------------------------------------
@@ -192,9 +192,11 @@ function listExistingProjectSlugs(): Set<string> {
  *     matching `~/Projects/<name>` directory exists on disk.
  *   - Otherwise: "auto" (confidence 0) — never invent a slug from a single
  *     weak hit.
- * Every candidate slug is validated against `isValidProjectSlug` before it
- * can be selected (no deny-list bypass) — invalid candidates are skipped,
- * never selected, though they remain visible in `candidates` for transparency.
+ * Every candidate is mapped through `slugForDetectedName` before it can be
+ * selected (no deny-list bypass): invalid candidates are skipped, never
+ * selected, though they remain visible in `candidates` for transparency; a
+ * shape-only one ("My App", a >64-byte folder) is selected as its normalized
+ * slug, matched against on-disk dirs mapped the same way (B1 fix round 1).
  */
 export function resolveSessionProject(headText: string, tailText: string): ResolvedSessionProject {
   const lines = [...parseLines(headText), ...parseLines(tailText)];
@@ -213,27 +215,32 @@ export function resolveSessionProject(headText: string, tailText: string): Resol
   const totalCount = ranked.reduce((sum, c) => sum + c.count, 0);
   const confidenceOf = (count: number): number => (totalCount > 0 ? count / totalCount : 0);
 
-  const existingSlugs = listExistingProjectSlugs();
+  // On-disk dir names mapped the SAME way candidates are (a 65–100-byte pre-B1
+  // dir is found by its normalized slug; a "*.md" dir maps to nothing).
+  const existingSlugs = new Set(
+    [...listExistingProjectSlugs()].map(slugForDetectedName).filter((s): s is string => s !== null),
+  );
 
   // Prefer an existing (already-on-disk) slug — scan the FULL ranked list,
   // not just the top candidate, so a strong-but-second-place existing match
   // still wins over a noisier top candidate that has no home on disk.
   for (const cand of ranked) {
-    if (!isValidProjectSlug(cand.slug)) continue;
-    if (existingSlugs.has(cand.slug)) {
-      return { slug: cand.slug, confidence: confidenceOf(cand.count), candidates: ranked };
+    const slug = slugForDetectedName(cand.slug);
+    if (slug === null) continue;
+    if (existingSlugs.has(slug)) {
+      return { slug, confidence: confidenceOf(cand.count), candidates: ranked };
     }
   }
 
   // No existing match anywhere in the ranking — the top candidate may mint a
   // brand-new slug, but only when strongly corroborated (never generate from
   // a single boilerplate-adjacent hit).
-  const top = ranked.find((c) => isValidProjectSlug(c.slug));
+  const top = ranked.find((c) => slugForDetectedName(c.slug) !== null);
   if (top) {
     const contentOnlyCount = contentCounts.get(top.slug) ?? 0;
-    const projectsHomeDir = path.join(os.homedir(), "Projects", top.slug);
+    const projectsHomeDir = path.join(os.homedir(), "Projects", top.slug); // the folder's real name
     if (contentOnlyCount >= 3 && fs.existsSync(projectsHomeDir)) {
-      return { slug: top.slug, confidence: confidenceOf(top.count), candidates: ranked };
+      return { slug: slugForDetectedName(top.slug) as string, confidence: confidenceOf(top.count), candidates: ranked };
     }
   }
 

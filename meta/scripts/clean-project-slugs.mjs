@@ -12,24 +12,20 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-// ── Slug validation (mirrors packages/core/src/storage/project.ts) ──────────
+// ── Slug validation: core's ONE implementation (B1, 2026-11-27) ──────────────
+// This script used to carry a private copy of isValidProjectSlug that drifted
+// (no charset/length rule, stale deny-list). It now imports the built core;
+// test/project-slug-grammar.test.mjs fails if a copy reappears here.
 
-const SLUG_DENY_LIST = new Set([
-  "build", "runtime", "palace", "mcp", "default",
-  "phase-1", "monitor", "test",
-]);
-
-function isValidProjectSlug(slug) {
-  if (!slug) return false;
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug)) return false;
-  if (slug.endsWith(".md")) return false;
-  if (slug.startsWith("_")) return false;
-  if (slug.startsWith(".")) return false; // hidden dirs (.aam, .agent-recall, .DS_Store)
-  if (SLUG_DENY_LIST.has(slug.toLowerCase())) return false;
-  if (slug.includes("..") || slug.includes("/") || slug.includes("\\")) return false;
-  if (!/[a-zA-Z]/.test(slug)) return false;
-  return true;
+const CORE_PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../packages/core/dist/storage/project.js");
+let isValidProjectSlug, projectSlugProblem;
+try {
+  ({ isValidProjectSlug, projectSlugProblem } = await import(pathToFileURL(CORE_PROJECT).href));
+} catch (err) {
+  console.error(`Cannot load the core slug validator (${CORE_PROJECT}): run \`npm run build\` at the repo root first.\n${err?.message ?? err}`);
+  process.exit(1);
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
@@ -77,15 +73,7 @@ console.log(`  Invalid slugs: ${invalid.length}\n`);
 if (invalid.length > 0) {
   console.log("  INVALID (will be quarantined):");
   for (const slug of invalid.sort()) {
-    let reason = "";
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(slug)) reason = "UUID";
-    else if (slug.endsWith(".md")) reason = ".md suffix";
-    else if (slug.startsWith("_")) reason = "_ prefix";
-    else if (slug.startsWith(".")) reason = "hidden dir";
-    else if (slug.includes("..")) reason = "path traversal";
-    else if (SLUG_DENY_LIST.has(slug.toLowerCase())) reason = "deny-listed";
-    else if (!/[a-zA-Z]/.test(slug)) reason = "no letters";
-    else reason = "unknown";
+    const reason = projectSlugProblem(slug) ?? "unknown";
 
     console.log(`    ${slug.padEnd(50)} [${reason}]`);
   }

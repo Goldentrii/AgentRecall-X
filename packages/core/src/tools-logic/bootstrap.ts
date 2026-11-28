@@ -208,13 +208,18 @@ const SKIP_DIRS = new Set([
   ".npm",
 ]);
 
+/**
+ * Words that make a file or folder NAME secret-bearing (substring, any case).
+ * Exported (B3, 2026-11-27) so the hosted import path policy and the
+ * connect-page pack commands exclude exactly the same names this scan does.
+ */
+export const SECRET_NAME_WORDS: readonly string[] = ["credentials", "secrets", "tokens"];
+
 const SECRET_PATTERNS = [
   // Exact-match / extension patterns on basename
   /\.env$/i,
   /\.env\..+$/i,           // .env.local, .env.development, .env.*.local
-  /credentials/i,
-  /secrets/i,
-  /tokens/i,
+  ...SECRET_NAME_WORDS.map((w) => new RegExp(w, "i")),
   /\.pem$/i,
   /\.key$/i,
   /^id_rsa$/i,
@@ -245,6 +250,9 @@ const SECRET_PARENT_DIRS = new Set<string>([
   ".gpg",
   "gh",               // ~/.config/gh/hosts.yml stores GitHub OAuth tokens
 ]);
+
+/** SECRET_PARENT_DIRS as a list (B3): the hosted pack commands exclude the same folder names. */
+export const SECRET_DIR_NAMES: readonly string[] = [...SECRET_PARENT_DIRS];
 
 const MAX_FILE_SIZE = 5 * 1024; // 5KB
 const PREVIEW_LEN = 100;
@@ -301,6 +309,29 @@ function isSecretFile(filePath: string): boolean {
   const parentDir = path.basename(path.dirname(filePath));
   if (SECRET_PARENT_DIRS.has(parentDir)) return true;
   return false;
+}
+
+/**
+ * Hosted-import / pack NAME rule (fix round 1, orchestrator decision — the
+ * reviewer's narrowest rule inside the owner's intent). Below a project
+ * folder a path is secret-named when:
+ *   (a) a FOLDER segment contains one of SECRET_FOLDER_WORDS (any case), or
+ *       is a known secret folder (SECRET_PARENT_DIRS: gh, .ssh, …); or
+ *   (b) the FILE name STARTS with one of SECRET_NAME_WORDS followed by
+ *       `.`, `_`, `-` or the end (credentials.md, tokens.json, secrets_prod.txt).
+ * A memory that only MENTIONS the word ("…--rotate-credentials.md",
+ * "aws-credentials.md") is NOT refused: its content is secret-scanned anyway.
+ * (.env* files are already refused by the dotfile rule.)
+ */
+export const SECRET_FOLDER_WORDS: readonly string[] = ["secrets", "credentials"];
+const SECRET_FILE_PREFIX_RE = new RegExp(`^(?:${SECRET_NAME_WORDS.join("|")})(?:[._-]|$)`, "i");
+
+export function isSecretMemoryPath(segsBelowProject: readonly string[]): boolean {
+  if (segsBelowProject.length === 0) return false;
+  const folders = segsBelowProject.slice(0, -1);
+  const leaf = segsBelowProject[segsBelowProject.length - 1];
+  if (folders.some((f) => SECRET_PARENT_DIRS.has(f) || SECRET_FOLDER_WORDS.some((w) => f.toLowerCase().includes(w)))) return true;
+  return SECRET_FILE_PREFIX_RE.test(leaf);
 }
 
 function toSlug(name: string): string {

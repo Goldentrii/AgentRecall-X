@@ -27,7 +27,7 @@ If you are an AI agent and AgentRecall's tools are connected, run this loop with
 
 ## Tools
 
-- `session_start`: load context; `mode` is `cards` (default), `full` or `lite`
+- `session_start`: load context; `mode` is `cards` (default), `full` or `lite`; `format: "hook"` (with `hookEvent: "${hook_event_name}"`, `hookSession: "${session_id}"`) returns it as Claude Code hook JSON for a `type: "mcp_tool"` hook, once per session (see the hosted server doc)
 - `remember`: save one fact or decision
 - `recall`: ranked search across all memory, with `feedback` to re-weight results
 - `check`: record a correction, or check a risky action before doing it

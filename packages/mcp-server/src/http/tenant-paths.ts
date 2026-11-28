@@ -5,13 +5,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { withTenant } from "agent-recall-core";
+import { withTenant, PROJECT_SLUG_RE } from "agent-recall-core";
 import { UID_RE } from "./tokens.js";
 
 /** The project slug a hosted tool call uses when the agent passes "auto". */
 export const HOSTED_DEFAULT_PROJECT = "main";
 
-export const PROJECT_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** Core's one project-slug grammar (agent-recall-core storage/sanitize.ts) — never a local copy. */
+export const PROJECT_RE = PROJECT_SLUG_RE;
 
 export function tenantRoot(dataDir: string, uid: string): string {
   if (!UID_RE.test(uid)) throw new Error("invalid uid");

@@ -36,7 +36,7 @@ const PROTOCOL_BODY = `# AgentRecall — Memory Protocol
 ## Two-tier memory with a bridge
 
 \`\`\`
-journal/archive/raw/      ← MECHANICAL ARCHIVE (lossless, verbatim, never lost)
+journal/archive/raw/      ← MECHANICAL ARCHIVE (complete, never lost; secrets scrubbed)
                             appended on EVERY session end, zero judgment.
 awareness / palace skills ← QUALITY COMPRESSION (lossy, reasoned)
                             distilled by the async dreaming loop, NOT in the Stop turn.
@@ -48,9 +48,11 @@ lossless archive instead of answering thinly (the bridge).
 ## Folder layout
 
 - \`journal/\` — curated session stream (capped excerpts; the working narrative).
-- \`journal/archive/raw/<date>--<sessionId>.md\` — verbatim session dumps. Each
-  file has small frontmatter (\`project, sessionId, savedAt, source\`) then the
-  raw transcript head+tail. **Never** synced to any remote.
+- \`journal/archive/raw/<date>--<sessionId>.md\` — session dumps: the transcript
+  head+tail, verbatim EXCEPT secrets (API keys, tokens, passwords), which are
+  replaced by \`[REDACTED…]\` placeholders before the file is written. Each file
+  has small frontmatter (\`project, sessionId, savedAt, source, secretsRedacted\`).
+  **Never** synced to any remote. Older dumps: \`ar hygiene --scrub-raw\`.
 - \`journal/archive/raw/.consumed.json\` — \`{ lastConsumedOffset, lastConsumedAt }\`.
   The dreaming loop advances this marker as it distills raw segments upward.
 - \`journal/archive/index.md\` — one append-only line per dump.
@@ -77,8 +79,9 @@ per job, mark each line \`done:true\`. One bad job must never block the rest.
 
 1. To **read**: prefer the curated \`journal/\` + \`palace/\`. If a hit is
    low-confidence, open the matching \`journal/archive/raw/\` file verbatim.
-2. To **write a session**: append a verbatim file under \`journal/archive/raw/\`
-   keyed on the session UUID (idempotent), then enqueue a consolidation job.
+2. To **write a session**: remove secrets first (e.g. pipe it through \`ar scrub\`),
+   then append the file under \`journal/archive/raw/\` keyed on the session UUID
+   (idempotent), then enqueue a consolidation job.
 3. **Never** sync \`awareness\`, \`corrections\`, \`personal/\`, or \`_global\` palace
    to any remote without an explicit \`sync_personal=true\` opt-in.
 `;

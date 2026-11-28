@@ -130,3 +130,66 @@ it("preamble goes before the fence, extraLines inside it in full mode only, the 
   assert.equal((text.match(/⟦agentrecall:memory:[0-9a-f]{16}⟧/g) ?? []).length, 1, "exactly one fence");
   assert.ok(!renderSessionStart(FULL, { abTag: false }).includes("[ab:"), "hook-start opts out of the A/B tag it never printed");
 });
+
+it("cutHint replaces the env-var advice in both cut markers (hook mode: the reader cannot set the server's env)", () => {
+  const hint = "hook context limit; call recall() for more";
+  const bytes = Buffer.byteLength(renderSessionStart(CARDS));
+  const cut = renderSessionStart(CARDS, { maxBytes: bytes - 1, cutHint: hint });
+  assert.match(cut, new RegExp(`… session_start payload cut to ${bytes - 1} bytes \\(${hint.replace(/[()]/g, "\\$&")}\\)\\n⟦/agentrecall:memory:`));
+  assert.doesNotMatch(cut, /AGENT_RECALL_SESSION_START_MAX_BYTES/);
+  const over = renderSessionStart(CARDS, { maxBytes: 1, cutHint: hint });
+  assert.ok(over.includes(`… session_start payload cut; diagnostics and HARD RULES alone exceed 1 bytes (${hint})`), over);
+  assert.doesNotMatch(over, /AGENT_RECALL_SESSION_START_MAX_BYTES/);
+  // default unchanged
+  assert.match(renderSessionStart(CARDS, { maxBytes: bytes - 1 }), /\(set AGENT_RECALL_SESSION_START_MAX_BYTES to change\)/);
+});
+
+it("hardRulesOverflow (hook mode only): when HARD RULES alone exceed the cap, the lowest-ranked P0 lines go first, the text fits, and the count not shown is printed after the fence; default never drops a P0", () => {
+  const rules = Array.from({ length: 30 }, (_, i) => ({ id: `c${i}`, severity: "p0", rule: `Rule ${String(i).padStart(2, "0")}: ${"keep the release checklist honest and complete ".repeat(6).trim()}` }));
+  const many = { ...CARDS, corrections: rules };
+  const cap = 4096;
+  // default: P0 completeness beats the budget (unchanged)
+  const def = renderSessionStart(many, { maxBytes: cap });
+  assert.ok(Buffer.byteLength(def) > cap);
+  for (const r of rules) assert.ok(def.includes(r.rule), r.id);
+  assert.match(def, /diagnostics and HARD RULES alone exceed 4096 bytes/);
+
+  let seen;
+  const out = renderSessionStart(many, { maxBytes: cap, preamble: ["NOTE"], hardRulesOverflow: (n) => { seen = n; return `+${n} HARD RULES not shown`; } });
+  assert.ok(Buffer.byteLength(out) <= cap, `${Buffer.byteLength(out)} bytes`);
+  const shown = rules.filter((r) => out.includes(r.rule));
+  assert.ok(shown.length > 0 && shown.length < rules.length, `${shown.length} shown`);
+  assert.deepEqual(shown, rules.slice(0, shown.length), "ranked order kept: the highest-ranked P0s are the ones shown");
+  assert.equal(seen, rules.length - shown.length);
+  const lines = out.split("\n");
+  const close = lines.findIndex((l) => /^⟦\/agentrecall:memory:[0-9a-f]{16}⟧$/.test(l));
+  assert.ok(close > 0, "fence closed");
+  assert.equal(lines[close + 1], `+${seen} HARD RULES not shown`, "the overflow line is AgentRecall's own text, right after the fence");
+  assert.equal(lines[0], "NOTE");
+  assert.ok(out.includes("⛔ HARD RULES (always follow, no exceptions):"));
+  assert.match(lines[close - 1], /^… session_start payload cut to 4096 bytes/);
+  assert.ok(!out.includes("Goal:"), "the state card is cut before any P0");
+  // fits without cutting a P0 → no overflow line, no callback
+  seen = undefined;
+  const small = renderSessionStart(CARDS, { maxBytes: cap, hardRulesOverflow: (n) => { seen = n; return `+${n}`; } });
+  assert.equal(strip(small), strip(renderSessionStart(CARDS, { maxBytes: cap })));
+  assert.equal(seen, undefined);
+});
+
+it("measure 'chars' (hook mode) caps by text.length and says 'characters'; onCut fires exactly when something was cut; bytes stay the default", () => {
+  const han = (n) => "记忆规则发布检查清单".repeat(Math.ceil(n / 10)).slice(0, n);
+  const big = { ...CARDS, state: { ...CARDS.state, pointers: Array.from({ length: 30 }, () => han(120)) } };
+  const cap = 2000;
+  let cuts = 0;
+  const chars = renderSessionStart(big, { maxBytes: cap, measure: "chars", onCut: () => { cuts++; } });
+  assert.ok(chars.length <= cap && chars.length > cap - 200, `${chars.length} chars`);
+  assert.ok(Buffer.byteLength(chars) > cap, "bytes are not the measure");
+  assert.match(chars, /… session_start payload cut to 2000 characters/);
+  assert.equal(cuts, 1);
+  const bytes = renderSessionStart(big, { maxBytes: cap, onCut: () => { cuts++; } });
+  assert.ok(Buffer.byteLength(bytes) <= cap);
+  assert.match(bytes, /… session_start payload cut to 2000 bytes/);
+  assert.equal(cuts, 2);
+  renderSessionStart(CARDS, { maxBytes: 16_384, onCut: () => { cuts++; } });
+  assert.equal(cuts, 2, "no cut, no callback");
+});

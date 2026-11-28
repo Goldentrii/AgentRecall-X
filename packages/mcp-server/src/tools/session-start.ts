@@ -13,9 +13,12 @@ import {
   HABITS_HEADER,
   imperativeLine,
   scopeMarker,
+  sessionStartMaxBytes,
+  getRoot,
   type SessionStartMode,
   type SessionStartResult,
   type SessionStartLiteResult,
+  PROJECT_SLUG_DESCRIPTION,
 } from "agent-recall-core";
 import { READ, ADD } from "./annotations.js";
 
@@ -112,28 +115,179 @@ export function formatLite(lite: SessionStartLiteResult): string {
   return [header, fenceMemory(body), "", lite.hint].filter(Boolean).join("\n");
 }
 
+/** Claude Code hook events whose JSON output carries `additionalContext` into the model's context. */
+export const HOOK_EVENTS = ["UserPromptSubmit", "SessionStart"] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+/**
+ * Character cap (text.length) for format:"hook". Claude Code saves a hook's additionalContext over 10,000 characters to
+ * a file and shows the model only a 2,000-character preview (2.1.331), so the hook text stays under it. Measured in
+ * characters, Claude Code's own unit, so CJK text is not cut at a third of the limit as a byte cap would. The env cap
+ * (AGENT_RECALL_SESSION_START_MAX_BYTES) can lower it, never raise it; in hook format it counts characters too.
+ */
+export const HOOK_MAX_CHARS = 9_500;
+const HOOK_CUT_HINT = "Claude Code's hook context limit; call recall() for more";
+
+/**
+ * Unfenced, AgentRecall-authored line heading every hook payload, so the agent does not load the briefing twice — or,
+ * when anything was cut to fit the hook cap (`partial`: a P0, policies, advisory rules, the state card…), so it loads
+ * the whole briefing with a session_start call of its own. "Unless … compacted": Claude Code keeps the session id across
+ * /compact, so the hookSession dedupe returns {} afterwards; the SessionStart "compact" hook (docs) re-injects instead.
+ * The partial note is longer than the normal one on purpose: formatHookText re-renders with it, and a longer note can
+ * only force more cutting, never make the cut disappear.
+ */
+export function hookNote(partial = false, hookEvent: HookEvent = "UserPromptSubmit"): string {
+  return (partial
+    ? "AgentRecall: this briefing was loaded by a hook but was cut to fit Claude Code's hook limit; call session_start (without format) now, before acting, and follow every HARD RULE it returns."
+    : hookEvent === "SessionStart"
+      // The SessionStart entry is the "compact" re-injection (docs); a local SessionStart startup hook gets the same line.
+      ? "AgentRecall: this briefing was loaded by a hook at session start or reloaded after compaction; do not call session_start again in this session."
+      : "AgentRecall: this briefing was loaded by a hook; do not call session_start again in this session unless the conversation was compacted.") +
+    (process.env["CLAUDE_CODE_HOOKS"] ? "" : " Call session_end before you stop.");
+}
+
+/** Printed after the fence when `hidden` P0s did not fit the hook cap (renderSessionStart's hardRulesOverflow). */
+export function hookOverflowLine(hidden: number): string {
+  return `⛔ ${hidden} more HARD RULE${hidden === 1 ? "" : "S"} did not fit Claude Code's hook limit; call session_start (without format) to load them all.`;
+}
+
+/**
+ * format:"hook" — session_start's text (cards/full/lite, fence included, capped at HOOK_MAX_CHARS) wrapped as the
+ * JSON a Claude Code hook prints. A `type: "mcp_tool"` hook injects a tool result into the model's context only when
+ * its text is this JSON; plain text is dropped (probed 2026-11-27, Claude Code 2.1.331). So a hook loads the briefing
+ * from the local or the hosted server with zero model tokens and no credential of its own.
+ */
+export function formatHook(text: string, hookEvent: HookEvent): string {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: hookEvent, additionalContext: text } });
+}
+
+/**
+ * The cards/full hook text: the hook note (unfenced) + the shared render under the hook cap, without the hook-less tail.
+ * Since 3.6.0 every P0 is rendered (no count cap), so P0s alone can exceed the cap: then the lowest-ranked ones are
+ * counted after the fence instead of shown. Whenever anything was cut, the note tells the agent to call session_start
+ * itself (the text format has a larger cap and never drops a P0). Pure.
+ */
+export function formatHookText(result: SessionStartResult, hookEvent: HookEvent = "UserPromptSubmit"): string {
+  let partial = false;
+  const render = (note: string) => renderSessionStart(result, {
+    preamble: [note], hooklessTail: false, maxBytes: Math.min(sessionStartMaxBytes(), HOOK_MAX_CHARS), measure: "chars", cutHint: HOOK_CUT_HINT,
+    hardRulesOverflow: hookOverflowLine, onCut: () => { partial = true; },
+  });
+  const text = render(hookNote(false, hookEvent));
+  return partial ? render(hookNote(true)) : text;
+}
+
+/** What a hook prints to do nothing: valid hook JSON with no field set. */
+export const HOOK_NOOP = "{}";
+
+/**
+ * Briefings already served to a hook session. Claude Code runs a settings.json hook on EVERY prompt (`once` only
+ * removes skill-registered hooks), so with `hookSession: "${session_id}"` the second and later calls of a session
+ * return HOOK_NOOP. In memory only: session_start stays read-only on disk. Keyed per memory root (getRoot() = the
+ * tenant's root on the hosted server) with a per-root cap, so one tenant flooding session ids only evicts its own
+ * entries. Eviction is least-recently-used (a hit counts as use) for keys within a root and for roots past maxRoots. The limits mirror the hosted activity table (10,000
+ * users in memory, 50 entries each). Expiring after ttlMs; a restart forgets it (one extra injection).
+ */
+export class HookServedSet {
+  private readonly roots = new Map<string, Map<string, number>>();
+  private readonly maxPerRoot: number;
+  private readonly maxRoots: number;
+  private readonly ttlMs: number;
+  constructor(opts: { maxPerRoot?: number; maxRoots?: number; ttlMs?: number } = {}) {
+    this.maxPerRoot = opts.maxPerRoot ?? 50;
+    this.maxRoots = opts.maxRoots ?? 10_000;
+    this.ttlMs = opts.ttlMs ?? 24 * 60 * 60 * 1000;
+  }
+  has(root: string, key: string, now: number = Date.now()): boolean {
+    const served = this.roots.get(root);
+    const at = served?.get(key);
+    if (served === undefined || at === undefined) return false;
+    if (now - at >= this.ttlMs) {
+      served.delete(key);
+      if (served.size === 0) this.roots.delete(root);
+      return false;
+    }
+    // True LRU: a hit moves the key and its root to the newest end; the timestamp (and so the TTL) stays the add time.
+    served.delete(key);
+    served.set(key, at);
+    this.roots.delete(root);
+    this.roots.set(root, served);
+    return true;
+  }
+  add(root: string, key: string, now: number = Date.now()): void {
+    const served = this.roots.get(root) ?? new Map<string, number>();
+    this.roots.delete(root); // re-insert: this root is now the most recently used
+    this.roots.set(root, served);
+    served.delete(key);
+    served.set(key, now);
+    while (served.size > this.maxPerRoot) served.delete(served.keys().next().value as string);
+    while (this.roots.size > this.maxRoots) this.roots.delete(this.roots.keys().next().value as string);
+  }
+  get size(): number {
+    let n = 0;
+    for (const served of this.roots.values()) n += served.size;
+    return n;
+  }
+}
+const hookServed = new HookServedSet();
+
+/** Within a memory root (the tenant on the hosted server): one served briefing per project and Claude Code session. */
+function hookServedKey(project: string, hookSession: string): string {
+  return `${project}\u0000${hookSession}`;
+}
+
+/** Claude Code session ids are UUIDs; an unexpanded "${session_id}" (a client without substitution) fails here on purpose. */
+const HOOK_SESSION_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+const enumError = (field: string, values: readonly string[]) =>
+  `invalid ${field}. agent_instruction: pass one of ${values.map((v) => `'${v}'`).join(", ")}, or omit ${field}.`;
+
+const refuse = (error: string, agent_instruction: string) =>
+  ({ content: [{ type: "text" as const, text: JSON.stringify({ error, agent_instruction }) }], isError: true });
+
 export function register(server: McpServer): void {
   server.registerTool("session_start", {
     title: "Start Session",
     // Read-only, except under the operator's A/B experiment (AR_AB_ENABLED=1), which assigns an arm by writing a ledger row.
     annotations: isExperimentEnabled() ? ADD : READ,
-    description: "[ENTRY — call FIRST, before acting] Use when the user asks to start, load, continue, resume, or open memory for a project. Default mode='cards' loads the owner card, the HARD RULES and the project state card and nothing else; mode='full' adds continuity, insights, rooms, captures and the rest (and is the default when verbose=true, which promises the full JSON context); mode='lite' is a ≤500-token sketch (pull memory on demand via recall()). Read-only: the call leaves the memory store byte-identical (disclosed exceptions: AR_AB_ENABLED=1 writes an A/B arm row, and the hosted server's per-credential activity record). Usage counters and telemetry are queued and recorded before the next write tool (waits at most ~1.5 s), by a 30 s background flush, or when the stdio server's stdin closes or it receives SIGTERM/SIGINT; a crash (kill -9, power loss) before then loses them.",
+    description: "[ENTRY — call FIRST, before acting] Use when the user asks to start, load, continue, resume, or open memory for a project. Default mode='cards' loads the owner card, the HARD RULES and the project state card and nothing else; mode='full' adds continuity, insights, rooms, captures and the rest (and is the default when verbose=true, which promises the full JSON context); mode='lite' is a ≤500-token sketch (pull memory on demand via recall()). Read-only: the call leaves the memory store byte-identical (disclosed exceptions: AR_AB_ENABLED=1 writes an A/B arm row, and the hosted server's per-credential activity record). Usage counters and telemetry are queued and recorded before the next write tool (waits at most ~1.5 s), by a 30 s background flush, or when the stdio server's stdin closes or it receives SIGTERM/SIGINT; a crash (kill -9, power loss) before then loses them. format='hook' is for Claude Code hooks only.",
     inputSchema: {
-      project: projectArg().default("auto"),
+      project: projectArg().default("auto").describe(PROJECT_SLUG_DESCRIPTION),
       context: z.string().optional().describe("Optional context for matching cross-project insights"),
       verbose: z.boolean().default(false).describe("Set true to get full JSON context instead of terse summary"),
       mode: z.enum(["cards", "full", "lite"]).optional().describe("Default 'cards' = owner card + HARD RULES (P0s and behaviour policies) + state card + pending-review count, nothing else; 'full' = every section (continuity, insights, rooms, captures, …) and the default when verbose=true; 'lite' = ≤500-token sketch, pull on demand."),
+      format: z.enum(["text", "hook"], { error: enumError("format", ["text", "hook"]) }).optional().describe("'hook' = Claude Code hook JSON for a type:'mcp_tool' hook (docs/hosted-server.md). Agents never set it."),
+      hookEvent: z.enum(HOOK_EVENTS, { error: enumError("hookEvent", HOOK_EVENTS) }).optional().describe("format='hook' only: pass '${hook_event_name}'. Default UserPromptSubmit."),
+      hookSession: z.string().regex(HOOK_SESSION_RE, { error: "invalid hookSession. agent_instruction: pass '${session_id}' (Claude Code substitutes the session id), or omit hookSession." }).optional().describe("format='hook' only: pass '${session_id}'; later calls in that session return {}."),
     },
-  }, async ({ project, context, verbose, mode }) => {
-    if (mode === "lite") {
-      const lite = await sessionStartLite({ project });
-      const text = formatLite(lite);
-      return { content: [{ type: "text" as const, text }] };
+  }, async ({ project, context, verbose, mode, format, hookEvent, hookSession }) => {
+    if (format !== "hook") {
+      // Refused, not ignored: a hook that forgot format:"hook" would get plain text, which Claude Code silently drops.
+      if (hookEvent !== undefined || hookSession !== undefined) {
+        return refuse(`${hookEvent !== undefined ? "hookEvent" : "hookSession"} only applies with format: "hook"`, "add format: \"hook\" to wrap the briefing as hook JSON, or drop hookEvent/hookSession to get the text briefing.");
+      }
+      if (mode === "lite") return { content: [{ type: "text" as const, text: formatLite(await sessionStartLite({ project })) }] };
+      // Cards v2: a missing mode is cards; verbose=true promises the full JSON context, so it resolves to full unless a mode was given.
+      const resolved: SessionStartMode = mode ?? (verbose ? "full" : "cards");
+      const result = await sessionStart({ project, context, mode: resolved });
+      return { content: [{ type: "text" as const, text: verbose ? formatVerbose(result) : formatTerse(result) }] };
     }
-    // Cards v2: a missing mode is cards; verbose=true promises the full JSON context, so it resolves to full unless a mode was given.
-    const resolved: SessionStartMode = mode ?? (verbose ? "full" : "cards");
-    const result = await sessionStart({ project, context, mode: resolved });
-    const text = verbose ? formatVerbose(result) : formatTerse(result);
-    return { content: [{ type: "text" as const, text }] };
+
+    // format:"hook"
+    if (verbose) {
+      return refuse("verbose is not available with format: \"hook\"", "use mode: \"full\" instead of verbose: true; the verbose JSON dump does not fit a hook's 10,000-character context limit.");
+    }
+    const key = hookSession !== undefined ? hookServedKey(project, hookSession) : undefined;
+    if (key !== undefined && hookServed.has(getRoot(), key)) return { content: [{ type: "text" as const, text: HOOK_NOOP }] };
+    let text: string;
+    if (mode === "lite") {
+      text = [hookNote(false, hookEvent ?? "UserPromptSubmit"), formatLite(await sessionStartLite({ project }))].join("\n");
+    } else {
+      const result = await sessionStart({ project, context, mode: mode ?? "cards" });
+      text = formatHookText(result, hookEvent ?? "UserPromptSubmit");
+    }
+    // Marked only after a successful render: a failed call leaves the session unserved, so the next prompt retries.
+    if (key !== undefined) hookServed.add(getRoot(), key);
+    return { content: [{ type: "text" as const, text: formatHook(text, hookEvent ?? "UserPromptSubmit") }] };
   });
 }

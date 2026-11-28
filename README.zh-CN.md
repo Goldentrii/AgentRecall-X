@@ -151,7 +151,7 @@ flowchart LR
 
 | 工具 | 何时调用 | 做什么 |
 |---|---|---|
-| `session_start` | 最先，动手之前 | 默认 `mode: "cards"` 只加载 owner 身份卡、HARD RULES 和项目状态卡；`mode: "full"` 再加上 insight、continuity、rooms、captures 和 `watch_for` 警告 |
+| `session_start` | 最先，动手之前 | 默认 `mode: "cards"` 只加载 owner 身份卡、HARD RULES 和项目状态卡；`mode: "full"` 再加上 insight、continuity、rooms、captures 和 `watch_for` 警告。`format: "hook"` 以 Claude Code hook JSON 返回，供 `type: "mcp_tool"` hook 注入（见 [hosted server 文档](docs/hosted-server.md#claude-code-load-the-briefing-with-a-hook)） |
 | `remember` | 事情被决定或被纠正的那一刻 | 保存一条事实；自动路由到 journal / palace 房间 / corrections / awareness |
 | `recall` | 任何过去上下文有帮助的时候 | 跨所有存储的排序检索（RRF），`useful` 反馈会重新加权未来的排序 |
 | `check` | 高风险或不可逆操作之前 | 把计划与已知纠正匹配；当某条纠正覆盖计划时返回 `verdict: "blocked"` |

@@ -40,6 +40,19 @@ export interface RenderSessionStartOptions {
   maxBytes?: number;
   /** Append the `[ab:<arm>]` experiment tag outside the fence (default true, as the MCP terse text always did). hook-start passes false: it never printed the arm. */
   abTag?: boolean;
+  /** Replaces the cut marker's "set AGENT_RECALL_SESSION_START_MAX_BYTES to change" advice, for readers who cannot set the env (the MCP hook format). */
+  cutHint?: string;
+  /**
+   * Hook mode only (Claude Code shows a hook's context whole only up to 10,000 characters). When the untouchable sections
+   * alone still exceed `maxBytes`, HARD RULES lines are dropped from the end (lowest ranked first) until the text fits,
+   * and the returned line (given how many P0s are not shown) is printed right after the fence, so no P0 is dropped
+   * silently. Absent (the default): a P0 is never dropped and the text is returned over the cap.
+   */
+  hardRulesOverflow?: (hidden: number) => string;
+  /** What `maxBytes` counts: UTF-8 bytes (default) or UTF-16 characters (`text.length`, the unit of Claude Code's hook limit). */
+  measure?: "bytes" | "chars";
+  /** Called once, after rendering, when anything was cut (the returned text ends its fence with the cut marker). */
+  onCut?: () => void;
 }
 
 /** v3.6 Wave 2A — header of the advisory (P1) rules block. The tray (apps/tray/src/view.ts) recognises it. */
@@ -262,9 +275,9 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
 }
 
 /** `over` = even the untouchable sections exceed the cap (the text is returned over cap, P0 completeness first). */
-const cutMarker = (maxBytes: number, over: boolean) => over
-  ? `… session_start payload cut; diagnostics and HARD RULES alone exceed ${maxBytes} bytes (set ${SESSION_START_MAX_BYTES_ENV} to change)`
-  : `… session_start payload cut to ${maxBytes} bytes (set ${SESSION_START_MAX_BYTES_ENV} to change)`;
+const cutMarker = (maxBytes: number, over: boolean, hint = `set ${SESSION_START_MAX_BYTES_ENV} to change`, unit = "bytes") => over
+  ? `… session_start payload cut; diagnostics and HARD RULES alone exceed ${maxBytes} ${unit} (${hint})`
+  : `… session_start payload cut to ${maxBytes} ${unit} (${hint})`;
 /** Rank-0 sections that may lose lines from the end once every droppable section is gone (state first, then the owner body, then the empty line, then the header's detail lines); the first line of owner and header always stays. */
 const CUT_ORDER: ReadonlyArray<{ id: SectionId; keep: number }> = [
   { id: "state", keep: 0 }, { id: "owner", keep: 1 }, { id: "empty_state", keep: 0 }, { id: "header", keep: 1 },
@@ -274,10 +287,20 @@ const CUT_ORDER: ReadonlyArray<{ id: SectionId; keep: number }> = [
  * preamble (unfenced) → one fence around every section → tail (unfenced). Over `maxBytes` (UTF-8), whole sections are
  * dropped highest `rank` first; then `CUT_ORDER` sections lose lines from the end; `dream_health`, `store_doctor` and
  * `hard_rules` are never touched, so the text can still exceed the cap when they alone do (P0 completeness beats the
- * budget, as in applyCorrectionBudget). Whenever anything was removed the last fenced line is the cut marker.
+ * budget, as in applyCorrectionBudget) — unless the caller passes `hardRulesOverflow` (the MCP hook format). Whenever
+ * anything was removed the last fenced line is the cut marker.
  */
 export function renderSessionStart(result: SessionStartResult, opts: RenderSessionStartOptions = {}): string {
+  const state = { cut: false };
+  const text = renderCapped(result, opts, state);
+  if (state.cut) opts.onCut?.();
+  return text;
+}
+
+/** renderSessionStart's body; `state.cut` mirrors the last assembled text, which is always the one returned. */
+function renderCapped(result: SessionStartResult, opts: RenderSessionStartOptions, state: { cut: boolean }): string {
   const maxBytes = opts.maxBytes ?? sessionStartMaxBytes();
+  const chars = opts.measure === "chars";
   const sections = sessionStartSections(result, opts.extraLines ?? []);
   const preamble = opts.preamble ?? [];
   const tail: string[] = [];
@@ -286,14 +309,15 @@ export function renderSessionStart(result: SessionStartResult, opts: RenderSessi
   // C4 A/B experiment marker (quiet trailing tag, not a banner).
   if (result.ab_arm && opts.abTag !== false) tail.push(`[ab:${result.ab_arm}]`);
 
-  const assemble = (secs: RenderedSection[], cut: boolean, over = false): string => {
+  const assemble = (secs: RenderedSection[], cut: boolean, over = false, overflowLine?: string): string => {
+    state.cut = cut;
     const body = secs.flatMap((s) => s.lines);
-    if (cut) body.push(cutMarker(maxBytes, over));
+    if (cut) body.push(cutMarker(maxBytes, over, opts.cutHint, chars ? "characters" : "bytes"));
     // P1 fence (TOW2-388): everything above is retrieved/stored memory or AgentRecall's own labels commingled with it —
-    // fenced as ONE block; preamble and tail are generated diagnostics/guidance and stay outside.
-    return [...preamble, fenceMemory(body.join("\n")), ...tail].join("\n");
+    // fenced as ONE block; preamble, the hook overflow line and tail are generated diagnostics/guidance and stay outside.
+    return [...preamble, fenceMemory(body.join("\n")), ...(overflowLine !== undefined ? [overflowLine] : []), ...tail].join("\n");
   };
-  const fits = (text: string) => Buffer.byteLength(text, "utf8") <= maxBytes;
+  const fits = (text: string) => (chars ? text.length : Buffer.byteLength(text, "utf8")) <= maxBytes;
 
   let text = assemble(sections, false);
   if (fits(text)) return text;
@@ -313,6 +337,17 @@ export function renderSessionStart(result: SessionStartResult, opts: RenderSessi
       text = assemble(work, true);
       if (fits(text)) return text;
     }
+  }
+  // Hook mode: HARD RULES lose lines from the end (lowest ranked first); its blank line and header always stay.
+  const hard = opts.hardRulesOverflow ? work.find((w) => w.id === "hard_rules") : undefined;
+  if (opts.hardRulesOverflow && hard && hard.lines.length > 2) {
+    const total = hard.lines.length - 2;
+    while (hard.lines.length > 2) {
+      hard.lines.pop();
+      text = assemble(work, true, false, opts.hardRulesOverflow(total - (hard.lines.length - 2)));
+      if (fits(text)) return text;
+    }
+    return assemble(work, true, true, opts.hardRulesOverflow(total)); // diagnostics alone exceed the cap; still counted
   }
   return assemble(work, true, true); // only the untouchable sections are left and they alone exceed the cap
 }

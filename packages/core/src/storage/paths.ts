@@ -9,7 +9,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getRoot, getLegacyRoot, isTenantScoped } from "../types.js";
-import { sanitizeName } from "./sanitize.js";
+import { normalizeProjectSlug, sanitizeName, PROJECT_SLUG_MAX_BYTES } from "./sanitize.js";
 import { getSessionId } from "./session.js";
 
 // ---------------------------------------------------------------------------
@@ -125,10 +125,15 @@ export function userScopeEnabled(): boolean {
  *
  * Exported so other modules (bootstrap, etc.) share the same hardened slug
  * grammar instead of rolling their own. Future-proofing against drift.
+ *
+ * B1 (2026-11-27): this IS `normalizeProjectSlug` — 64-byte cap (was 100) and a
+ * trailing ".md" dropped — so every NEW project directory matches the one shared
+ * PROJECT_SLUG_RE that hosted import accepts. Existing longer / ".md" / mixed-case
+ * directories are never renamed: `pickProjectDirEntry` keeps resolving them.
  */
 export function sanitizeProject(project: string): string {
   if (!project) return "unnamed";
-  return sanitizeName(project, 100);
+  return normalizeProjectSlug(project);
 }
 
 /**
@@ -188,19 +193,65 @@ export interface CaseVariantResolution {
  * for `projects/`. Returns `null` when nothing matches (caller falls back to
  * the plain sanitized slug — a brand-new project).
  */
-export function pickProjectDirEntry(sanitized: string, entries: string[]): CaseVariantResolution | null {
-  const matches = entries.filter((e) => e.toLowerCase() === sanitized.toLowerCase());
-  if (matches.length === 0) return null;
+/** `_`/`.`-prefixed entries are infrastructure (`_archived_*`, `_quarantine`), never a project's legacy spelling. */
+const RESERVED_ENTRY_RE = /^[_.]/;
 
-  const exact = matches.find((e) => e === sanitized);
-  if (exact) return { picked: exact, variants: matches, ambiguous: false };
+/** A ".md"-suffixed dir name: a filename that leaked into a slug — an identity-invalid project name. */
+const MD_SUFFIX_RE = /\.md$/i;
 
-  if (matches.length === 1) return { picked: matches[0], variants: matches, ambiguous: false };
+/** A dir name the v2 sanitizer (2026-07-20 until B1: lowercase, 100-byte cap) produced verbatim. */
+const isV2DirName = (n: string): boolean => sanitizeName(n, 100) === n;
 
-  // Multiple case-variant directories for the same slug — deterministic
-  // lexicographic pick.
-  const sorted = [...matches].sort();
-  return { picked: sorted[0], variants: sorted, ambiguous: true };
+/**
+ * B1 (2026-11-27): names B1 STOPPED accepting as slugs whose existing dirs must
+ * stay reachable — but ONLY by their exact name. One row per class; a valid
+ * name (even a stale pre-v2 spelling like "my_proj") is never in this table, so
+ * it keeps exact-slug-first resolution (review HIGH, fix round 1).
+ */
+const EXACT_NAME_ONLY: ReadonlyArray<(name: string) => boolean> = [
+  (n) => MD_SUFFIX_RE.test(n), // "acme-quarterly-notes.md"
+  // 65–100-byte dirs the v2 sanitizer (2026-07-20 → B1) created, list-derived dirs. Only a name that
+  // IS such a v2 dir name: a pre-v2 fork ("My_Long_…", case and "_" kept) is not, so it can never
+  // out-rank its v2 sibling (re-review LOW, fix round 2).
+  (n) => Buffer.byteLength(n, "utf-8") > PROJECT_SLUG_MAX_BYTES && isV2DirName(n),
+];
+
+/**
+ * B1 read-compat (2026-11-27): which existing entries are spellings of `sanitized`,
+ * strongest first. A tier that matches decides; ties inside a tier go
+ * lexicographic (F1). The last tier keeps legacy non-conforming dirs readable
+ * after `sanitizeProject` started capping at 64: an entry whose OWN sanitized
+ * form is `sanitized` ("my_proj", a 96-char list-derived dir) is that
+ * project's directory. A ".md" dir is never a stand-in for a VALID name (review
+ * MEDIUM-1): writes — and the cwd-allowlist — would land under an invalid
+ * name that auto-detection then refuses. Extend these tables; do not add branches.
+ */
+const DIR_MATCH_TIERS: ReadonlyArray<(entry: string, sanitized: string) => boolean> = [
+  (e, s) => e === s, // exact: F1 convergence on case-sensitive filesystems
+  (e, s) => e.toLowerCase() === s.toLowerCase(), // case variant ("AgentRecall")
+  (e, s) => !MD_SUFFIX_RE.test(e) && isV2DirName(e) && sanitizeProject(e) === s, // v2 long dir (65–100 B) before its pre-v2 forks
+  (e, s) => !MD_SUFFIX_RE.test(e) && sanitizeProject(e) === s, // legacy spelling ("my_proj", "My_Long_…")
+];
+
+export function pickProjectDirEntry(sanitized: string, entries: string[], raw?: string): CaseVariantResolution | null {
+  const candidates = entries.filter((e) => !RESERVED_ENTRY_RE.test(e));
+  // A caller naming an EXACT_NAME_ONLY legacy dir byte-for-byte ("foo.md"
+  // while "foo" also exists) gets that dir. Every other raw name goes through
+  // the tiers, exact slug first (F1 convergence; a stale "my_proj" never
+  // beats a live "my-proj").
+  if (raw !== undefined && raw !== sanitized && EXACT_NAME_ONLY.some((p) => p(raw)) && candidates.includes(raw)) {
+    return { picked: raw, variants: [raw], ambiguous: false };
+  }
+  for (const tier of DIR_MATCH_TIERS) {
+    const matches = candidates.filter((e) => tier(e, sanitized));
+    if (matches.length === 1) return { picked: matches[0], variants: matches, ambiguous: false };
+    if (matches.length > 1) {
+      // Multiple variants for the same slug — deterministic lexicographic pick.
+      const sorted = [...matches].sort();
+      return { picked: sorted[0], variants: sorted, ambiguous: true };
+    }
+  }
+  return null;
 }
 
 export function resolveProjectDirName(root: string, project: string): string {
@@ -208,7 +259,7 @@ export function resolveProjectDirName(root: string, project: string): string {
   try {
     const projectsRoot = path.join(root, "projects");
     const entries = fs.readdirSync(projectsRoot);
-    const resolution = pickProjectDirEntry(sanitized, entries);
+    const resolution = pickProjectDirEntry(sanitized, entries, project);
     if (!resolution) return sanitized;
 
     if (resolution.ambiguous) {

@@ -10,7 +10,7 @@
  * payload. Side effects run in both modes — see the `full` guards below.
  */
 
-import { resolveProject, isValidProjectSlug, routeTenantProject, type RoutedBy } from "../storage/project.js";
+import { resolveProject, slugForDetectedName, routeTenantProject, type RoutedBy } from "../storage/project.js";
 import { buildPortfolio, type PortfolioEntry } from "./portfolio.js";
 import { resetOwnedFiles, getSessionId, claimSessionStartOnce } from "../storage/session.js";
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
@@ -22,7 +22,7 @@ import { readIdentityCard } from "../storage/identity-card.js";
 import { readStateCard, stateCardHasContent, type StateCard } from "../storage/state-card.js";
 import { readAwarenessState, fetchDashboardArchivedTitles } from "../palace/awareness.js";
 import { recallInsights, readInsightsIndex } from "../palace/insights-index.js";
-import { journalDirs, projectSubPath, USER_SCOPE_PROJECT, userScopeEnabled } from "../storage/paths.js";
+import { journalDirs, palaceDir, projectSubPath, USER_SCOPE_PROJECT, userScopeEnabled } from "../storage/paths.js";
 import { extractSection } from "../helpers/sections.js";
 import { todayISO, truncateUtf8Bytes } from "../storage/fs-utils.js";
 import { readAlignmentLog, extractWatchPatterns, computeDecisionCalibration, type WatchForPattern } from "../helpers/alignment-patterns.js";
@@ -146,12 +146,38 @@ export function continuityHeaderText(allCrossProject: boolean | undefined): stri
  * and `remember` only stores notes (they never reach HARD RULES), so the first rules must go through check's
  * structured human_correction. Behind the owner gate (agentCorrectionsStaged) they are proposals the owner approves.
  * One line on purpose: the tray (apps/tray/src/view.ts) recognises it by the "No memory yet for <slug>: " prefix.
+ * `hasMemory` (cards mode, project has journals/palace notes but no cards) gives the "No rules or state card yet"
+ * line instead: not a fresh memory, so the tray must not treat it as one.
  */
-export function hostedEmptyState(slug: string, staged: boolean = agentCorrectionsStaged()): string {
+export function hostedEmptyState(slug: string, staged: boolean = agentCorrectionsStaged(), hasMemory: boolean = false): string {
   const how = staged
     ? "then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it."
     : "then record each one with check, passing a structured human_correction {rule, why, applies_when}.";
+  // 2026-11-28: a project with journals or palace notes but no rules/cards is not a new memory (cards mode reads neither).
+  if (hasMemory) return `No rules or state card yet for ${slug}: it already has memory (journals or palace notes), so use recall to search it. To add rules, ask the user which rules every agent should follow, ${how} session_end before you stop writes the state card.`;
   return `No memory yet for ${slug}: this is a new AgentRecall memory. Ask the user which rules every agent should follow, ${how} Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.`;
+}
+
+/**
+ * True when the project holds any memory file beyond the cards: a journal (live or archived), a capture log, or a
+ * palace room entry (a `### ` line in a .md file of a palace room directory): the same evidence full mode's emptiness check reads. Cards mode skips those reads, so this runs
+ * only on its empty path, to tell "no cards yet" from "a new memory". Never throws.
+ */
+function hasProjectMemoryFiles(slug: string): boolean {
+  try {
+    for (const dir of journalDirs(slug, true)) {
+      try { if (fs.readdirSync(dir).some(isJournalFile)) return true; } catch { /* unreadable: look further */ }
+    }
+    if (hasCaptureLogs(slug)) return true;
+    // Room directories listed directly (an imported room may lack _room.json; listRooms would also count every room
+    // twice to sort), stopping at the first room with an entry. Entries are counted by countRoomEntries, the shared
+    // count-only reader (never returns content), so this unit reads no file content itself.
+    let rooms: string[] = [];
+    try { rooms = fs.readdirSync(path.join(palaceDir(slug), "rooms")); } catch { return false; }
+    return rooms.some((room) => countRoomEntries(slug, room) > 0); // a stray file: countRoomEntries returns 0
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -639,11 +665,13 @@ export interface SessionStartResult {
    * this field is absent from the JSON payload — no bytes wasted, no agent nudge.
    *
    * "on"  = full injection as normal.
-   * "off" = "this agent has no correction memory today" (ruling 2026-07-03):
-   *         the ENTIRE correction-derived surface is absent/empty —
-   *         corrections:[], watch_for:[], predicted_risks absent,
-   *         blind_spots:[], mirror_available absent, alignment:null,
-   *         recognition.person absent. Insights/rooms/captures (journal
+   * "off" = "this agent has no advisory correction memory today" (ruling
+   *         2026-07-03, amended 2026-11-28): the P0 HARD RULES stay in
+   *         `corrections` (a hard rule is never an experiment variable) and
+   *         are recorded as retrieved; everything else correction-derived is
+   *         absent/empty — advisory_rules/rules_more/habits/pending absent,
+   *         watch_for:[], predicted_risks absent, blind_spots:[],
+   *         mirror_available absent, alignment:null, recognition.person absent. Insights/rooms/captures (journal
    *         lineage) are IDENTICAL across arms — v1 manipulates corrections
    *         only; insights remain a documented non-manipulated variable.
    *
@@ -687,10 +715,12 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
 
   // C4 A/B experiment — assign the arm FIRST so every correction-derived
   // section below can gate on it. OFF semantics (orchestrator ruling
-  // 2026-07-03): "this agent has no correction memory today" — corrections,
-  // watch_for, predicted_risks, blind_spots, mirror_available, the alignment
-  // KPI block, and correction-derived recognition tendencies are ALL
-  // absent/empty in OFF payloads. Insights/rooms/captures (journal lineage)
+  // 2026-07-03, amended by the owner 2026-11-28): "this agent has no advisory
+  // correction memory today" — the P1 advisory rules (and rules_more), habits,
+  // pending count, watch_for, predicted_risks, blind_spots, mirror_available,
+  // the alignment KPI block, and correction-derived recognition tendencies are
+  // ALL absent/empty in OFF payloads. The P0 HARD RULES are never suppressed:
+  // a hard rule is not an experiment variable. Insights/rooms/captures (journal lineage)
   // stay in both arms — v1 manipulates corrections only.
   //
   // When AR_AB_ENABLED is not set (default), abAssignment is null and every
@@ -1024,7 +1054,8 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
         // as a "project" in the live continuity line. Validate before using
         // it; fall back to the documented "auto" sentinel otherwise.
         const cwdBase = lastLine.cwd ? path.basename(lastLine.cwd) : null;
-        const validCwdBase = cwdBase && isValidProjectSlug(cwdBase) ? cwdBase : null;
+        // B1 fix round 1: the one detector mapping (shape-only names normalize, invalid → null).
+        const validCwdBase = cwdBase ? slugForDetectedName(cwdBase) : null;
         const liveSlug = guessSlugFromWmLines(wmLines) ?? validCwdBase ?? "auto";
         const liveEntry = {
           ago: formatAgo(new Date(newest.mtimeMs).toISOString()),
@@ -1220,18 +1251,18 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // calendar day — a secondary safety net that also covers a NEW process
   // (e.g. MCP server restart) re-recording within the same day.
   //
-  // A/B: "retrieved" is ONLY recorded when the correction is actually injected
-  // (arm ON or experiment disabled). In the OFF arm the agent never sees the
-  // corrections — recording "retrieved" would falsely inflate the precision
-  // numerator and corrupt the KPI that measures injection effectiveness.
-  if (abArm !== "off" && isFirstCallThisSession) {
+  // A/B: "retrieved" is ONLY recorded when the correction is actually injected.
+  // The OFF arm still injects the P0 hard rules (2026-11-28: the experiment never
+  // suppresses a P0), so those are recorded; the P1s it suppresses never are —
+  // recording them would falsely inflate the precision numerator.
+  if (isFirstCallThisSession) {
     // Local-TZ date for the 1/day guard (Sprint-0 review: toISOString is UTC,
     // which breaks the guard for users in UTC+5..+14 — e.g. 07:50 local in UTC+8
     // is "yesterday" in UTC). "sv" locale formats as YYYY-MM-DD.
     const todayStr = new Date().toLocaleDateString("sv");
     const nowISO = new Date().toISOString();
     // v3.6 Wave 2A: every rule actually returned — the P0s and the shown P1s — each in its own ledger.
-    for (const c of [...rawCorrections, ...p1Shown]) {
+    for (const c of abArm === "off" ? rawCorrections : [...rawCorrections, ...p1Shown]) {
       if (c.last_retrieved && new Date(c.last_retrieved).toLocaleDateString("sv") === todayStr) continue; // already counted today
       const ledger = c.scope === "user" ? USER_SCOPE_PROJECT : slug;
       try {
@@ -1252,14 +1283,15 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
 
   // Slim corrections: strip KPI fields, keep only what the LLM acts on.
   // applyCorrectionBudget ensures P0s always survive the total char cap.
-  // A/B OFF arm: corrections is an empty array — the agent never sees them.
+  // A/B OFF arm: the P0 hard rules are shown in both arms (owner 2026-11-28: a hard rule is never an experiment
+  // variable); the OFF arm drops only the P1 advisory block and the correction-derived KPI surfaces below.
   // Evolution p4: same "as of" day activation's tie-break already computes
   // for this call (todayDayString() — local calendar day) — reused here so
   // both p3's and p4's per-record math share one "now" for this request.
   const correctionsSlim = applyCorrectionBudget(
     rawCorrections.map((c) => toSlimCorrection(c, todayDayString())),
   );
-  const corrections: SlimCorrection[] = abArm === "off" ? [] : correctionsSlim;
+  const corrections: SlimCorrection[] = correctionsSlim;
   // v3.6 Wave 2A advisory block — absent when empty and in the A/B OFF arm (correction-derived).
   const advisorySlim = p1Shown.map(toAdvisoryRule);
   const advisoryRules: SlimCorrection[] | undefined = abArm !== "off" && advisorySlim.length > 0 ? advisorySlim : undefined;
@@ -1699,7 +1731,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     empty_state: unrouted
       ? unroutedState(portfolio ?? [])
       : !isEmpty ? undefined : isTenantScoped()
-      ? hostedEmptyState(slug)
+      ? hostedEmptyState(slug, agentCorrectionsStaged(), !full && hasProjectMemoryFiles(slug))
       : full
         ? "No memory found for this project. Try `ar bootstrap` in a terminal to import existing projects, or start working and use remember() to save decisions."
         : `No cards yet for ${slug} — session_end writes the state card; ar identity init creates the owner card.`,
@@ -1715,7 +1747,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // C4: fill in the injected_count + payload_tokens in the ledger row now that
   // we know the final payload shape. Best-effort — never delays the return.
   if (abAssignment) {
-    const injectedCount = corrections.length; // 0 for OFF arm
+    const injectedCount = corrections.length; // OFF arm: the P0 hard rules it still shows (P1s are never injected there)
     const payloadTokens = Math.round(JSON.stringify(corrections).length / 4);
     logABResult(slug, abAssignment.session_key, injectedCount, payloadTokens);
   }

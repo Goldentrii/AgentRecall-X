@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { projectArg } from "./project-param.js";
-import { smartRecall, fenceMemory, type SmartRecallResultItem } from "agent-recall-core";
+import { smartRecall, fenceMemory, PROJECT_SLUG_DESCRIPTION, type SmartRecallResultItem } from "agent-recall-core";
 import { READ } from "./annotations.js";
 
 /** Truncate to n chars with ellipsis */
@@ -35,7 +35,7 @@ export function register(server: McpServer): void {
     description: "[RETRIEVE — use freely, any time] Use when the user asks to recall, search, find, or look up previous memory, context, or decisions. Read-only: the call leaves the memory store byte-identical (disclosed exceptions: the hosted server's per-credential activity record). Usage counters and any feedback ratings are queued and recorded after the call: before the next write tool (waits at most ~1.5 s), by a 30 s background flush, or when the stdio server's stdin closes or it receives SIGTERM/SIGINT. A crash (kill -9, power loss) before then loses them.",
     inputSchema: {
       query: z.string().describe("What to search for."),
-      project: projectArg().default("auto"),
+      project: projectArg().default("auto").describe(PROJECT_SLUG_DESCRIPTION),
       limit: z.number().int().default(10).describe("Max results after RRF merge."),
       feedback: z.array(z.object({
         id: z.string().optional().describe("Result ID from previous recall (preferred)."),

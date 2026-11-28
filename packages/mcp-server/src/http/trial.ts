@@ -42,7 +42,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { credentialKeyOf, decodeTextFile } from "agent-recall-core";
+import { credentialKeyOf, decodeTextFile, PROJECT_SLUG_RE } from "agent-recall-core";
 import { tenantRoot } from "./tenant-paths.js";
 
 export const MAX_PROJECTS = 8;
@@ -51,7 +51,6 @@ const MAX_DIR_ENTRIES = 64;
 const MAX_DIR_ENTRIES_FILES = 500;
 const MAX_FILE_BYTES = 64 * 1024;
 const LOG_TAIL_BYTES = 64 * 1024;
-const PROJECT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const SCAN_TTL_MS = 10_000;
 const CACHE_MAX = 1000;
 
@@ -182,7 +181,7 @@ export function scanRules(dataDir: string, uid: string): RuleScan {
   const found: Array<{ at: number; text: string; author?: string }> = [];
   const projects = listDir(path.join(root, "projects"), MAX_DIR_ENTRIES);
   if (projects === null) return { rules: [], capped: false };
-  const names = projects.entries.filter((e) => e.dir && PROJECT_NAME_RE.test(e.name)).map((e) => e.name).sort();
+  const names = projects.entries.filter((e) => e.dir && PROJECT_SLUG_RE.test(e.name)).map((e) => e.name).sort();
   if (projects.more || names.length > MAX_PROJECTS) capped = true;
   for (const project of names.slice(0, MAX_PROJECTS)) {
     const dir = path.join(root, "projects", project, "corrections");

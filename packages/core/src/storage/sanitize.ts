@@ -112,3 +112,68 @@ export function sanitizeName(input: string, maxBytes = 100): string {
   const fallback = byteCap(`unnamed-${hash8}`, maxBytes).replace(/^-+|-+$/g, "");
   return fallback || "unnamed";
 }
+
+// ---------------------------------------------------------------------------
+// Project slugs — THE one grammar (B1, 2026-11-27)
+// ---------------------------------------------------------------------------
+
+/** Longest project slug, in UTF-8 bytes (one path component; the hosted tenant limit). */
+export const PROJECT_SLUG_MAX_BYTES = 64;
+
+/**
+ * THE project-slug grammar, defined ONCE (test/project-slug-grammar.test.mjs fails
+ * on a second copy anywhere under packages/*\/src or meta/scripts). Hosted tenant
+ * paths, hosted import, the trial scan and `withTenant` all use this object; every
+ * directory the local store creates for a NEW project matches it, because
+ * `sanitizeProject` is `normalizeProjectSlug` below. `{0,63}` = PROJECT_SLUG_MAX_BYTES - 1.
+ */
+export const PROJECT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * The grammar in words, for agent-facing parameter descriptions (MCP tools'
+ * `project` .describe()). Lives beside the regex so the two cannot drift.
+ */
+/** "One project only, not a list": shared by the parameter description and the hosted refusal. */
+export const PROJECT_SLUG_ONE_ONLY = "One project only, not a list";
+
+export const PROJECT_SLUG_DESCRIPTION =
+  `Project slug, or "auto" (default) to detect it. ${PROJECT_SLUG_ONE_ONLY}: at most ${PROJECT_SLUG_MAX_BYTES} bytes of ` +
+  `letters, digits, "_" or "-" (no spaces); stored lowercase.`;
+
+/**
+ * Map any project name onto PROJECT_SLUG_RE: trim, drop ONE trailing ".md" (any
+ * case — a filename that leaked into a slug), then the shared `sanitizeName`
+ * pipeline capped at PROJECT_SLUG_MAX_BYTES. Total (never throws, never returns
+ * a non-conforming string, for any input incl. CJK/emoji) and idempotent.
+ * Used for local directory names (`sanitizeProject`) and by hosted import to
+ * rename legacy local dirs (AgentRecall → agentrecall).
+ */
+export function normalizeProjectSlug(input: string): string {
+  return sanitizeName((input ?? "").trim().replace(/\.md$/i, ""), PROJECT_SLUG_MAX_BYTES);
+}
+
+/**
+ * True when a project argument looks like several projects (a list), not one name with spaces: parts split by
+ * "," or ";", or two or more whitespace-separated tokens of which one carries a slug mark ("-", "_" or a digit),
+ * e.g. "agentrecall novada-mcp". "My App" (plain words) is one name. A list must never be glued into one slug.
+ */
+export function looksLikeProjectList(input: string): boolean {
+  const s = (input ?? "").trim();
+  if (s.split(/[,;]/).filter((p) => p.trim() !== "").length >= 2) return true;
+  const tokens = s.split(/\s+/).filter(Boolean);
+  return tokens.length >= 2 && tokens.some((t) => /[-_0-9]/.test(t));
+}
+
+/**
+ * The slug to suggest for a refused project name, or null when there is no honest one: built by
+ * normalizeProjectSlug (the one normalizer), and omitted for a list (looksLikeProjectList), for a name that
+ * normalization would have to truncate (over PROJECT_SLUG_MAX_BYTES), and for a name with no ASCII letter or digit
+ * (it would only get the "unnamed-<hash>" fallback).
+ */
+export function projectSlugSuggestion(input: string): string | null {
+  const s = (input ?? "").trim().replace(/\.md$/i, "");
+  if (!/[a-z0-9]/i.test(s) || looksLikeProjectList(s)) return null;
+  if (Buffer.byteLength(sanitizeName(s, Number.MAX_SAFE_INTEGER), "utf-8") > PROJECT_SLUG_MAX_BYTES) return null;
+  const slug = normalizeProjectSlug(s);
+  return PROJECT_SLUG_RE.test(slug) ? slug : null;
+}

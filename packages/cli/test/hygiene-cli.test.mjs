@@ -138,3 +138,84 @@ describe("ar hygiene (CLI wiring)", () => {
     assert.ok(!parsed.fresh.some((f) => f.check === "root-secret-patterns"));
   });
 });
+
+// ---------------------------------------------------------------------------
+// B2b — `ar hygiene --scrub-raw [--apply]`: backfill for raw transcript dumps
+// written before write-time secret scrubbing existed. Dry-run by DEFAULT,
+// counts only — it must never print a secret value.
+// ---------------------------------------------------------------------------
+describe("ar hygiene --scrub-raw (B2b backfill)", () => {
+  const ROOT2 = path.join(os.tmpdir(), "ar-scrub-raw-cli-" + process.pid + "-" + Date.now());
+  const SK = "sk-" + "testRAW0a1b2c3d4e5f6g7h8i9";
+  const GHP = "ghp_" + "TESTFAKERAW0123456789abcdefghij";
+  const rawDir = path.join(ROOT2, "projects", "legacy-proj", "journal", "archive", "raw");
+  const stagedDir = path.join(ROOT2, "_unclaimed", "s-1", "journal", "archive", "raw");
+  const dirty = path.join(rawDir, "2026-01-01--legacy-1.md");
+  const clean = path.join(rawDir, "2026-01-02--legacy-2.md");
+  const staged = path.join(stagedDir, "2026-01-03--s-1.md");
+  const runAr2 = (...args) => new Promise((resolve) => {
+    const child = spawn("node", [CLI, "--root", ROOT2, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const out = []; const err = [];
+    child.stdout.on("data", (d) => out.push(d));
+    child.stderr.on("data", (d) => err.push(d));
+    child.on("close", (code) => resolve({ stdout: Buffer.concat(out).toString("utf-8"), stderr: Buffer.concat(err).toString("utf-8"), exitCode: code ?? 1 }));
+  });
+  const legacyBody = [
+    JSON.stringify({ type: "user", message: { content: `use ${SK} please` } }),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `pushed with ${GHP}` }] } }),
+  ].join("\n");
+
+  after(() => fs.rmSync(ROOT2, { recursive: true, force: true }));
+
+  it("dry-run (default): reports counts, rewrites nothing, prints no secret", async () => {
+    fs.mkdirSync(rawDir, { recursive: true });
+    fs.mkdirSync(stagedDir, { recursive: true });
+    fs.writeFileSync(dirty, `---\nproject: legacy-proj\nsessionId: legacy-1\nsource: hook-archive\n---\n${legacyBody}`);
+    fs.writeFileSync(clean, "---\nproject: legacy-proj\nsessionId: legacy-2\n---\nnothing secret here\n");
+    fs.writeFileSync(staged, `---\nproject: auto\nsessionId: s-1\n---\nstaged ${SK}\n`);
+    const before = [dirty, clean, staged].map((f) => fs.readFileSync(f, "utf-8"));
+
+    const { stdout, stderr, exitCode } = await runAr2("hygiene", "--scrub-raw");
+    assert.equal(exitCode, 0, stderr);
+    assert.match(stdout, /dry-run/i);
+    assert.match(stdout, /3 raw file/);
+    assert.match(stdout, /2 (hold|contain)/);
+    assert.match(stdout, /--apply/);
+    for (const s of [SK, GHP]) assert.ok(!stdout.includes(s) && !stderr.includes(s), "never print a secret value");
+    assert.deepEqual([dirty, clean, staged].map((f) => fs.readFileSync(f, "utf-8")), before, "dry-run changes nothing");
+  });
+
+  it("--json dry-run returns the count object", async () => {
+    const { stdout, exitCode } = await runAr2("hygiene", "--scrub-raw", "--json");
+    assert.equal(exitCode, 0);
+    const r = JSON.parse(stdout);
+    assert.equal(r.apply, false);
+    assert.equal(r.scanned, 3);
+    assert.equal(r.withSecrets, 2);
+    assert.equal(r.redactions, 3);
+    assert.equal(r.rewritten, 0);
+    assert.ok(!stdout.includes(SK));
+  });
+
+  it("--apply rewrites only the dirty files, records secretsRedacted, keeps JSONL valid; a second --apply finds nothing", async () => {
+    const cleanBefore = fs.readFileSync(clean, "utf-8");
+    const { stdout, exitCode } = await runAr2("hygiene", "--scrub-raw", "--apply", "--json");
+    assert.equal(exitCode, 0);
+    const r = JSON.parse(stdout);
+    assert.equal(r.apply, true);
+    assert.equal(r.rewritten, 2);
+    assert.ok(!stdout.includes(SK) && !stdout.includes(GHP));
+
+    const d = fs.readFileSync(dirty, "utf-8");
+    assert.ok(!d.includes(SK) && !d.includes(GHP), "secrets gone from disk");
+    assert.match(d, /^secretsRedacted: 2$/m);
+    assert.match(d, /^project: legacy-proj$/m, "frontmatter kept");
+    for (const l of d.split("\n").filter((x) => x.startsWith("{"))) assert.doesNotThrow(() => JSON.parse(l));
+    assert.ok(!fs.readFileSync(staged, "utf-8").includes(SK), "_unclaimed staged dumps are covered too");
+    assert.equal(fs.readFileSync(clean, "utf-8"), cleanBefore, "a clean file is never rewritten");
+
+    const again = JSON.parse((await runAr2("hygiene", "--scrub-raw", "--apply", "--json")).stdout);
+    assert.equal(again.withSecrets, 0);
+    assert.equal(again.rewritten, 0);
+  });
+});

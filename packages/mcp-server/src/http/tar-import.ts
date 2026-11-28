@@ -20,7 +20,16 @@
  * lower case only, which is what core writes there: records, _index.md, _outcomes.jsonl,
  * _rejected.jsonl, _pending rows, _pending/_rejected.jsonl and _pending/_resolved.jsonl).
  * Everything else is skipped and counted.
+ * A local project name outside the grammar (AgentRecall, foo.md, a >64-char dir) is
+ * renamed to core's normalizeProjectSlug form and the verdict says so (`renamedFrom`).
+ * Two refusals inside projects/<slug>/ (B3, 2026-11-27): the raw transcript tier
+ * (journal/archive/raw/** — "never leaves the machine", archive-write.ts) is not part of
+ * a memory, and a secret-named folder or file (core's isSecretMemoryPath: a folder whose
+ * name contains secrets/credentials, a known secret folder, or a file whose name STARTS
+ * with credentials/secrets/tokens — e.g. local-only-secrets/, tokens.json) is refused as
+ * "secret". A file that only mentions the word is imported; its content is scanned.
  */
+import { isSecretMemoryPath, normalizeProjectSlug } from "agent-recall-core";
 import { PROJECT_RE } from "./tenant-paths.js";
 
 /** A structural problem with the archive: the whole import is abandoned. */
@@ -152,8 +161,12 @@ export class TarReader {
 // ---- path policy ---------------------------------------------------------------
 
 export type PathVerdict =
-  | { ok: true; rel: string; segs: string[]; wrapper?: string; /** Loaded by agents as an always-follow instruction (see isRuleFile). */ rule?: boolean }
-  | { ok: false; why: "path" | "type" };
+  | {
+    ok: true; rel: string; segs: string[]; wrapper?: string;
+    /** Loaded by agents as an always-follow instruction (see isRuleFile). */ rule?: boolean;
+    /** The project name as it was in the archive, when segs[1] is its normalized slug instead. */ renamedFrom?: string;
+  }
+  | { ok: false; why: "path" | "type" | "secret" };
 
 export const ROOT_FILES: readonly string[] = [
   "identity-card.md", "awareness.md", "awareness-state.json", "awareness-archive.json",
@@ -223,7 +236,10 @@ function segmentOk(s: string): boolean {
  * server has (`agentrecall-<id>/`): it is stripped when present, and every entry of one
  * archive must agree on it.
  *  - `path`: unsafe or malformed (traversal, absolute, backslash, control character, too long/deep…);
- *  - `type`: a safe path that is not part of a memory (config.json, telemetry/, a dotfile, .bin…).
+ *  - `type`: a safe path that is not part of a memory (config.json, telemetry/, a dotfile, .bin…,
+ *    the raw transcript tier projects/<slug>/journal/archive/raw/**);
+ *  - `secret`: a file below projects/<slug>/ in a secret-named folder or with a secret-named
+ *    file name (isSecretMemoryPath).
  * `isDir`: a directory entry is judged by its path syntax and only needs to lie on the way to an allowed path.
  */
 export function classifyPath(raw: string, isDir: boolean, wrapper: string | undefined): PathVerdict & { wrapperSeen?: string } {
@@ -245,16 +261,31 @@ export function classifyPath(raw: string, isDir: boolean, wrapper: string | unde
     return { ok: false, why: "path" }; // some entries wrapped, some not
   }
   if (segs.length > MAX_DEPTH) return { ok: false, why: "path" };
+  if (segs.some((s) => s.startsWith("."))) return { ok: false, why: "type" };
+  // A local project name outside the grammar is renamed, not dropped: AgentRecall → agentrecall,
+  // foo.md → foo, a 96-char list-derived dir → its 64-byte prefix. `_`-prefixed dirs are store
+  // infrastructure (_archived_*, _quarantine) and stay out. A rename that would land on an unsafe
+  // segment is refused (it was safe before, it must be after).
+  let renamedFrom: string | undefined;
+  if (segs[0] === "projects" && segs.length > 1 && !PROJECT_RE.test(segs[1]) && !segs[1].startsWith("_")) {
+    const slug = normalizeProjectSlug(segs[1]);
+    if (!PROJECT_RE.test(slug) || !segmentOk(slug)) return { ok: false, why: "type" };
+    renamedFrom = segs[1];
+    segs = ["projects", slug, ...segs.slice(2)];
+  }
   const rel = segs.join("/");
   const out = (ok: boolean): PathVerdict & { wrapperSeen?: string } =>
-    ok ? { ok: true, rel, segs, wrapper: w, wrapperSeen: w, rule: isRuleFile(segs) } : { ok: false, why: "type" };
-  if (segs.some((s) => s.startsWith("."))) return out(false);
+    ok ? { ok: true, rel, segs, wrapper: w, wrapperSeen: w, rule: isRuleFile(segs), ...(renamedFrom !== undefined ? { renamedFrom } : {}) } : { ok: false, why: "type" };
   if (isDir) return out(segs[0] === "projects" && (segs.length === 1 || PROJECT_RE.test(segs[1])) || segs.length === 0 || USER_DIRS.includes(rel));
   if (segs[0] === "user") return out(isUserFile(segs));
   if (segs.length === 1) return out(ROOT_FILES.includes(segs[0]));
   if (segs[0] !== "projects" || segs.length < 3 || !PROJECT_RE.test(segs[1])) return out(false);
   if (segs[2] === "digest") return out(false); // digests carry ids that are joined into paths when read: never imported
+  if (segs[2] === "journal" && segs[3] === "archive" && segs[4] === "raw") return out(false); // raw transcripts stay local
   const leaf = segs[segs.length - 1];
   const dot = leaf.lastIndexOf(".");
-  return out(dot > 0 && ALLOWED_EXTENSIONS.includes(leaf.slice(dot).toLowerCase()));
+  if (!(dot > 0 && ALLOWED_EXTENSIONS.includes(leaf.slice(dot).toLowerCase()))) return out(false);
+  // Below the project folder only: a project SLUG is a name the user chose, not a file of secrets.
+  if (isSecretMemoryPath(segs.slice(2))) return { ok: false, why: "secret" };
+  return out(true);
 }
