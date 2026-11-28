@@ -21,6 +21,8 @@ import {
   validateStructuredCorrection,
   proposalDigest,
   proposalIdMatchesDigest,
+  findRecorrectionTargets,
+  recordOwnerRecorrection,
   type PendingRecord,
 } from "../storage/pending.js";
 import { classifyFailureClass, checkAction, type CheckActionResult } from "./check-action.js";
@@ -190,6 +192,12 @@ export interface CheckResult {
    * correction (if any) always leads that list.
    */
   action_check?: CheckActionResult;
+  /**
+   * v3.6 Wave 5 (E3) — ids of already-surfaced active rules this human_correction
+   * re-states. Each got one `recurred` outcome with "owner-recorrection:" evidence
+   * (ADJUDICATED tier). Absent when the correction matched no surfaced rule.
+   */
+  owner_recorrection?: { correction_ids: string[] };
 }
 
 // A14 (2026-10-12): the local writeAlignmentLog (locked whole-file RMW) is
@@ -357,7 +365,7 @@ export async function confirmPendingCorrection(project: string, id: string): Pro
       // User scope: no project — check() never resolves one under userScopeOnly.
       ...(userScope ? {} : { project: slug }),
       human_correction: { rule, why, applies_when, pending_id: id, ...(userScope ? { scope: "user" as const } : {}) },
-    }, { authoredBy: credentialKeyOf(row.authored_by), ...(userScope ? { userScopeOnly: true } : {}) });
+    }, { authoredBy: credentialKeyOf(row.authored_by), skipRecorrection: true, ...(userScope ? { userScopeOnly: true } : {}) });
   } catch (err) {
     // The write may or may not have happened: say which, never a bare failure.
     const a = added();
@@ -387,6 +395,11 @@ export interface CheckOrigin {
    * project for the confirmation. Unreachable from a tool call: tools never pass an origin.
    */
   userScopeOnly?: boolean;
+  /**
+   * v3.6 Wave 5 (E3) — set by confirmPendingCorrection: the owner's approval of a staged proposal is not a
+   * second re-correction (the proposal already recorded it when it was staged). Trusted code only.
+   */
+  skipRecorrection?: boolean;
 }
 
 /**
@@ -437,6 +450,15 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
   // Fix #2 — set ONLY by the validated structured form; feeds the alignment
   // record's `corrections` field below (the string form no longer does).
   let activatedRule: string | undefined;
+  // v3.6 E3 — surfaced rules this correction re-states (recorded as owner re-corrections).
+  let recorrected: string[] = [];
+  const noteRecorrection = async (rule: string, targets?: ReturnType<typeof findRecorrectionTargets>): Promise<void> => {
+    if (origin.skipRecorrection) return;
+    const hits = targets ?? findRecorrectionTargets(target, rule);
+    if (hits.length === 0) return;
+    const r = await recordOwnerRecorrection(target, hits, { source: "check human_correction", session_id: getSessionId() });
+    recorrected = [...new Set([...recorrected, ...r.recorded])];
+  };
 
   // 1a. Fix #2 (dual-channel capture gate): human_correction disposition.
   const hc = input.human_correction;
@@ -576,6 +598,8 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           authoredBy: requestCredential(),
         });
         if (stageRes.staged) {
+          // E3: a NEW proposal restating a surfaced rule is a human re-correction (a merged re-submission is not new).
+          if (!stageRes.merged) await noteRecorrection(rule);
           // A pending_id names the earlier PARTIAL capture this completes. Staging
           // already retired same-rule partials; this covers a reworded rule. A
           // proposal awaiting the owner is never retired from here.
@@ -630,6 +654,9 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           const corrId = slugPart.replace(/-/g, "")
             ? `${corrDate}-${slugPart}`
             : `${corrDate}-r${crypto.createHash("sha256").update(corrRule).digest("hex").slice(0, 8)}`;
+          // E3: matched BEFORE the write — on-write consolidation folds a same-identity rule into the
+          // existing record, after which "was it already surfaced" can no longer be told apart.
+          const recorrectionTargets = origin.skipRecorrection ? [] : findRecorrectionTargets(target, corrRule);
           const writeResult = await writeCorrection(target, {
             id: corrId,
             date: corrDate,
@@ -659,6 +686,7 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
             gateRejection = writeResult.reason ?? "rejected by correction quality gate";
           } else {
             activatedRule = rule;
+            if (recorrectionTargets.length > 0) await noteRecorrection(corrRule, recorrectionTargets);
             if (hc.pending_id) {
               const res = await resolvePendingCorrection(target, hc.pending_id, "promote", {
                 correction_id: writeResult.id,

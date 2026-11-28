@@ -55,10 +55,15 @@ import {
   distillRuleIdentity,
   dropHardNoise,
   isLikelyRealCorrection,
+  readActiveCorrections,
+  readOutcomeEventsByCorrection,
+  recordOutcome,
   splitSentences,
   stripInterjections,
   writeRecordAtomic,
+  type CorrectionRecord,
 } from "./corrections.js";
+import { OWNER_RECORRECTION_PREFIX } from "./heed-tiers.js";
 import { HAN_CHAR_RE, tokenizeWords } from "../helpers/tokenize.js";
 
 // ---------------------------------------------------------------------------
@@ -473,6 +478,10 @@ export async function stagePendingCorrection(project: string, input: StagePendin
       }
       prunePending(project);
       return { staged: true, merged: false, id: record.id };
+    }).then((res) => {
+      // Funnel: a NEW complete proposal awaiting the owner (a re-submission merges, not counted twice).
+      if (input.channel === "check_structured_unconfirmed" && res.staged && res.merged === false) emitReviewFunnel("proposed");
+      return res;
     });
   } catch (err) {
     // Staging must never throw into check()/session_end/hook paths — but the
@@ -536,10 +545,112 @@ export async function resolvePendingCorrection(
         });
       }
       return { success: true, record: entry.record };
+    }).then((res) => {
+      // Funnel: only a proposal that was awaiting the owner is an approval / rejection.
+      if (res.success && res.record?.channel === "check_structured_unconfirmed") {
+        emitReviewFunnel(action === "promote" ? "approved" : "rejected");
+      }
+      return res;
     });
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+// ---------------------------------------------------------------------------
+// v3.6 Wave 5 — review funnel (counts only) and E3 owner re-correction
+// ---------------------------------------------------------------------------
+
+/**
+ * Stages of the owner-approval funnel. COUNTS ONLY: a listener receives the
+ * stage name and nothing else — never a rule, an id, a project or a tenant —
+ * so a server-wide usage counter can subscribe without any content crossing a
+ * tenant boundary. "viewed" is reported by the review surface itself (the
+ * hosted /review page); the other three are emitted here.
+ */
+export type ReviewFunnelStage = "proposed" | "viewed" | "approved" | "rejected";
+export const REVIEW_FUNNEL_STAGES: readonly ReviewFunnelStage[] = ["proposed", "viewed", "approved", "rejected"];
+
+const funnelListeners = new Set<(stage: ReviewFunnelStage) => void>();
+
+/** Subscribe to funnel counts. Returns the unsubscribe function. A listener must not throw (it is isolated anyway). */
+export function onReviewFunnel(listener: (stage: ReviewFunnelStage) => void): () => void {
+  funnelListeners.add(listener);
+  return () => { funnelListeners.delete(listener); };
+}
+
+/** Emit one funnel count. Never throws into a capture / review path. */
+export function emitReviewFunnel(stage: ReviewFunnelStage): void {
+  for (const l of funnelListeners) {
+    try { l(stage); } catch { /* counting never breaks the caller */ }
+  }
+}
+
+/**
+ * E3 — active rules a newly proposed rule RE-STATES: same distilled identity
+ * (the exact key pending dedupe and on-write consolidation use), still active,
+ * and already surfaced at least once (`retrieved_count > 0`). A rule that was
+ * never shown to the agent cannot have been violated "again" — that is a
+ * delivery problem (see phantom-rules.ts), not a recurrence. An empty identity
+ * never matches (same guard as the dedupe loops).
+ */
+export function findRecorrectionTargets(project: string, rule: string, preloaded?: CorrectionRecord[]): CorrectionRecord[] {
+  const identity = distillRuleIdentity(rule ?? "");
+  if (!identity) return [];
+  try {
+    return readActiveCorrections(project, preloaded).filter((c) =>
+      (c.retrieved_count ?? 0) > 0 && distillRuleIdentity(c.rule) === identity);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * E3 — record the human-source strong signal: the owner had to correct a rule
+ * the agent had already been shown. One `recurred` outcome per target, evidence
+ * prefixed OWNER_RECORRECTION_PREFIX (ADJUDICATED tier in heed-tiers.ts).
+ * Deduped to one owner re-correction per rule per local day, so an agent
+ * re-submitting the same proposal cannot inflate the violation count.
+ * Best-effort: a failure is reported in the return value, never thrown into
+ * check().
+ */
+export async function recordOwnerRecorrection(
+  project: string,
+  targets: CorrectionRecord[],
+  detail: { source: string; session_id?: string; at?: string },
+): Promise<{ recorded: string[]; skipped: string[] }> {
+  const recorded: string[] = [];
+  const skipped: string[] = [];
+  if (targets.length === 0) return { recorded, skipped };
+  const at = detail.at ?? new Date().toISOString();
+  const today = new Date(at).toLocaleDateString("sv");
+  let ledger: Map<string, Array<{ kind?: string; evidence?: string; at?: string }>>;
+  try {
+    ledger = readOutcomeEventsByCorrection(project);
+  } catch {
+    ledger = new Map();
+  }
+  for (const t of targets) {
+    const already = (ledger.get(t.id) ?? []).some((e) =>
+      e.kind === "recurred" &&
+      (e.evidence ?? "").toLowerCase().startsWith(OWNER_RECORRECTION_PREFIX) &&
+      new Date(e.at ?? "").toLocaleDateString("sv") === today);
+    if (already) { skipped.push(t.id); continue; }
+    try {
+      await recordOutcome({
+        correction_id: t.id,
+        project,
+        kind: "recurred",
+        at,
+        evidence: `${OWNER_RECORRECTION_PREFIX} owner restated this surfaced rule (${detail.source})`,
+        ...(detail.session_id ? { session_id: detail.session_id } : {}),
+      });
+      recorded.push(t.id);
+    } catch {
+      skipped.push(t.id);
+    }
+  }
+  return { recorded, skipped };
 }
 
 // ---------------------------------------------------------------------------

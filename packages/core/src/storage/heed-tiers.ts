@@ -83,6 +83,23 @@ export type HeedEventTier =
  * changes wording, add a row HERE — every consumer (eval + `ar stats` +
  * rmr-report) picks it up.
  */
+/**
+ * v3.6 Wave 5 (E3) — evidence prefix of the human-source strong signal "the
+ * owner had to correct the SAME rule again after it was already surfaced".
+ * Produced only by check() (tools-logic/check.ts) when a newly proposed rule's
+ * distilled identity hits an active rule with retrieved_count > 0. A human
+ * re-stating a rule the agent was already shown is direct, cited evidence of a
+ * violation, so a `recurred` carrying this prefix is ADJUDICATED
+ * (recurred_verified), never the loose self-report channel.
+ */
+export const OWNER_RECORRECTION_PREFIX = "owner-recorrection:";
+
+/** True when an evidence string comes from an adjudicating producer (dream audit / owner re-correction). */
+export function isAdjudicatedEvidence(evidence: string | undefined): boolean {
+  const e = (evidence ?? "").toLowerCase();
+  return e.startsWith("dream-audit:") || e.startsWith(OWNER_RECORRECTION_PREFIX);
+}
+
 export function classifyEvent(evt: HeedTierEvent | null | undefined): HeedEventTier {
   const kind = evt?.kind;
   const evidence = (evt?.evidence ?? "").toLowerCase();
@@ -93,7 +110,8 @@ export function classifyEvent(evt: HeedTierEvent | null | undefined): HeedEventT
       if (evidence.includes("check-action")) return "heeded_checkaction";
       return "heeded_default";
     case "recurred":
-      return isDream ? "recurred_verified" : "recurred_selfreport";
+      // E3: an owner re-correction is human-cited evidence — adjudicated like the dream audit.
+      return isAdjudicatedEvidence(evidence) ? "recurred_verified" : "recurred_selfreport";
     case "not_violated":
       return "not_violated";
     case "retrieved":
@@ -124,7 +142,8 @@ export function classifyEvent(evt: HeedTierEvent | null | undefined): HeedEventT
  *   ADJUDICATED — evidence-cited verdicts only, both directions:
  *     heed:      heeded_verified (dream-audit verbatim) + heeded_checkaction
  *                (C3 authoritative trigger; zero instances to date)
- *     violation: recurred_verified (dream-audit verbatim)
+ *     violation: recurred_verified (dream-audit verbatim, or the v3.6 E3
+ *                "owner-recorrection:" human re-correction of a surfaced rule)
  *
  *   LOOSE — heuristic channels included, both directions:
  *     heed:      adjudicated heeds + heeded_default (pre-C3 absence-of-

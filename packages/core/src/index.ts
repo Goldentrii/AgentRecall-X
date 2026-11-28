@@ -817,6 +817,8 @@ export {
   ADJUDICATED_VIOLATION,
   LOOSE_HEED,
   LOOSE_VIOLATION,
+  OWNER_RECORRECTION_PREFIX,
+  isAdjudicatedEvidence,
 } from "./storage/heed-tiers.js";
 export type {
   HeedTierEvent,

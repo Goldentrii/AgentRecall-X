@@ -15,6 +15,7 @@ import { withLock, LockContentionError } from "./filelock.js";
 import { scrubForCloud } from "./content-guard.js";
 import { tokenizeWords, HAN_RUN_RE } from "../helpers/tokenize.js";
 import { credentialKeyOf, type Confidence, type CredentialRef, type DecayClass } from "../types.js";
+import { OWNER_RECORRECTION_PREFIX as OWNER_RECORRECTION_PREFIX_LOCAL } from "./heed-tiers.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1716,6 +1717,15 @@ export function readP0Corrections(project: string, preloaded?: CorrectionRecord[
   return (preloaded ?? readCorrections(project)).filter((r) => r.severity === "p0" && r.active !== false);
 }
 
+/**
+ * v3.6 Wave 5 (E3) — the owner re-correction evidence prefix. Canonical home is
+ * heed-tiers.ts (the tier table), re-exported here so producers that already
+ * import the corrections store need not reach into the tier module. A
+ * `recurred` outcome carrying it is classified ADJUDICATED (recurred_verified)
+ * by heed-tiers.ts's classifyEvent, exactly like a dream-audit verdict.
+ */
+export { OWNER_RECORRECTION_PREFIX, isAdjudicatedEvidence } from "./heed-tiers.js";
+
 export interface RetractCorrectionResult {
   success: boolean;
   id?: string;
@@ -1818,6 +1828,18 @@ export async function recordOutcome(outcome: CorrectionOutcome): Promise<void> {
       `recordOutcome: kind "${outcome.kind}" is only producible by the transcript-audit path — ` +
       `evidence must start with "transcript-audit:". Use \`ar outcomes audit\` ` +
       `(it adds the prefix) instead of calling recordOutcome directly.`,
+    );
+  }
+
+  // v3.6 E3 single-producer gate: the "owner-recorrection:" prefix makes an
+  // event ADJUDICATED (heed-tiers.ts), so it may only ride on a `recurred`
+  // event — any other kind carrying it is a mislabelled producer.
+  if (
+    (outcome.evidence ?? "").toLowerCase().startsWith(OWNER_RECORRECTION_PREFIX_LOCAL) &&
+    outcome.kind !== "recurred"
+  ) {
+    throw new Error(
+      `recordOutcome: evidence prefix "${OWNER_RECORRECTION_PREFIX_LOCAL}" is only valid on kind "recurred" (got "${outcome.kind}").`,
     );
   }
 
