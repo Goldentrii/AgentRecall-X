@@ -542,7 +542,7 @@ describe("review page — real agent-recall-server binary", () => {
     const agent = await mcp(srv.base, tokenAlice);
     const rule = "Never rewrite the release notes without asking the owner.";
     await proposeIn(agent, "alpha", rule, { scope: "user" });
-    await propose(agent, "Never reboot the build host without asking the owner.");
+    await proposeIn(agent, "main", "Never reboot the build host without asking the owner.");
     const [id] = userStagedIds(dataDir, "alice");
     const [projectId] = stagedIds(dataDir, "alice");
     const activeBefore = userActive(dataDir, "alice").length;
