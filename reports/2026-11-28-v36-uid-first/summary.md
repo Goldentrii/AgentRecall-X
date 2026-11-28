@@ -2,7 +2,7 @@
 
 - **执行模型**: `claude-opus-5-5`
 - **分支与目录**: `F:\Projects\arx-v36-worktree` (`feat/v3.6-uid-first`)
-- **累计调用**: 150 次 | cache_read=15570776 | out=98353
+- **累计调用**: 0 次 | cache_read=0 | out=0
 - **全仓构建与测试**: ❌ FAIL
 
 ```text
@@ -30,7 +30,7 @@
   }
 
 test at test\hosted-review.test.mjs:605:3
-✖ user scope: the operator CLI lists it marked scope=user and approves it with --scope user (2303.2056ms)
+✖ user scope: the operator CLI lists it marked scope=user and approves it with --scope user (2034.6182ms)
   AssertionError [ERR_ASSERTION]: uid=alice  ready=3  incomplete=0  projects=alpha  scope=user:2
   uid=gh-202  ready=0  incomplete=1  projects=main
   
@@ -58,13 +58,3 @@ npm error command failed
 npm error command C:\WINDOWS\system32\cmd.exe /d /s /c node --test test/*.test.mjs
 
 ```
-
-## wave-3-portfolio-routing-and-owner-ui
-
-Add a CSS rule for the textarea (tokens only) and the dashboard section.
-## wave-4-habit-induction
-
-All 16 core tests pass. Now the mcp-server tests — study the review test harness.
-## wave-5-learning-curve-and-v36-release
-
-Now the disposition logic:
