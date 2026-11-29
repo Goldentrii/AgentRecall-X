@@ -305,8 +305,9 @@ npx agent-recall-cli palace walk --depth active
 <tr><td><code>recall</code></td><td>Search all memory (local keyword/substring matching + RRF fusion, plus optional vector + Hopfield rerank).</td><td>搜索所有记忆（本地关键词/子串匹配 + RRF 融合，再加上可选的向量 + Hopfield 重排）。</td></tr>
 <tr><td><code>check</code></td><td>Record agent understanding; the system anticipates the likely correction before you make it.</td><td>记录 agent 的理解；在你纠正之前预测最可能的纠正。</td></tr>
 <tr><td colspan="4" style="text-align:center;padding:6px 0"><b>— Full mode (<code>npx agent-recall-mcp --full</code>) —</b>&nbsp;&nbsp;|&nbsp;&nbsp;<b>— 完整模式 —</b></td></tr>
-<tr><td rowspan="1"><b>Safety</b><br/>安全</td>
+<tr><td rowspan="2"><b>Safety &amp; usage</b><br/>安全与用量</td>
     <td><code>check_action</code></td><td>Pre-action matcher — warns before publish/push/deploy/DROP TABLE.</td><td>操作前匹配器——publish/push/deploy 前给出警告。</td></tr>
+<tr><td><code>session_usage_report</code></td><td>Local only, read-only — token / cache / observed per-minute rate report for a Claude Code session and its sub-agents (transcript dir must be inside <code>~/.claude/projects</code> or <code>$AGENT_RECALL_TRANSCRIPT_ROOT</code>); pass its <code>usage</code>, unchanged, to <code>session_end</code>.</td><td>仅本地、只读——统计一次 Claude Code 会话及其子代理的 token / 缓存 / 观测速率；其 <code>usage</code> 可传给 <code>session_end</code>。</td></tr>
 <tr><td colspan="4" style="text-align:center;padding:6px 0"><b>— Quarantined extras (<code>AR_EXTRAS=1 npx agent-recall-mcp --full</code>) —</b>&nbsp;&nbsp;|&nbsp;&nbsp;<b>— 隔离区扩展工具 —</b></td></tr>
 <tr><td rowspan="5"><b>Pipeline</b><br/>叙事</td>
     <td><code>pipeline_open</code></td><td>Open a new project phase (Goal/Hard/Solved/Synthesis).</td><td>开启新的项目阶段（目标/难点/解决/提炼）。</td></tr>

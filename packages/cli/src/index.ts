@@ -206,6 +206,12 @@ BOOTSTRAP:
 MULTI-SESSION:
   ar sessions                List all Claude Code sessions active today (diagnostic)
   ar saveall [--dry-run]     Save all today's sessions to AgentRecall automatically
+  ar usage-report <transcript-dir> <session-id> [--json]
+      Token / cache / observed per-minute rate report for one Claude Code session and all its sub-agents,
+      computed from the local transcript files (<transcript-dir> = ~/.claude/projects/<encoded-cwd>, <session-id>
+      = the <uuid>.jsonl file name without extension). <transcript-dir> must be inside ~/.claude/projects, or
+      inside the directory named by AGENT_RECALL_TRANSCRIPT_ROOT. Read-only; never opens the memory store. Default: text
+      table. --json: full report plus a compact "usage" object you can pass to session_end.
 
 UNCLAIMED STAGING (failed/zero-confidence resolutions land in _unclaimed/):
   ar claim --list            List staged session cards awaiting claim
@@ -4324,6 +4330,28 @@ agent_instruction: run "rebuild" after \`ar outcomes audit\` has produced
         `agent_instruction: use "rebuild" to (re)compute the S_ji graph, "stats" to inspect it\n`
       );
       process.exitCode = 1;
+      break;
+    }
+
+    case "usage-report": {
+      // Read-only: reads Claude Code transcript files, never the AgentRecall store. Sets exitCode (no process.exit) so nothing is skipped.
+      const positional = rest.filter((a) => !a.startsWith("--"));
+      const usageFail = (msg: string, fix: string): void => { process.stderr.write(`${msg}\nagent_instruction: ${fix}\n`); process.exitCode = 1; };
+      if (positional.length !== 2) {
+        usageFail("usage-report needs exactly two arguments.", "run: ar usage-report <transcript-dir> <session-id> [--json] where <transcript-dir> is the absolute path ~/.claude/projects/<encoded-project-dir> and <session-id> is the session UUID (the .jsonl file name without extension).");
+        break;
+      }
+      try {
+        const report = await core.sessionUsageReport({ transcriptDir: positional[0], sessionId: positional[1] });
+        if (hasFlag("--json", rest)) output({ ...report, usage: core.compactUsage(report) });
+        else output(report.table);
+      } catch (e) {
+        if (e instanceof core.SessionUsageError) {
+          usageFail(`usage-report failed (${e.code}): ${e.message}`, e.agent_instruction);
+        } else {
+          throw e;
+        }
+      }
       break;
     }
 

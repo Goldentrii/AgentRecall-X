@@ -35,6 +35,7 @@ export const MANIFEST = [
   { channel: "mcp_tool", id: "recall", status: "fenced", file: "packages/mcp-server/src/tools/recall.ts" },
   { channel: "mcp_tool", id: "check", status: "fenced", file: "packages/mcp-server/src/tools/check.ts" },
   { channel: "mcp_tool", id: "check_action", status: "fenced", file: "packages/mcp-server/src/tools/check-action.ts" },
+  { channel: "mcp_tool", id: "session_usage_report", status: "allowlisted", reason: "output is token counts, rates and sanitized model names (charset-restricted, 80-char cap) computed from the caller's own local Claude Code transcripts; no stored memory content is read back or returned. Local-only: never registered on the hosted server." },
   { channel: "mcp_tool", id: "pipeline_open", status: "fenced", file: "packages/mcp-server/src/tools/pipeline-open.ts" },
   { channel: "mcp_tool", id: "pipeline_close", status: "allowlisted", reason: "echoes back THIS call's own just-submitted what_was_hard/how_solved/synthesis fields (same-turn trust) — no readback of a prior phase's stored text, unlike pipeline_open's closed_previous." },
   { channel: "mcp_tool", id: "pipeline_list", status: "fenced", file: "packages/mcp-server/src/tools/pipeline-list.ts" },
@@ -123,6 +124,7 @@ export const MANIFEST = [
   // string — retrieved prose) — that call backs this whole top-level entry.
   // "rebuild" carries no prose (see assoc.rebuild below).
   { channel: "cli_subcommand", id: "assoc", status: "fenced", file: "packages/cli/src/index.ts" },
+  { channel: "cli_subcommand", id: "usage-report", status: "allowlisted", reason: "prints token counts, rates and sanitized model names computed from the caller's own local Claude Code transcripts; it never opens AgentRecall memory, so there is no stored content to fence." },
   { channel: "cli_subcommand", id: "scrub", status: "allowlisted", reason: "not a memory-surfacing command — a fail-CLOSED secret-scrub CLI primitive (scrubForExport), a different mechanism/threat model entirely (secret exfil, not agent-context injection)." },
 
   // ── CLI sub-actions (best-effort second level, text-window heuristic —

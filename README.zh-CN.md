@@ -163,7 +163,7 @@ flowchart LR
 | 工具面 | 启用方式 | 工具 |
 |---|---|---|
 | 默认 | — | 上面 5 个 |
-| Full | `npx -y agent-recall-mcp --full` | + `check_action`（publish / push / deploy 的事前匹配器） |
+| Full | `npx -y agent-recall-mcp --full` | + `check_action`（publish / push / deploy 的事前匹配器）· `session_usage_report`（仅本地、只读：统计一次 Claude Code 会话及其子代理的 token / 缓存 / 速率；其 `usage` 结果可传给 `session_end`） |
 | Extras | `--full` + `AR_EXTRAS=1` | + `pipeline_open` · `pipeline_close` · `pipeline_list` · `pipeline_current` · `pipeline_show` · `register_rule` · `digest` |
 
 查看你的安装暴露了哪些工具：`npx -y agent-recall-mcp --list-tools`。

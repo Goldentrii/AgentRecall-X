@@ -605,6 +605,25 @@ export {
 } from "./tools-logic/recognition-builder.js";
 export { sessionEnd, checkInsightQuality, type SessionEndInput, type SessionEndResult, type InsightQualityWarning, type MergeSuggestion } from "./tools-logic/session-end.js";
 export {
+  sessionUsageReport,
+  compactUsage,
+  renderUsageSection,
+  SessionUsageError,
+  SESSION_ID_PATTERN,
+  usageIsConsistent,
+  validateTranscriptDirString,
+  type SessionUsageLimits,
+  type SessionUsageReport,
+  type SessionUsageCompact,
+  type SessionUsageInput,
+  type UsageTokens,
+  type UsageCache,
+  type UsageRole,
+  type RateBlock,
+  type RateStat,
+  type ModelRatePeaks,
+} from "./tools-logic/session-usage.js";
+export {
   promoteConfirmedInsights,
   titlePresentInAwareness,
   PROMOTION_CONFIRMATION_THRESHOLD,

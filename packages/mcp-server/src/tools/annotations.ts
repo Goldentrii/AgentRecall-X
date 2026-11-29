@@ -51,6 +51,8 @@
  * that is not counted, because no saved memory is lost.
  *
  * openWorldHint is false: every tool works on the caller's own memory store.
+ * session_usage_report (READ, local stdio --full only) is the one exception to "memory store": it reads the
+ * caller's own Claude Code transcript files on the local disk, nothing outside it, and writes nothing.
  * The owner of a local install can opt in to Supabase sync or a remote
  * embedding provider; both are off by default and disabled on the hosted
  * server, and neither acts on anything outside that owner's own store.

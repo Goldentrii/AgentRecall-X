@@ -32,7 +32,7 @@ If you are an AI agent and AgentRecall's tools are connected, run this loop with
 - `recall`: ranked search across all memory, with `feedback` to re-weight results
 - `check`: record a correction, or check a risky action before doing it
 - `session_end`: save the session journal, insights and the project state card
-- With `--full` (local, or a hosted server whose operator enables it): `check_action`. Local only, with `--full` and `AR_EXTRAS=1`: `pipeline_open`, `pipeline_close`, `pipeline_list`, `pipeline_current`, `pipeline_show`, `register_rule`, `digest`
+- With `--full` (local, or a hosted server whose operator enables it): `check_action`. Local stdio only, with `--full`: `session_usage_report` (read-only token, cache and rate report from your own Claude Code transcripts; pass its `usage`, unchanged, to `session_end`; transcript dir must be inside `~/.claude/projects` or `AGENT_RECALL_TRANSCRIPT_ROOT`). Local only, with `--full` and `AR_EXTRAS=1`: `pipeline_open`, `pipeline_close`, `pipeline_list`, `pipeline_current`, `pipeline_show`, `register_rule`, `digest`
 
 ## Docs
 

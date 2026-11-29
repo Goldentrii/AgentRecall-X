@@ -286,7 +286,7 @@ Five tools ship by default, locally and hosted. Each description is written for 
 | Surface | Enable | Tools |
 |---|---|---|
 | Default | — | the 5 above |
-| Full | `npx -y agent-recall-mcp --full` | + `check_action` (pre-action matcher for publish / push / deploy) |
+| Full | `npx -y agent-recall-mcp --full` | + `check_action` (pre-action matcher for publish / push / deploy) · `session_usage_report` (local only, read-only: token / cache / rate report for a Claude Code session and its sub-agents; its `usage` result can be passed to `session_end`) |
 | Extras | `--full` + `AR_EXTRAS=1` | + `pipeline_open` · `pipeline_close` · `pipeline_list` · `pipeline_current` · `pipeline_show` · `register_rule` · `digest` |
 
 List what your install exposes: `npx -y agent-recall-mcp --list-tools`. The hosted server never enables the extras.

@@ -8,7 +8,8 @@
  *     request, always Tier B (a remote client has no AgentRecall hooks), ambient
  *     capture off.
  * Registration order and the tool surface are identical, so the default
- * surface, --full and AR_EXTRAS behave the same everywhere.
+ * surface, --full and AR_EXTRAS behave the same everywhere, except that tools
+ * which read the local disk (localFilesystem) exist only on the stdio entry.
  */
 import type { HostTier } from "agent-recall-core";
 import { createMcpServer, type ServerType } from "./server.js";
@@ -22,6 +23,7 @@ import { register as registerRecall } from "./tools/recall.js";
 import { register as registerSessionEnd } from "./tools/session-end.js";
 import { register as registerCheck } from "./tools/check.js";
 import { register as registerCheckAction } from "./tools/check-action.js";
+import { register as registerSessionUsageReport } from "./tools/session-usage-report.js";
 import { register as registerPipelineOpen } from "./tools/pipeline-open.js";
 import { register as registerPipelineClose } from "./tools/pipeline-close.js";
 import { register as registerPipelineList } from "./tools/pipeline-list.js";
@@ -44,6 +46,11 @@ export interface BuildServerOptions {
   ambientCapture: boolean;
   /** Hosted only: scrub the tenant root from every tool/resource/prompt result and error. */
   redactPaths?: boolean;
+  /**
+   * Local stdio only: with --full, also register tools that read files from the user's own disk
+   * (session_usage_report). Omitted or false everywhere else; the hosted server passes false explicitly.
+   */
+  localFilesystem?: boolean;
 }
 
 export function buildServer(opts: BuildServerOptions): ServerType {
@@ -65,6 +72,11 @@ export function buildServer(opts: BuildServerOptions): ServerType {
 
   if (opts.full) {
     registerCheckAction(server);
+  }
+
+  // Local-only, read-only: reads the caller's own Claude Code transcripts. Never on the hosted server.
+  if (opts.full && opts.localFilesystem) {
+    registerSessionUsageReport(server);
   }
 
   // AR_EXTRAS quarantine zone (purity-census-2026-07-05).

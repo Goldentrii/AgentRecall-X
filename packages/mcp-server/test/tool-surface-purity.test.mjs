@@ -12,7 +12,8 @@
  *   Removed from --full surface: skill_write, skill_recall, skill_list,
  *   dashboard_export, session_end_reflect, project_board, project_status,
  *   bootstrap_scan, bootstrap_import, memory_query, brief (11 MCP tools).
- *   New matrix: default 5 / full 6 (core 5 + check_action) / extras 6+7=13.
+ *   Matrix then: default 5 / full 6 (core 5 + check_action) / extras 6+7=13.
+ *   Later added: session_usage_report (local-only, read-only) → default 5 / full 7 / extras 7+7=14.
  *   CLI bootstrap, ar status, ar consolidate, palace/skills logic untouched.
  */
 
@@ -40,7 +41,8 @@ const EXPECTED_DEFAULT = new Set([
 
 /**
  * The --full surface WITHOUT AR_EXTRAS=1.
- * 5 core + 1 active extended = 6 total.
+ * 5 core + 2 active extended (check_action, session_usage_report) = 7 total.
+ * session_usage_report is local-only: the stdio entry registers it (localFilesystem); the hosted server never does.
  * All formerly-full tools (skill_*, dashboard_export, session_end_reflect,
  * project_board, project_status, bootstrap_scan, bootstrap_import, memory_query,
  * brief) were deleted 2026-07-05 (P3b purity, owner-approved).
@@ -53,6 +55,7 @@ const EXPECTED_FULL_NO_EXTRAS = new Set([
   "recall",
   "check",
   "check_action",
+  "session_usage_report",
 ]);
 
 /**
@@ -110,7 +113,7 @@ describe("Tool-surface purity — purity-census-2026-07-05", () => {
     }
   });
 
-  it("(b) --full WITHOUT AR_EXTRAS is exactly 6 tools (5 core + check_action only)", async () => {
+  it("(b) --full WITHOUT AR_EXTRAS is exactly 7 tools (5 core + check_action + session_usage_report only)", async () => {
     const names = await listTools(["--full"]);
     const got = new Set(names);
 

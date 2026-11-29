@@ -1,8 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { projectArg } from "./project-param.js";
-import { sessionEnd, requestSessionRef } from "agent-recall-core";
+import { sessionEnd, requestSessionRef, usageIsConsistent } from "agent-recall-core";
 import { OVERWRITE } from "./annotations.js";
+import { usageCompactSchema } from "./usage-schema.js";
 
 const TEXT_FIELD = z.string().min(1).max(8192);
 
@@ -70,6 +71,9 @@ export function register(server: McpServer): void {
         close_phase: closePhaseSchema,
         open_phase: openPhaseSchema,
         state: stateInputSchema,
+        usage: usageCompactSchema
+          .optional()
+          .describe("Optional. ONLY pass an object you actually obtained from the session_usage_report tool or from `ar usage-report <dir> <session-id> --json` (its `usage` field), unchanged. Never estimate, edit or invent these numbers; if you have no such result, omit this field."),
         project: projectArg().default("auto"),
         session_ref: z
           .string()
@@ -77,7 +81,14 @@ export function register(server: McpServer): void {
           .describe("Hosted only: the session_ref value from session_start's header line, to save into that same session. Optional; an unknown or expired value is ignored and the save still happens."),
       },
     },
-    async ({ summary, insights, trajectory, close_phase, open_phase, state, project }) => {
+    async ({ summary, insights, trajectory, close_phase, open_phase, state, usage, project }) => {
+      // An object that does not add up was edited or invented: refuse here with a fix; core also drops it with a warning for SDK/CLI callers.
+      if (usage && !usageIsConsistent(usage)) {
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: "usage_inconsistent", message: "usage.by_model rows do not add up to usage.totals; nothing was saved.", agent_instruction: "Pass the usage object unchanged, exactly as returned by session_usage_report (or ar usage-report --json), or omit the usage field, then call session_end again." }) }],
+          isError: true,
+        };
+      }
       const result = await sessionEnd({
         summary,
         insights,
@@ -85,6 +96,7 @@ export function register(server: McpServer): void {
         close_phase,
         open_phase,
         state,
+        usage,
         project,
         saveType: "arsave",
       });
@@ -104,6 +116,8 @@ export function register(server: McpServer): void {
         state_card: result.state_card,
         // v3.6 Wave 4: habits awaiting the owner's review (absent when none) — a hint, never a blocker.
         habits_pending: result.habits_pending,
+        // Present only when core dropped an inconsistent usage object (the save itself succeeded).
+        usage_warning: result.usage_warning,
         // Hosted derived session; undefined (so no key at all) outside a tenant scope with a sessionRef.
         session_ref: requestSessionRef(),
       });

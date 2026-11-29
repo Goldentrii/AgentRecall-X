@@ -36,6 +36,7 @@ import { writeHandoff } from "../helpers/handoff.js";
 import { backupUnreadableStateCard, mergeStateCard, readStateCard, stateCardPath, writeStateCard, type StateCardInput } from "../storage/state-card.js";
 import { recordHookFailure } from "../storage/hook-health.js";
 import { stagePendingCorrection, validateInsightCompleteness } from "../storage/pending.js";
+import { renderUsageSection, usageIsConsistent, type SessionUsageCompact } from "./session-usage.js";
 
 export interface SessionEndInput {
   summary: string;
@@ -88,6 +89,11 @@ export interface SessionEndInput {
    * defaults to `trajectory` when absent. Ignored on `hook-end` saves.
    */
   state?: StateCardInput;
+  /**
+   * Optional token/cache/rate summary of the session (the `usage` object of session_usage_report / `ar usage-report --json`).
+   * Appends a "## Usage" section after "## Next" in the journal entry. Part of the idempotency fingerprint.
+   */
+  usage?: SessionUsageCompact;
 }
 
 export interface MergeSuggestion {
@@ -173,6 +179,11 @@ export interface SessionEndResult {
    * deterministic induction pass. Present only when > 0 and the user scope is enabled. A hint, never a blocker.
    */
   habits_pending?: number;
+  /**
+   * Present only when the `usage` input was dropped: its by_model rows did not add up to its totals (edited or invented).
+   * The save itself still succeeded; no "## Usage" section was written.
+   */
+  usage_warning?: string;
 }
 
 /**
@@ -305,6 +316,14 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
   const slug = await resolveProject(input.project);
   const sessionId = getSessionId();
 
+  // A usage object whose rows do not add up to its totals was not copied from a report: drop it, warn, keep saving.
+  let usageToWrite = input.usage;
+  let usageWarning: string | undefined;
+  if (usageToWrite && !usageIsConsistent(usageToWrite)) {
+    usageToWrite = undefined;
+    usageWarning = "usage was not saved: its by_model rows do not add up to its totals. Pass the usage object from session_usage_report or ar usage-report --json unchanged.";
+  }
+
   // C2 (2026-07-26) — idempotency: fingerprint the semantically-meaningful
   // subset of the input (what would actually change what gets written).
   // getSessionId() is process-scoped, a workable identity for one MCP-server
@@ -331,6 +350,7 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
         open_phase: input.open_phase ?? null,
         deferConsolidation: input.deferConsolidation ?? false,
         state: input.state ?? null,
+        usage: input.usage ?? null,
       }),
     )
     .digest("hex");
@@ -379,6 +399,7 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
       input.summary,
       "",
       input.trajectory ? `## Next\n${input.trajectory}` : "",
+      usageToWrite ? `## Usage\n${renderUsageSection(usageToWrite)}` : "",
     ].filter(Boolean).join("\n");
 
     const sig = input.sig ?? autoClassifySig(input.summary);
@@ -1148,6 +1169,7 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
     ...(handoffPath ? { handoff_path: handoffPath } : {}),
     ...(stateCardResult ? { state_card: stateCardResult } : {}),
     ...(habitsPending > 0 ? { habits_pending: habitsPending } : {}),
+    ...(usageWarning ? { usage_warning: usageWarning } : {}),
   };
 
   // C2: cache this result under (session, project, fingerprint) so an
