@@ -23,7 +23,7 @@ startCommand:
       full:
         type: boolean
         default: false
-        description: "Expose the extended tool surface (6 tools) instead of the default 5-tool surface"
+        description: "Expose the extended tool surface (7 tools: adds check_action and the local-only session_usage_report) instead of the default 5-tool surface"
     required: []
   commandFunction: |-
     (config) => ({

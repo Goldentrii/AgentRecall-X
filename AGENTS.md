@@ -13,7 +13,7 @@ AgentRecall gives you persistent memory across sessions. The only thing the huma
 
 ## Tool surface (verified against `packages/mcp-server/src/index.ts` + `tool-surface-purity.test.mjs`)
 
-AgentRecall's real MCP surface is **5 tools by default**, **6 with `--full`**, **13 with `AR_EXTRAS=1 --full`** — not the 10-tool list this file used to describe. That old list mixed in four project-board/status and bootstrap-scan/import tools that were deleted from the MCP surface on 2026-07-05 (zero organic MCP use); their logic lives on in the CLI only, see the CLI-equivalents table below.
+AgentRecall's real MCP surface is **5 tools by default**, **7 with `--full`** (local stdio server; the hosted server stays at 5 or 6), **14 with `AR_EXTRAS=1 --full`** — not the 10-tool list this file used to describe. That old list mixed in four project-board/status and bootstrap-scan/import tools that were deleted from the MCP surface on 2026-07-05 (zero organic MCP use); their logic lives on in the CLI only, see the CLI-equivalents table below.
 
 ### Default (5) — always registered, every session
 
@@ -27,13 +27,14 @@ AgentRecall's real MCP surface is **5 tools by default**, **6 with `--full`**, *
 
 **`session_end` `state` (optional) — the project state card.** Every `session_end` rewrites `projects/<slug>/state-card.md`, and the next `session_start` loads it after the HARD RULES. Fields: `goal` (≤300 chars), `open_decisions` (≤5 × 160), `blockers` (≤5 × 160), `next` (≤300; defaults to `trajectory`), `pointers` (≤8 × 200 — paths/URLs). Omit a field to carry it forward from the last card; pass `[]` to clear a list. The caps are soft: overflow is cut with `…` (never rejected) and the cut fields are listed in the result's `state_card.truncated` (`state_card.written` says whether a card was written). Only inputs past the schema's hard limits (`goal`/`next` 1,200 chars, list items 640, pointers 800, 20 entries per list) are rejected, and a rejection drops the whole save — so keep to the caps. The owner identity card (`<root>/identity-card.md`) is loaded first by `session_start` as `owner`; it is not writable through MCP — the owner edits it with `ar identity`. The hook-driven end-of-turn save (`hook-end`) and `ar saveall` leave the state card alone.
 
-### `--full` adds (1 more, 6 total)
+### `--full` adds (2 more, 7 total)
 
 | Tool | Purpose |
 |------|---------|
 | `check_action` | Pre-action safety matcher — warns on publish/push/deploy before you run them. |
+| `session_usage_report` | End of session, read-only, local stdio only (never hosted): token / cache / observed per-minute rate report for a Claude Code session and its sub-agents, from `~/.claude/projects/<encoded-cwd>/<session-uuid>.jsonl`. Pass its `usage` result, unchanged and never edited or invented, to `session_end.usage` to add a `## Usage` section to the journal. CLI: `ar usage-report <transcript-dir> <session-id> [--json]`. |
 
-### `AR_EXTRAS=1 --full` adds (7 more, 13 total) — quarantined, low-use
+### `AR_EXTRAS=1 --full` adds (7 more, 14 total) — quarantined, low-use
 
 | Tool | Purpose |
 |------|---------|

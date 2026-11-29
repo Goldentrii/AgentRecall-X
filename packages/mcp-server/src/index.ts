@@ -8,6 +8,7 @@ import { installLifecycleExitHandlers } from "./lib/lifecycle-exit.js";
 // ── v3.4 primary tools (5-tool surface) ──────────────────────────────────
 
 // ── Pre-action proactive matcher (--full) ────────────────────────────────
+// ── session_usage_report (--full, local stdio only; never hosted) ────────
 
 // ── AR_EXTRAS quarantine zone — purity-census-2026-07-05 ─────────────────
 // These tools are ZOMBIE/low-use (pipeline: 1 organic use in 60d; register_rule: 2;
@@ -73,7 +74,7 @@ Everything else fires automatically via hooks or is available on demand with --f
 
 Usage:
   npx agent-recall-mcp              Start with 5 default tools (session_start, session_end, remember, recall, check)
-  npx agent-recall-mcp --full       Start with all active tools (adds check_action)
+  npx agent-recall-mcp --full       Start with all active tools (adds check_action, session_usage_report)
   AR_EXTRAS=1 npx agent-recall-mcp --full  Add quarantined extras (pipeline_*, register_rule, digest)
   npx agent-recall-mcp --help       Show this help
   npx agent-recall-mcp --list-tools List available MCP tools (add --full to see full list)
@@ -87,6 +88,7 @@ Default tools (5):
 
 Full-mode additions (--full):
   check_action           Pre-action safety check (publish/push/deploy warnings)
+  session_usage_report   [END OF SESSION — read-only, local only] Token, cache and per-minute rate report for a Claude Code session and its sub-agents, from local transcripts
 
 Quarantined extras (AR_EXTRAS=1 --full only):
   pipeline_open          Open a project narrative phase
@@ -122,9 +124,10 @@ if (args.includes("--list-tools")) {
     { name: "check", description: "[MID-SESSION — safe any time; for alignment, before risky decisions] Record understanding; anticipates the likely correction before you make it" },
   ];
   // P3b purity-census-2026-07-05: only check_action remains in --full (owner-approved deletion of 11 tools).
-  // Default 5 / full 6 (core 5 + check_action) / extras 6+7=13.
+  // Default 5 / full 7 (core 5 + check_action + session_usage_report) / extras 7+7=14.
   const fullOnlyTools = [
     { name: "check_action", description: "Pre-action safety matcher — warns on publish/push/deploy (--full)" },
+    { name: "session_usage_report", description: "[END OF SESSION — read-only, local only] Token, cache and per-minute rate report for a Claude Code session and its sub-agents, from local transcripts (--full)" },
   ];
   // Quarantined extras: registered only when AR_EXTRAS=1 (purity-census-2026-07-05)
   const extrasTools = [
@@ -150,6 +153,7 @@ const server = buildServer({
   full: fullMode,
   extras: extrasMode,
   ambientCapture: true,
+  localFilesystem: true, // local stdio only: --full also offers session_usage_report (reads the user's own transcripts)
 });
 
 async function main(): Promise<void> {

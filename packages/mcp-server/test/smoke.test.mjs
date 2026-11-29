@@ -21,17 +21,19 @@ describe("MCP server smoke tests", () => {
     assert.ok(names.includes("session_end"));
     assert.ok(names.includes("check"));
     assert.equal(tools.length, 5);
+    assert.ok(!names.includes("session_usage_report"), "session_usage_report must not be on the default surface");
   });
 
-  // P3b purity-census-2026-07-05: --full now exposes 6 tools (5 core + check_action).
+  // P3b purity-census-2026-07-05: --full exposed 6 tools (5 core + check_action); the local-only session_usage_report makes it 7.
   // Removed from --full: skill_*, dashboard_export, session_end_reflect,
   // project_board, project_status, bootstrap_scan, bootstrap_import, memory_query, brief.
-  it("--full exposes 6 active tools (5 core + check_action, quarantined extras excluded without AR_EXTRAS)", async () => {
+  it("--full exposes 7 active tools (5 core + check_action + session_usage_report, quarantined extras excluded without AR_EXTRAS)", async () => {
     const { stdout } = await execFileAsync("node", [ENTRY, "--list-tools", "--full"]);
     const tools = JSON.parse(stdout);
     const names = tools.map((t) => t.name);
     // check_action still present
     assert.ok(names.includes("check_action"));
+    assert.ok(names.includes("session_usage_report"), "session_usage_report is a --full, local-only tool");
     // Quarantined extras absent without AR_EXTRAS=1
     assert.ok(!names.includes("digest"), "digest must be quarantined without AR_EXTRAS=1");
     assert.ok(!names.includes("pipeline_open"), "pipeline tools must be quarantined without AR_EXTRAS=1");
@@ -48,17 +50,17 @@ describe("MCP server smoke tests", () => {
     assert.ok(!names.includes("skill_list"), "skill_list was deleted P3b");
     assert.ok(!names.includes("dashboard_export"), "dashboard_export was deleted P3b");
     assert.ok(!names.includes("session_end_reflect"), "session_end_reflect was deleted P3b");
-    assert.equal(tools.length, 6);
+    assert.equal(tools.length, 7);
   });
 
-  it("AR_EXTRAS=1 --full exposes all 13 tools", async () => {
+  it("AR_EXTRAS=1 --full exposes all 14 tools", async () => {
     const { stdout } = await execFileAsync("node", [ENTRY, "--list-tools", "--full"], { env: { ...process.env, AR_EXTRAS: "1" } });
     const tools = JSON.parse(stdout);
     const names = tools.map((t) => t.name);
     assert.ok(names.includes("digest"));
     assert.ok(names.includes("pipeline_open"));
     assert.ok(names.includes("register_rule"));
-    assert.equal(tools.length, 13);
+    assert.equal(tools.length, 14);
   });
 
   it("--version prints a semver string", async () => {

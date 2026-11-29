@@ -306,7 +306,7 @@ export function createRequestHandler(opts: ServeOptions): RequestHandler {
       // from tool input; core uses it only when that project exists in this tenant (routeTenantProject).
       const lastProject = activity.lastProjectOf(uid, who.key);
       await withTenant({ root, ...session, defaultProject: HOSTED_DEFAULT_PROJECT, stageAgentCorrections: true, reviewUrl, credential: who.key, ...(lastProject !== undefined ? { lastProject } : {}) }, async () => {
-        const server = buildServer({ tier: "B", full: opts.full, extras: false, ambientCapture: false, redactPaths: true });
+        const server = buildServer({ tier: "B", full: opts.full, extras: false, ambientCapture: false, redactPaths: true, localFilesystem: false });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on("close", () => {
           transport.close().catch(() => {});

@@ -166,6 +166,7 @@ describe("hosted server — success benchmark", () => {
     try {
       const names = (await c.listTools()).tools.map((t) => t.name).sort();
       for (const n of ["check", "recall", "remember", "session_end", "session_start"]) assert.ok(names.includes(n), `missing ${n}`);
+      assert.ok(!names.includes("session_usage_report"), "the local-only usage report is never offered by the hosted server");
       const instructions = c.getInstructions() ?? "";
       assert.match(instructions, /YOU drive its lifecycle/);
       assert.doesNotMatch(instructions, /hooks call session_start automatically/);

@@ -2,8 +2,8 @@
 name: agent-recall
 description: >-
   Persistent compounding memory for AI agents. 5 default MCP tools: session_start,
-  session_end, remember, recall, check. Full surface: 6 tools with --full (adds
-  check_action); 13 tools with AR_EXTRAS=1 --full.
+  session_end, remember, recall, check. Full surface: 7 tools with --full (adds
+  check_action and the local-only session_usage_report); 14 tools with AR_EXTRAS=1 --full.
   Two-verb model: inhale (session_start) and exhale (session_end).
   Correction-first memory with decision trail tracking,
   watch_for warnings, palace rooms with salience scoring, cross-project insight
@@ -66,7 +66,7 @@ skip:
 
 # AgentRecall v3.6.0 — Usage Guide
 
-AgentRecall is a persistent memory system. Default surface: **5 tools** (two verbs + three essentials). Full surface: 6 tools via `npx agent-recall-mcp --full` (adds `check_action`); 13 tools with `AR_EXTRAS=1 npx agent-recall-mcp --full`. This guide describes how and when to use them.
+AgentRecall is a persistent memory system. Default surface: **5 tools** (two verbs + three essentials). Full surface: 7 tools via `npx agent-recall-mcp --full` (adds `check_action` and the local-only `session_usage_report`); 14 tools with `AR_EXTRAS=1 npx agent-recall-mcp --full`. This guide describes how and when to use them.
 
 **Two-verb model:** `session_start` (inhale — load context) and `session_end` (exhale — save and compound). Everything else is available but secondary; most agents never need more than the default 5. See [Automaticity Law](#why-5-default-tools) below.
 
@@ -127,11 +127,11 @@ transport: stdio
 
 ## Tools
 
-AgentRecall's default surface provides **5 tools**. Start the server with `--full` to add `check_action` (6 tools); set `AR_EXTRAS=1` together with `--full` to also enable the quarantined extras (13 tools).
+AgentRecall's default surface provides **5 tools**. Start the server with `--full` to add `check_action` and `session_usage_report` (7 tools); set `AR_EXTRAS=1` together with `--full` to also enable the quarantined extras (14 tools).
 
 **Default tools (always available):** `session_start`, `session_end`, `remember`, `recall`, `check`
 
-**Full-mode only (`--full`):** `check_action`
+**Full-mode only (`--full`):** `check_action`, `session_usage_report` (local stdio only, read-only: token / cache / rate report from your own Claude Code transcripts; pass its `usage` to `session_end`)
 
 **Extras (`AR_EXTRAS=1 --full`, quarantined in the 2026-07-05 purity census):** `pipeline_open`, `pipeline_close`, `pipeline_list`, `pipeline_current`, `pipeline_show`, `register_rule`, `digest`
 

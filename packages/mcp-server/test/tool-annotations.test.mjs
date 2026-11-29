@@ -20,6 +20,7 @@ const EXPECTED = {
   recall: READ,
   check: ADD,
   check_action: ADD,
+  session_usage_report: READ,
   pipeline_open: ADD,
   pipeline_close: ADD,
   pipeline_list: ADD,
@@ -45,10 +46,13 @@ async function listTools(opts) {
 for (const [label, opts, count] of [
   ["default", { full: false, extras: false }, 5],
   ["--full", { full: true, extras: false }, 6],
+  // The local stdio entry also registers the local-only session_usage_report (localFilesystem).
+  ["--full (local stdio)", { full: true, extras: false, localFilesystem: true }, 7],
   ["AR_EXTRAS=1 --full", { full: true, extras: true }, 13],
+  ["AR_EXTRAS=1 --full (local stdio)", { full: true, extras: true, localFilesystem: true }, 14],
   // The two wrappers that sit around registerTool must pass annotations through.
   ["hosted (path redaction on)", { full: false, extras: false, redactPaths: true }, 5],
-  ["stdio (ambient capture on)", { full: true, extras: true, ambientCapture: true }, 13],
+  ["stdio (ambient capture on)", { full: true, extras: true, ambientCapture: true, localFilesystem: true }, 14],
 ]) {
   test(`${label} surface: every tool is annotated as expected`, async () => {
     const tools = await listTools(opts);
@@ -64,7 +68,7 @@ for (const [label, opts, count] of [
 }
 
 test("a read-only tool never also claims to be destructive", async () => {
-  for (const tool of await listTools({ full: true, extras: true })) {
+  for (const tool of await listTools({ full: true, extras: true, localFilesystem: true })) {
     if (tool.annotations.readOnlyHint) assert.equal(tool.annotations.destructiveHint, undefined, tool.name);
     else assert.equal(typeof tool.annotations.destructiveHint, "boolean", tool.name);
   }
