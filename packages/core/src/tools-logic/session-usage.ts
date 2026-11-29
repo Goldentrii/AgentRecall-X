@@ -298,6 +298,16 @@ async function collectSubagentFiles(root: string, caps: { maxFiles: number; maxD
         if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
+          // The Dirent type is not trusted: on Windows a directory symlink or junction can be reported as a plain
+          // directory. lstat is authoritative there (isDirectory() is false for any link).
+          let isRealDir = false;
+          try {
+            const st = await fs.promises.lstat(full);
+            isRealDir = st.isDirectory() && !st.isSymbolicLink();
+          } catch {
+            isRealDir = false;
+          }
+          if (!isRealDir) continue;
           if (depth < caps.maxDepth) subdirs.push(full);
           else state.truncated = true;
         } else if (entry.isFile() && entry.name.endsWith(".jsonl") && entry.name !== "journal.jsonl") {
