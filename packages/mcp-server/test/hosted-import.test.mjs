@@ -1493,6 +1493,9 @@ describe("import — the pack commands leave out raw transcripts and secret-name
       assert.match(cmd, /journal\/archive\/raw/);
       for (const w of ["credentials", "secrets", "tokens"]) assert.ok(cmd.includes(w), `${w} excluded`);
     }
+    assert.match(PACK_POWERSHELL, /System32\\tar\.exe/, "PowerShell prefers Windows' own bsdtar");
+    assert.match(PACK_POWERSHELL, /--force-local/, "GNU tar must not read C:\\ in -f as a remote host");
+    assert.match(PACK_POWERSHELL, /if \(\$c\) \{ exit \$c \}/, "a failed tar fails the PowerShell command");
     assert.match(PACK_POWERSHELL, /GNU tar/, "PowerShell picks the owner flags by tar flavour too (Git's GNU tar may be first on PATH)");
     assert.ok(PACK_BASH.includes(TAR_OWNER_FLAGS.gnu.join(" ")) && PACK_BASH.includes(TAR_OWNER_FLAGS.bsd.join(" ")), "GNU tar and bsdtar both get owner 0");
     const ps = (xs) => xs.map((x) => `'${x}'`).join(",");

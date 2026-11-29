@@ -374,9 +374,14 @@ export const PACK_POWERSHELL = [
   `$l = Join-Path $env:TEMP 'agent-recall-files.txt'`,
   `[IO.File]::WriteAllLines($l, [string[]]$f)`,
   // Windows' own tar is bsdtar, but Git's GNU tar can come first on PATH: pick the owner flags by flavour, as bash does.
-  `$o = if ((tar --version) -match 'GNU tar') { ${psArray(TAR_OWNER_FLAGS.gnu)} } else { ${psArray(TAR_OWNER_FLAGS.bsd)} }`,
-  `tar --format=ustar @o -cf (Join-Path $HOME '${PACK_NAME}') -T $l`,
+  // Prefer Windows' own bsdtar: Git's GNU tar can come first on PATH, and GNU tar reads "C:\\…" in -f as a remote host
+  // unless --force-local is given. A failed tar must fail the command (Pop-Location would otherwise exit 0).
+  `$t = Join-Path $env:SystemRoot 'System32\\tar.exe'; if (-not (Test-Path -LiteralPath $t)) { $t = 'tar' }`,
+  `$o = if ((& $t --version) -match 'GNU tar') { ${psArray(TAR_OWNER_FLAGS.gnu)} + @('--force-local') } else { ${psArray(TAR_OWNER_FLAGS.bsd)} }`,
+  `& $t --format=ustar @o -cf (Join-Path $HOME '${PACK_NAME}') -T $l`,
+  `$c = $LASTEXITCODE`,
   `Pop-Location`,
+  `if ($c) { exit $c }`,
 ].join("; ");
 
 export function importAgentPrompt(b: string): string {
