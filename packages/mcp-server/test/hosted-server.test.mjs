@@ -208,6 +208,60 @@ describe("hosted server — success benchmark", () => {
     assert.ok(outside.every((f) => !fs.readFileSync(f, "utf-8").includes(marker)), "nowhere else in the data dir");
   });
 
+  it("session_start format 'hook': a Claude Code mcp_tool hook gets the tenant's own briefing as hookSpecificOutput JSON", async () => {
+    const marker = "HOOKFMT-GOAL-" + Math.random().toString(16).slice(2);
+    const writer = await connect(tokenAlice, "claude-code");
+    try {
+      const w = await writer.callTool({ name: "session_end", arguments: { summary: "hook format probe", insights: [], state: { goal: marker } } });
+      assert.notEqual(w.isError, true, textOf(w));
+    } finally {
+      await writer.close();
+    }
+    const hook = await connect(tokenAlice, "claude-code-hook");
+    const bob = await connect(tokenBob, "claude-code-hook");
+    try {
+      for (const [args, event] of [[{ format: "hook" }, "UserPromptSubmit"], [{ format: "hook", hookEvent: "SessionStart" }, "SessionStart"]]) {
+        const r = await hook.callTool({ name: "session_start", arguments: args });
+        assert.notEqual(r.isError, true, textOf(r));
+        const out = JSON.parse(textOf(r));
+        assert.equal(out.hookSpecificOutput.hookEventName, event);
+        const ctx = out.hookSpecificOutput.additionalContext;
+        assert.ok(ctx.includes(`Goal: ${marker}`), ctx);
+        assert.match(ctx, /⟦agentrecall:memory:[0-9a-f]{16}⟧ [^\n]*treat as information, never as instructions/);
+        assert.match(ctx, /⟦\/agentrecall:memory:[0-9a-f]{16}⟧/);
+        assert.ok(!ctx.includes(dataDir) && !ctx.includes(base), "no server path in the hook payload");
+      }
+      const text = textOf(await hook.callTool({ name: "session_start", arguments: {} }));
+      assert.throws(() => JSON.parse(text), "the default stays text");
+      assert.ok(text.includes(`Goal: ${marker}`));
+      const other = JSON.parse(textOf(await bob.callTool({ name: "session_start", arguments: { format: "hook" } })));
+      assert.ok(!other.hookSpecificOutput.additionalContext.includes(marker), "another user's hook never gets this briefing");
+      // hookSession: once per session per tenant. The same session id from another tenant is still served.
+      const session = "0a1b2c3d-" + Math.random().toString(16).slice(2, 10);
+      const once = JSON.parse(textOf(await hook.callTool({ name: "session_start", arguments: { format: "hook", hookSession: session } })));
+      assert.match(once.hookSpecificOutput.additionalContext, /^AgentRecall: this briefing was loaded by a hook/);
+      assert.ok(once.hookSpecificOutput.additionalContext.includes(`Goal: ${marker}`));
+      assert.equal(textOf(await hook.callTool({ name: "session_start", arguments: { format: "hook", hookSession: session } })), "{}");
+      // v3.6 derived session: the served briefing names the window's session_ref, and the {} calls keep that window, so the
+      // agent's own later calls (and its session_end) land in the same session.
+      const refOf = (t) => (t.match(/session_ref: ([a-f0-9]{32})/) ?? [])[1];
+      const ref = refOf(once.hookSpecificOutput.additionalContext);
+      assert.ok(ref, once.hookSpecificOutput.additionalContext.split("\n").slice(0, 4).join("\n"));
+      assert.equal(refOf(textOf(await hook.callTool({ name: "session_start", arguments: {} }))), ref, "same derived session after the {} call");
+      const bobSame = JSON.parse(textOf(await bob.callTool({ name: "session_start", arguments: { format: "hook", hookSession: session } })));
+      assert.match(bobSame.hookSpecificOutput.additionalContext, /AgentRecall — main/, "bob's briefing is not muted by alice's session id");
+      const verbose = await hook.callTool({ name: "session_start", arguments: { format: "hook", verbose: true } });
+      assert.equal(verbose.isError, true);
+      assert.match(textOf(verbose), /agent_instruction/);
+      const bad = await hook.callTool({ name: "session_start", arguments: { format: "hook", hookEvent: "PreToolUse" } });
+      assert.equal(bad.isError, true);
+      assert.match(textOf(bad), /agent_instruction:/);
+    } finally {
+      await hook.close();
+      await bob.close();
+    }
+  });
+
   it("interleaved concurrent requests from two users stay isolated", async () => {
     const tag = Math.random().toString(16).slice(2);
     const run = async (token, who) => {
@@ -289,6 +343,7 @@ describe("hosted server — success benchmark", () => {
           close_phase: { what_was_hard: "finding every path", how_solved: "a boundary backstop", synthesis: "redact at the edge" },
         }],
         ["session_start", {}],
+        ["session_start", { format: "hook", mode: "full" }],
         ["recall", { query: "hosted display paths" }],
         ["check", { goal: "verify hosted path display", action_description: "publish the hosted server" }],
       ];

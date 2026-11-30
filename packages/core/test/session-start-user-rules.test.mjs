@@ -492,7 +492,8 @@ describe("session_start — local opt-in", () => {
 });
 
 describe("session_start — A/B OFF arm", () => {
-  it("corrections, advisory_rules and rules_more are empty/absent and no 'retrieved' outcome is recorded", async () => {
+  // 2026-11-28: P0 hard rules (both scopes) are never suppressed by the experiment; P1 advisory surfaces are.
+  it("P0 hard rules of both scopes stay; advisory_rules and rules_more are absent; 'retrieved' is recorded only for the shown P0s", async () => {
     const root = localRoot();
     const project = slugOf("ab-off");
     seed(root, { project, rule: "Never push without asking." });
@@ -503,13 +504,14 @@ describe("session_start — A/B OFF arm", () => {
     await withEnv({ AR_AB_ENABLED: "1", AR_AB_FORCE: "off" }, () => local(root, "1", async () => {
       const { res, text } = await start(project);
       assert.equal(res.ab_arm, "off");
-      assert.deepEqual(res.corrections, []);
+      assert.deepEqual(res.corrections.map((c) => c.severity), ["p0", "p0"]);
+      assert.ok(text.includes("Never push without asking.") && text.includes("Never publish a package without the owner."), "P0s of both scopes rendered");
       assert.ok(!("advisory_rules" in res) && !("rules_more" in res));
-      assert.ok(!text.includes("Prefer helper") && !text.includes("publish a package") && !text.includes("📎"));
+      assert.ok(!text.includes("Prefer helper") && !text.includes("Prefer plain English") && !text.includes("📎"));
       await core.flushAllBookkeeping?.();
     }));
-    assert.equal(fs.existsSync(path.join(root, "user", "corrections", "_outcomes.jsonl")), false);
-    const pl = path.join(root, "projects", project, "corrections", "_outcomes.jsonl");
-    assert.ok(!fs.existsSync(pl) || !fs.readFileSync(pl, "utf-8").includes('"retrieved"'));
+    const retrievedIn = (file) => !fs.existsSync(file) ? [] : fs.readFileSync(file, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.kind === "retrieved");
+    assert.equal(retrievedIn(path.join(root, "user", "corrections", "_outcomes.jsonl")).length, 1, "the user-scope P0 shown is recorded");
+    assert.equal(retrievedIn(path.join(root, "projects", project, "corrections", "_outcomes.jsonl")).length, 1, "only the project P0, never the 12 suppressed P1s");
   });
 });

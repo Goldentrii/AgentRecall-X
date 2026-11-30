@@ -35,11 +35,11 @@
  */
 import * as fs from "node:fs";
 import express from "express";
-import { listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT, readHabits, proposedHabits, decideHabit } from "agent-recall-core";
+import { listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT, readHabits, proposedHabits, decideHabit, diagnosePhantomRules, RULE_QUALITY_FLAGS } from "agent-recall-core";
 import type { OAuthConfig } from "./oauth-config.js";
 import { pageHeaders } from "./oauth-pages.js";
 import { siteHeaders } from "./site-pages.js";
-import { reviewListPage, noticeKey, type ReviewItem, type HabitReviewItem } from "./review-pages.js";
+import { reviewListPage, noticeKey, type ReviewItem, type HabitReviewItem, type FlaggedRuleItem } from "./review-pages.js";
 import { asOwner, tenantProjects, tenantRoot, tenantHasUserScope, PROJECT_RE } from "./tenant-paths.js";
 import { WebSession, REVIEW_SESSION_COOKIE, REVIEW_SESSION_TTL_MS, REVIEW_LOGIN_TTL_MS, str, page, type WebResult } from "./web-session.js";
 
@@ -122,6 +122,36 @@ export async function listTenantHabits(dataDir: string, uid: string): Promise<Ha
   return asOwner(dataDir, uid, async () => proposedHabits(readHabits()).slice(0, MAX_SHOWN).map((h) => ({
     id: h.id, do: h.do, observedDays: h.observed_days, cites: h.cites.length, sources: h.sources, created: h.created,
   })));
+}
+
+/**
+ * R2-L5 (flag-only) — every ACTIVE rule of `uid` that diagnosePhantomRules flags (RULE_QUALITY_FLAGS), as the owner,
+ * for the read-only "Rules flagged for review" section. Delivery to agents is unchanged; this only lists them so the
+ * owner can rewrite, re-approve or retract. Reads only: nothing is created by looking.
+ */
+export async function listTenantFlaggedRules(dataDir: string, uid: string): Promise<FlaggedRuleItem[]> {
+  const root = tenantRoot(dataDir, uid);
+  if (!fs.existsSync(root)) return [];
+  return asOwner(dataDir, uid, async () => diagnosePhantomRules().phantoms
+    .filter((p) => RULE_QUALITY_FLAGS.some((r) => r.kind === p.kind))
+    .slice(0, MAX_SHOWN)
+    .map((p) => ({
+      id: p.id, scope: p.scope, project: p.scope === "user" ? "" : p.project, severity: p.severity,
+      rule: p.rule, kind: p.kind, hint: p.rewrite_hint ?? "", recurrenceCount: p.recurrence_count,
+    })));
+}
+
+/**
+ * The flagged list is informational: a failure to build it is logged and shows an empty section, so the page (and
+ * the pending approvals on it) still loads.
+ */
+export async function listTenantFlaggedRulesSafe(dataDir: string, uid: string, log: (msg: string) => void): Promise<FlaggedRuleItem[]> {
+  try {
+    return await listTenantFlaggedRules(dataDir, uid);
+  } catch (err) {
+    log(`[review] flagged list failed uid=${uid} kind=${(err as Error)?.name ?? "unknown"}`);
+    return [];
+  }
 }
 
 export type HabitOutcome = "habit_activated" | "habit_retired" | "gone" | "failed";
@@ -248,15 +278,16 @@ export function mountReview(app: express.Express, d: ReviewRouteDeps): void {
       const notice = noticeKey(s.flash);
       let data: TenantProposals;
       let habits: HabitReviewItem[];
+      let flagged: FlaggedRuleItem[];
       try {
-        [data, habits] = await Promise.all([listTenantProposals(d.dataDir, s.uid), listTenantHabits(d.dataDir, s.uid)]);
+        [data, habits, flagged] = await Promise.all([listTenantProposals(d.dataDir, s.uid), listTenantHabits(d.dataDir, s.uid), listTenantFlaggedRulesSafe(d.dataDir, s.uid, d.log)]);
       } catch (err) {
         // Never "nothing is waiting" when we could not look.
         d.log(`[review] list failed uid=${s.uid} kind=${(err as Error)?.name ?? "unknown"}`);
         return void message(res, 503, "Try again", MSG_READ_FAILED);
       }
       s.flash = undefined; // shown once, and only once it is actually shown
-      send(res, page(200, reviewListPage({ account: flow.accountLabel(s), uid: s.uid, csrf: s.csrf, notice, ...data, habits })));
+      send(res, page(200, reviewListPage({ account: flow.accountLabel(s), uid: s.uid, csrf: s.csrf, notice, ...data, habits, flagged })));
     } catch (err) {
       next(err);
     }

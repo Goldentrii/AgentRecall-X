@@ -6,9 +6,13 @@
  * ──────────────────
  * Each session is deterministically assigned to:
  *   ON  — full injection at session_start as normal
- *   OFF — "no correction memory today": corrections, watch_for,
- *         predicted_risks, blind_spots, mirror_available, alignment KPI, and
- *         correction-derived recognition tendencies ALL absent/empty
+ *   OFF — "no advisory correction memory today" (amended 2026-11-28): the P0
+ *         hard rules are still injected (never an experiment variable, counted
+ *         in injected_count and recorded as retrieved); the P1 advisory rules,
+ *         habits, pending count, watch_for, predicted_risks, blind_spots,
+ *         mirror_available, alignment KPI and correction-derived recognition
+ *         tendencies are absent/empty. Ledger rows from before 2026-11-28 had
+ *         P0s suppressed too, so OFF totals across that date mix both contracts.
  *
  * Forced sessions (AR_AB_FORCE override) are EXCLUDED from all comparisons.
  *
@@ -26,8 +30,8 @@
  *
  * DESIGN NOTE (v1 confound documented)
  * ─────────────────────────────────────
- * OFF suppresses the FULL correction-derived surface (orchestrator ruling
- * 2026-07-03) — see list above. Insights, rooms, and captures (journal
+ * OFF suppresses the correction-derived surface except the P0 hard rules
+ * (ruling 2026-07-03, amended 2026-11-28) — see list above. Insights, rooms, and captures (journal
  * lineage) remain in BOTH arms: v1 manipulates corrections only. Residual
  * confound: if insights indirectly encode correction content, a v2 should
  * also A/B insights. Recorded here so it cannot be silently reversed.
@@ -186,7 +190,8 @@ function buildArmStats(allArmRows, allOutcomes) {
     },
     off: {
       sessions: offRows.length,
-      total_injected: 0,  // always 0 by definition
+      // 2026-11-28: the OFF arm still injects the P0 hard rules, so its count is summed like ON's.
+      total_injected: offRows.reduce((s, r) => s + (r.injected_count ?? 0), 0),
       recurred_events: 0,
     },
     forced_excluded: allArmRows.filter((r) => r.forced).length,
@@ -360,7 +365,7 @@ async function main() {
       },
       off: {
         sessions: stats.off.sessions,
-        total_injected: 0,
+        total_injected: stats.off.total_injected,
         recurred_events: stats.off.recurred_events,
         recurred_per_session: offRate,
         wilson_95: offCI ? [+offCI[0].toFixed(4), +offCI[1].toFixed(4)] : null,

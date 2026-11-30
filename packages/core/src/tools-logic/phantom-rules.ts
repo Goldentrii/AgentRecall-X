@@ -12,6 +12,11 @@
  *   - "silent"           : surfaced >= SILENT_RETRIEVAL_FLOOR times with 0 heeded and 0 recurrence.
  *   - "stale"            : `isStaleCorrection(record)` is true.
  *
+ * Plus the FLAGGED classes (R2-L5, 2026-11-28) — RULE_QUALITY_FLAGS below: an active rule whose TEXT suggests it is
+ * not a lasting rule (the agent's own narration, a context-free evaluative fragment, a one-release version-bump
+ * decision). FLAG-ONLY (owner decision 2026-11-28): delivery to agents is unchanged everywhere; the owner sees the
+ * list on hosted /review ("Rules flagged for review") and the count on /connect, and rewrites, re-approves or retracts.
+ *
  * Also computes the 3-column Rule Health summary shown on `/connect`:
  *   - `holding`     : surfaced >= 1 time, 0 recurrences
  *   - `failing`     : surfaced >= 1 time, >= 1 recurrence
@@ -20,7 +25,7 @@
  * Pure read over `getRoot()`. Never mutates files or creates directories; never throws.
  */
 import * as fs from "node:fs";
-import { getRoot } from "../types.js";
+import { getRoot, credentialKeyOf } from "../types.js";
 import { projectsRootDir, USER_SCOPE_PROJECT } from "../storage/paths.js";
 import { isValidProjectSlug } from "../storage/project.js";
 import {
@@ -28,17 +33,125 @@ import {
   displayRule,
   fullRuleOf,
   isStaleCorrection,
+  isLikelyRealCorrection,
+  WHY_SEPARATOR,
   type CorrectionRecord,
 } from "../storage/corrections.js";
 
 export const SILENT_RETRIEVAL_FLOOR = 10;
+
+/** R2-L5 — classes flagged for the owner's review (see RULE_QUALITY_FLAGS). Flag-only: delivery is unchanged. */
+export type FlagKind = "agent_speech" | "fragment" | "version_pinned";
 
 export type PhantomKind =
   | "failing"
   | "undelivered"
   | "truncated_legacy"
   | "silent"
-  | "stale";
+  | "stale"
+  | FlagKind;
+
+type FlagInput = Pick<CorrectionRecord, "rule" | "context" | "applies_when" | "authored_by">;
+
+/** The why a structured capture stored after WHY_SEPARATOR, trimmed ("" when none). */
+function whyOf(rec: FlagInput): string {
+  const ctx = rec.context ?? "";
+  const i = ctx.indexOf(WHY_SEPARATOR);
+  return i < 0 ? "" : ctx.slice(i + WHY_SEPARATOR.length).trim();
+}
+
+// First-person agent narration: "let me / I'll / I will / I'm going to / I am going to" + a work verb, optionally
+// after one short lead clause ("Before re-running the sweep, let me set up …", "Now let me …"). The verb list is
+// what keeps a human's "Let me be clear: never push" or "I'll say it again" out of the class.
+const AGENT_WORK_VERB =
+  "(?:set\\s+up|check|run|re-?run|look|verify|fix|try|start|read|update|create|add|write|dig|investigate|test|review|confirm|inspect|search|grep|open|launch|dispatch|spawn|build|install|patch|draft|summari[sz]e|trace|compare|isolate|first)";
+const AGENT_SPEECH_EN = new RegExp(
+  `^(?:[^.!?;:\\n]{0,80},\\s*|now\\s+|first,?\\s+|okay,?\\s+|ok,?\\s+)?(?:let\\s+me|i'?ll|i\\s+will|i'?m\\s+going\\s+to|i\\s+am\\s+going\\s+to)\\s+(?:now\\s+|first\\s+|quickly\\s+)?${AGENT_WORK_VERB}\\b`,
+  "i",
+);
+const AGENT_SPEECH_ZH = /^(?:[^。！？\n]{0,30}[，,]\s*)?(?:让我|我来|我先)(?:先|来)?(?:看看|看一下|检查|运行|跑|试试|修|查|确认|验证|搜)/;
+// A clause that carries a ban makes the sentence the owner's rule, however it opens ("I'll review every PR myself;
+// never merge without me", "我先看看再决定，别自己动生产库").
+// 别 only as a ban (别再 / 别自己 / at the start of a clause), never inside a word such as 特别 or 区别.
+const BAN_CLAUSE = /\b(?:never|don'?t|do\s+not|must\s+not|mustn'?t)\b|不要|别再|别自己|(?:^|[，,。；;：:！!？?\s])别|禁止|不得|不准|切勿|绝不/i;
+
+// A full x.y.z version next to a bump-size word: a decision about ONE release ("Keep it a patch: 3.4.36"), true for a
+// day, then stale. Not a release/publish word ("Never publish 2.0.0 without owner approval" is a gate), not a rule
+// with a ban (BAN_CLAUSE), not an example ("e.g. 1.2.3 → 1.2.4"), and never a limit NEXT TO the version
+// ("below 2.17.1", "past 4.0.0", ">= 1.2.3", "2.17.1 or later" are lasting constraints; "…, ship it after lunch" is
+// not a limit on the version). IP addresses never match (4 parts).
+const PINNED_RELEASE_VERSION = /(?<![\d.])\d+\.\d+\.\d+(?![\d.]*\d)/;
+const BUMP_SIZE_WORD = /\b(?:patch|minor|major|bump)\b|小版本|大版本/i;
+const EXAMPLE_MARKER = /\be\.g\.|\bfor\s+(?:example|instance)\b|→|->|例如|比如/i;
+const LIMIT_NEAR_VERSION = new RegExp(
+  String.raw`(?:\b(?:below|above|under|over|until|till|before|after|past|since|at\s+least|at\s+most)\s+(?:version\s+|v)?|[<>≤≥]=?\s*)\d+\.\d+\.\d+` +
+    String.raw`|\d+\.\d+\.\d+\s*(?:\+|or\s+(?:later|newer|higher|above|earlier|older|lower|below)\b|及以上|以上|以下|之前|之后)`,
+  "i",
+);
+
+// A declarative sentence opened by a determiner/pronoun subject ("A small version is enough.") — a statement about
+// something no longer in view, not an instruction.
+const DECLARATIVE_SUBJECT = /^(?:a|an|the|this|that|these|those|it|it'?s|its|that'?s)\s/i;
+// Evidence the sentence is context-free: its predicate is a RELATIVE judgment that only means something against the
+// conversation it came from ("is enough", "is fine", "will do", "is too long"). A concrete fact keeps a referent of
+// its own ("This repo is PUBLIC.", "The staging DB is read-only.") and is not a fragment.
+const RELATIVE_JUDGMENT =
+  /\b(?:is|are|was|were|seems?|looks?|sounds?)\s+(?:(?:good|fine|ok|okay|just|probably|already)\s+)?(?:enough|fine|ok|okay|good|better|best|sufficient|plenty|overkill|unnecessary|too\s+(?:much|many|long|short|big|small|early|late))\b|\b(?:will|would|should)\s+do\b/i;
+const FRAGMENT_MAX = 80;
+
+/** True when the record carries a why or an applies_when (it came through the structured form). */
+function isStructured(rec: FlagInput): boolean {
+  return Boolean(whyOf(rec)) || (Array.isArray(rec.applies_when) && rec.applies_when.length > 0);
+}
+
+export interface QualityFlagRow {
+  kind: FlagKind;
+  test: (rule: string, rec: FlagInput) => boolean;
+  /** Shown with the diagnosis: how the owner can fix or retract it. */
+  hint: string;
+}
+
+/**
+ * R2-L5 — one row per flagged class (class-not-instance: a new class is a new row). Order = priority. Every row
+ * skips structured records (why/applies_when): those passed the structured form and say why they exist.
+ */
+export const RULE_QUALITY_FLAGS: readonly QualityFlagRow[] = [
+  {
+    kind: "agent_speech",
+    test: (rule, rec) => !isStructured(rec) && !BAN_CLAUSE.test(rule) && (AGENT_SPEECH_EN.test(rule) || AGENT_SPEECH_ZH.test(rule)),
+    hint: "If this is the agent's narration, retract it; if it is your own gate, rewrite it as 'Wait for my review before …'",
+  },
+  {
+    kind: "version_pinned",
+    test: (rule, rec) =>
+      !isStructured(rec) && !BAN_CLAUSE.test(rule) && !EXAMPLE_MARKER.test(rule) &&
+      PINNED_RELEASE_VERSION.test(rule) && BUMP_SIZE_WORD.test(rule) && !LIMIT_NEAR_VERSION.test(rule),
+    hint: "A decision about one release (an exact version) is not a lasting rule; restate the general policy (e.g. 'Propose a patch bump unless the owner asks for more') or retract it.",
+  },
+  {
+    kind: "fragment",
+    test: (rule, rec) =>
+      !isStructured(rec) && rule.length <= FRAGMENT_MAX && DECLARATIVE_SUBJECT.test(rule) && RELATIVE_JUDGMENT.test(rule) &&
+      !isLikelyRealCorrection(rule).ok,
+    hint: "A fragment with no why and no applies_when; restate it as WHEN <trigger> -> DO <action> with a why, or retract it.",
+  },
+];
+
+/**
+ * R2-L5 — the flagged class of an active rule, or null. A rule the owner approved at /review (a well-formed
+ * authored_by credential ref) is never flagged. Flag-only: callers must not change delivery on it. Pure; never throws.
+ */
+export function ruleQualityFlag(rec: FlagInput): FlagKind | null {
+  try {
+    if (credentialKeyOf(rec.authored_by)) return null;
+    const rule = fullRuleOf(rec).replace(/\s+/g, " ").trim();
+    if (!rule) return null;
+    for (const row of RULE_QUALITY_FLAGS) if (row.test(rule, rec)) return row.kind;
+  } catch {
+    // a malformed record is simply not flagged
+  }
+  return null;
+}
 
 export interface PhantomFinding {
   id: string;
@@ -61,6 +174,11 @@ export interface RuleHealthSummary {
   failing: number;
   /** Active, 0 retrievals so far. */
   undelivered: number;
+  /**
+   * R2-L5 — active rules flagged for the owner's review (RULE_QUALITY_FLAGS). Counted HERE ONLY: a flagged rule is not
+   * also counted in holding/failing/undelivered, so the four numbers partition total_active.
+   */
+  flagged?: number;
 }
 
 export interface PhantomDiagnosticsReport {
@@ -114,7 +232,21 @@ function classifyOne(
   const shown = displayRule(rec);
   const full = fullRuleOf(rec);
 
-  // Priority order: failing > truncated_legacy > stale > undelivered > silent
+  // Priority order: flagged > failing > truncated_legacy > stale > undelivered > silent
+  const flagged = ruleQualityFlag(rec);
+  if (flagged) {
+    return {
+      id: rec.id,
+      scope,
+      project: projectLabel,
+      severity: rec.severity,
+      rule: shown,
+      kind: flagged,
+      retrieved_count: retrieved,
+      recurrence_count: recurred,
+      rewrite_hint: RULE_QUALITY_FLAGS.find((r) => r.kind === flagged)!.hint,
+    };
+  }
   if (retrieved >= 1 && recurred >= 1) {
     return {
       id: rec.id,
@@ -180,20 +312,25 @@ function classifyOne(
 }
 
 export function diagnosePhantomRules(nowMs: number = Date.now()): PhantomDiagnosticsReport {
-  const health: RuleHealthSummary = { total_active: 0, holding: 0, failing: 0, undelivered: 0 };
+  const health: RuleHealthSummary = { total_active: 0, holding: 0, failing: 0, undelivered: 0, flagged: 0 };
   const phantoms: PhantomFinding[] = [];
 
   try {
     for (const s of listScopes()) {
       for (const rec of readActiveCorrections(s.target)) {
         health.total_active += 1;
+        const finding = classifyOne(rec, s.scope, s.label, nowMs);
+        if (finding && RULE_QUALITY_FLAGS.some((r) => r.kind === finding.kind)) {
+          // Flagged: counted once, here only (never also as holding/failing/undelivered).
+          health.flagged! += 1;
+          phantoms.push(finding);
+          continue;
+        }
         const retrieved = rec.retrieved_count ?? 0;
         const recurred = rec.recurrence_count ?? 0;
         if (retrieved === 0) health.undelivered += 1;
         else if (recurred >= 1) health.failing += 1;
         else health.holding += 1;
-
-        const finding = classifyOne(rec, s.scope, s.label, nowMs);
         if (finding) phantoms.push(finding);
       }
     }

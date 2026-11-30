@@ -195,6 +195,8 @@ export type { Tier } from "./storage/classification.js";
 // project-path builder (case-fold reuse + path-escape guard + staging-sentinel
 // routing) instead of hand-rolling the literal join.
 export { journalDir, journalDirs, palaceDir, roomDir, sanitizeSlug, sanitizeProject, archiveRawDir, pickProjectDirEntry, projectSubPath } from "./storage/paths.js";
+// B1 (2026-11-27): THE project-slug grammar — hosted (tenant paths, import, trial) imports these; never copy the regex.
+export { PROJECT_SLUG_RE, PROJECT_SLUG_MAX_BYTES, PROJECT_SLUG_DESCRIPTION, normalizeProjectSlug } from "./storage/sanitize.js";
 export { ensureDir, todayISO, readJsonSafe, writeJsonAtomic, decodeTextFile, readTextFileTolerant } from "./storage/fs-utils.js";
 
 // Storage — _unclaimed staging namespace (fix5, 2026-09-11): failed/zero-
@@ -232,8 +234,8 @@ export {
 } from "./storage/unclaimed.js";
 
 // Storage — archive tier (Wave 2, lossless verbatim floor; local-only)
-export { archiveSession } from "./storage/archive-write.js";
-export type { ArchiveSessionInput, ArchiveSessionResult } from "./storage/archive-write.js";
+export { archiveSession, scrubRawArchives } from "./storage/archive-write.js";
+export type { ArchiveSessionInput, ArchiveSessionResult, RawScrubOptions, RawScrubReport } from "./storage/archive-write.js";
 export { pruneRawArchive } from "./storage/archive-prune.js";
 export type { PruneRawArchiveOptions, PruneRawArchiveResult } from "./storage/archive-prune.js";
 export { enqueueConsolidation, drainConsolidationQueue } from "./storage/consolidation-queue.js";
@@ -247,7 +249,7 @@ export {
   MANIFEST_LESSON_FILES,
 } from "./storage/store-manifest.js";
 export type { ManifestState, ManifestInspection, ManifestUpgradeOutcome } from "./storage/store-manifest.js";
-export { detectProject, resolveProject, listAllProjects, isValidProjectSlug, routeTenantProject, tenantProjectSlugs, significantWords } from "./storage/project.js";
+export { detectProject, resolveProject, listAllProjects, isValidProjectSlug, projectSlugProblem, slugForDetectedName, routeTenantProject, tenantProjectSlugs, significantWords } from "./storage/project.js";
 export type { RoutedBy, ProjectRoute } from "./storage/project.js";
 // v3.6 Wave 3 — Portfolio panorama (session_start)
 export { buildPortfolio, formatPortfolioSection, PORTFOLIO_MAX } from "./tools-logic/portfolio.js";
@@ -440,8 +442,8 @@ export { routeCapture } from "./storage/capture-router.js";
 export type { CaptureRouteInput, CaptureRouteResult, CaptureRouteKind } from "./storage/capture-router.js";
 
 // Storage — content guard (cloud egress scrub)
-export { scrubForCloud, scrubPromptInjection, scrubSecretContent, scrubPii, scrubForExport, SecretScanError, fenceMemory, unfenceMemory } from "./storage/content-guard.js";
-export type { SecretScanResult } from "./storage/content-guard.js";
+export { scrubForCloud, scrubPromptInjection, scrubSecretContent, scrubJsonlSecrets, scrubSecretsStrict, scrubPii, scrubForExport, SecretScanError, fenceMemory, unfenceMemory } from "./storage/content-guard.js";
+export type { SecretScanResult, SecretScrubFormat } from "./storage/content-guard.js";
 
 // Tools-logic — corrections export (vendor-neutral, fail-closed-scrubbed egress contract)
 export { exportCorrections, CORRECTION_EXPORT_SCHEMA_VERSION } from "./tools-logic/export-corrections.js";
@@ -636,6 +638,10 @@ export { check, type CheckInput, type CheckResult, type WatchFor, type PastDelta
 export {
   bootstrapScan,
   bootstrapImport,
+  isSecretMemoryPath,
+  SECRET_NAME_WORDS,
+  SECRET_FOLDER_WORDS,
+  SECRET_DIR_NAMES,
   type BootstrapScanResult,
   type ImportableItem,
   type DiscoveredProject,
@@ -1187,8 +1193,12 @@ export type {
 export {
   diagnosePhantomRules,
   SILENT_RETRIEVAL_FLOOR,
+  ruleQualityFlag,
+  RULE_QUALITY_FLAGS,
 } from "./tools-logic/phantom-rules.js";
 export type {
+  FlagKind,
+  QualityFlagRow,
   PhantomKind,
   PhantomFinding,
   RuleHealthSummary,

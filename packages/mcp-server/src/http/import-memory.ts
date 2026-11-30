@@ -14,12 +14,18 @@
  *  - commit "add": each file is hard-linked (or copied, exclusive) into the tenant only if
  *    the destination does not exist, with every parent re-checked (lstat + realpath);
  *  - commit "replace": the current tenant directory is renamed into DATA/_server/trash/
- *    (kept 7 days, then swept) and the staging directory is renamed into its place.
+ *    (kept 7 days, then swept) and the staging directory is renamed into its place;
+ *  - every staged file is scanned for secrets once it is complete (B3, 2026-11-27): an
+ *    always-follow rule file (isRuleFile) that holds a secret is REFUSED (a rule is loaded
+ *    into every agent verbatim), any other file is REDACTED in staging and charged at its
+ *    new size, and a file that cannot be scanned is refused (fail-closed). The result page
+ *    shows counts only — never the value or the path of a secret.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
-import { decodeTextFile } from "agent-recall-core";
+import { Worker } from "node:worker_threads";
+import { decodeTextFile, scrubSecretsStrict, type SecretScrubFormat } from "agent-recall-core";
 import type * as http from "node:http";
 import { dirSize } from "./limits.js";
 import { tenantRoot } from "./tenant-paths.js";
@@ -75,13 +81,20 @@ export interface ImportHooks {
   beforeFile?: (abs: string) => Promise<void>;
   beforeOpen?: (abs: string) => Promise<void>;
   beforeCommitFile?: (dest: string) => Promise<void>;
+  /** Before a complete staged file is scanned for secrets (a throw here = a scanner failure: the file is refused). */
+  beforeScan?: (abs: string) => Promise<void>;
+  /** Observes where a file was scanned: inline (small) or in the scan worker (large). */
+  onScan?: (mode: "inline" | "worker", chars: number) => void;
 }
 
 export interface ImportReport {
   mode: ImportMode;
   imported: number;
   skippedExisting: number;
-  refused: { path: number; type: number; size: number; special: number; duplicate: number };
+  /** `secret`: a rule file holding a secret, a secret-like name, or a file that could not be scanned. */
+  refused: { path: number; type: number; size: number; special: number; duplicate: number; secret: number };
+  /** Files imported with their secrets replaced by placeholders. */
+  redacted: number;
   /** Always-follow rule files left out because "also import rules" was not ticked. */
   rulesSkipped: number;
   projects: string[];
@@ -90,6 +103,11 @@ export interface ImportReport {
   bytes: number;
   /** A few refused paths, made printable, so the user can see what was left out. */
   samples: string[];
+  /**
+   * Local project names outside the shared slug grammar, and the slug they were imported as (printable,
+   * sorted). `merged`: another project of the archive landed on the same slug (AgentRecall/ + agentrecall/).
+   */
+  renamed: Array<{ from: string; to: string; merged: boolean }>;
 }
 
 const dirs = (dataDir: string) => ({
@@ -102,6 +120,84 @@ const code = (e: unknown): string | undefined => (e as NodeJS.ErrnoException)?.c
 const printable = (s: string): string => s.replace(/[^\x20-\x7e]/g, "?").slice(0, 80);
 /** What a file costs on disk: whole blocks, and an empty file still takes one (an inode is never free). */
 const blocks = (n: number): number => Math.max(1, Math.ceil(n / DISK_BLOCK)) * DISK_BLOCK;
+/**
+ * Files up to this many characters are scanned inline (well under 10 ms); bigger ones go to a
+ * worker thread so an 8 MB file never blocks the hosted server's event loop (fix round 1; the
+ * inline 8 MB worst case was measured in the hundreds of ms — see the lane report).
+ */
+export const INLINE_SCAN_CHARS = 64 * 1024;
+/** A worker scan that takes longer than this is treated as a scanner failure (the file is refused). */
+const WORKER_SCAN_TIMEOUT_MS = 60_000;
+
+interface ScanResult { content: string; redactedCount: number }
+
+/**
+ * One import's secret scanner: inline for small text, a lazily started worker thread for large
+ * text. Any worker error, exit or timeout REJECTS (the caller refuses the file: fail-closed) and
+ * the worker is replaced on the next large file. close() must be called (ImportSession.cleanup).
+ */
+class SecretScanner {
+  private worker: Worker | null = null;
+  private seq = 0;
+  private readonly pending = new Map<number, { resolve: (r: ScanResult) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+
+  constructor(private readonly onScan?: ImportHooks["onScan"]) {}
+
+  async scan(text: string, format: SecretScrubFormat): Promise<ScanResult> {
+    if (text.length <= INLINE_SCAN_CHARS) {
+      this.onScan?.("inline", text.length);
+      const r = scrubSecretsStrict(text, format);
+      return { content: r.content, redactedCount: r.redactedCount };
+    }
+    this.onScan?.("worker", text.length);
+    const w = this.ensureWorker();
+    const id = ++this.seq;
+    return new Promise<ScanResult>((resolve, reject) => {
+      const timer = setTimeout(() => this.failAll(new Error("secret scan timed out")), WORKER_SCAN_TIMEOUT_MS);
+      this.pending.set(id, { resolve, reject, timer });
+      w.postMessage({ id, text, format });
+    });
+  }
+
+  private ensureWorker(): Worker {
+    if (this.worker) return this.worker;
+    const w = new Worker(new URL("./secret-scan-worker.js", import.meta.url));
+    w.on("message", (m: { id: number; ok: boolean; content?: string; redactedCount?: number }) => {
+      const p = this.pending.get(m.id);
+      if (!p) return;
+      this.pending.delete(m.id);
+      clearTimeout(p.timer);
+      if (m.ok && typeof m.content === "string" && typeof m.redactedCount === "number") p.resolve({ content: m.content, redactedCount: m.redactedCount });
+      else p.reject(new Error("secret scan failed"));
+    });
+    // Only the CURRENT worker may fail the pending scans (fix round 2): a late error/exit from a worker
+    // that failAll already terminated must not reject the scans of the worker that replaced it.
+    w.on("error", (err) => { if (this.worker === w) this.failAll(err instanceof Error ? err : new Error(String(err))); });
+    w.on("exit", () => { if (this.worker === w) this.failAll(new Error("secret scan worker exited")); });
+    this.worker = w;
+    return w;
+  }
+
+  /** Rejects every pending scan and drops the worker (a new one starts for the next large file). */
+  private failAll(err: Error): void {
+    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(err); this.pending.delete(id); }
+    const w = this.worker;
+    this.worker = null;
+    void w?.terminate().catch(() => undefined);
+  }
+
+  async close(): Promise<void> {
+    this.failAll(new Error("import finished"));
+  }
+}
+
+/** How a staged file is scrubbed: JSONL line by line, a .json document structurally, the rest as text. */
+const scrubFormat = (rel: string): SecretScrubFormat => {
+  const lower = rel.toLowerCase();
+  return lower.endsWith(".jsonl") ? "jsonl" : lower.endsWith(".json") ? "json" : "text";
+};
+/** Bytes a file of n bytes takes in a tar stream: its 512-byte header plus its data padded to 512. */
+const tarSpan = (n: number): number => 512 + Math.ceil(n / 512) * 512;
 
 // ---- one import per user, a few per hour -----------------------------------------
 
@@ -234,6 +330,8 @@ export interface SessionOptions {
   rules: boolean;
   /** Bytes (disk-block rounded) this import may add. */
   budgetBytes: number;
+  /** Most raw-stream allowance granted in total for files skipped as already present. Default HARD_IMPORT_CAP. */
+  reliefCapBytes?: number;
   limits: ImportLimits;
   hooks?: ImportHooks;
   now: () => number;
@@ -245,7 +343,9 @@ export class ImportSession {
   private stagingReal = "";
   private readonly tar: TarReader;
   private raw = 0;
-  private readonly rawCap: number;
+  private rawCap: number;
+  /** Raw-stream allowance granted for files skipped as already present (bounded by HARD_IMPORT_CAP). */
+  private relief = 0;
   private cost = 0;
   private dirCount = 0;
   private layout: "unknown" | "wrapped" | "plain" = "unknown";
@@ -253,11 +353,16 @@ export class ImportSession {
   private readonly canon = new Map<string, Canon>();
   private readonly staged: string[] = [];
   private readonly projects = new Set<string>();
-  private cur: { fh: fs.promises.FileHandle; size: number; left: number } | null = null;
+  private readonly renamed = new Map<string, string>();
+  /** Every archive project name staged under each tenant slug: more than one = a merge. */
+  private readonly sources = new Map<string, Set<string>>();
+  private cur: { fh: fs.promises.FileHandle; size: number; left: number; dest: string; rel: string; rule: boolean; renamedFrom?: string } | null = null;
+  private readonly scanner: SecretScanner;
 
   constructor(private readonly o: SessionOptions) {
-    this.report = { mode: o.mode, imported: 0, skippedExisting: 0, refused: { path: 0, type: 0, size: 0, special: 0, duplicate: 0 }, rulesSkipped: 0, projects: [], alwaysFollow: 0, bytes: 0, samples: [] };
+    this.report = { mode: o.mode, imported: 0, skippedExisting: 0, refused: { path: 0, type: 0, size: 0, special: 0, duplicate: 0, secret: 0 }, redacted: 0, rulesSkipped: 0, projects: [], alwaysFollow: 0, bytes: 0, samples: [], renamed: [] };
     this.rawCap = o.budgetBytes + RAW_SLACK;
+    this.scanner = new SecretScanner(o.hooks?.onScan);
     this.tar = new TarReader({
       entry: (e) => this.onEntry(e),
       data: (c) => this.onData(c),
@@ -275,6 +380,8 @@ export class ImportSession {
 
   get stagingPath(): string { return this.stagingDir; }
   get rawBytes(): number { return this.raw; }
+  /** The current raw-stream cap: budget + RAW_SLACK + the (capped) allowance for skipped existing files. */
+  get rawCapBytes(): number { return this.rawCap; }
 
   /** Feeds archive bytes. Throws ImportAbort / TarError / fs errors; the caller must cleanup(). */
   async feed(chunk: Buffer): Promise<void> {
@@ -291,7 +398,8 @@ export class ImportSession {
 
   private refuse(kind: keyof ImportReport["refused"], name: string): void {
     this.report.refused[kind]++;
-    if (this.report.samples.length < 8) this.report.samples.push(printable(name));
+    // Counts only for secrets: the name of a secret-bearing file is never echoed back.
+    if (kind !== "secret" && this.report.samples.length < 8) this.report.samples.push(printable(name));
   }
 
   private async onEntry(e: TarEntry): Promise<boolean> {
@@ -313,9 +421,26 @@ export class ImportSession {
       const last = i === segs.length - 1;
       if (prev && (prev.actual !== segs.slice(0, i + 1).join("/") || last || prev.isFile)) { this.refuse("duplicate", e.name); return false; }
     }
+    // Size first: a header's claimed size must never buy raw-stream allowance (below) beyond the per-file cap.
     if (e.size > this.o.limits.maxFileBytes) { this.refuse("size", e.name); return false; }
     let newDirs = 0;
     for (let i = 0; i < segs.length - 1; i++) if (!this.canon.has(folded.slice(0, i + 1).join("/"))) newDirs++;
+    // Add never overwrites, so a file already in the tenant will be skipped at commit: skip it now, unstaged and free.
+    // Its cost is 0 (it adds nothing), and its bytes in the stream do not count against the raw cap either: re-importing
+    // the same memory near the quota is a no-op, not "Not enough space". (Created by an agent before commit instead?
+    // Then commitAdd still skips it: it was charged, never written: the safe side.)
+    if (this.o.mode === "add" && await this.existsInTenant(segs)) {
+      if (this.dirCount + newDirs > MAX_DIRS) throw new ImportAbort(413, "Too many folders", "This archive would create too many folders, so nothing was imported.");
+      for (let i = 0; i < segs.length; i++) this.canon.set(folded.slice(0, i + 1).join("/"), { actual: segs.slice(0, i + 1).join("/"), isFile: i === segs.length - 1 });
+      this.dirCount += newDirs;
+      // e.size <= maxFileBytes here; the total relief is capped at HARD_IMPORT_CAP, so the stream stays bounded.
+      const add = Math.min(tarSpan(e.size), (this.o.reliefCapBytes ?? HARD_IMPORT_CAP) - this.relief);
+      this.relief += add;
+      this.rawCap += add;
+      this.report.skippedExisting++;
+      this.noteProject(segs, v.renamedFrom);
+      return false;
+    }
     if (this.dirCount + newDirs > MAX_DIRS) throw new ImportAbort(413, "Too many folders", "This archive would create too many folders, so nothing was imported.");
     const cost = blocks(e.size) + newDirs * DISK_BLOCK;
     if (this.cost + cost > this.o.budgetBytes) {
@@ -330,7 +455,8 @@ export class ImportSession {
     await this.o.hooks?.beforeOpen?.(dest);
     let fh: fs.promises.FileHandle;
     try {
-      fh = await fs.promises.open(dest, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
+      // O_RDWR: once complete, the file is read back and (if it holds a secret) rewritten through this same handle.
+      fh = await fs.promises.open(dest, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
     } catch (err) {
       if (code(err) === "EEXIST" || code(err) === "EISDIR" || code(err) === "ENOTDIR") { this.refuse("duplicate", e.name); return false; }
       throw err;
@@ -350,10 +476,19 @@ export class ImportSession {
     for (let i = 0; i < segs.length; i++) this.canon.set(folded.slice(0, i + 1).join("/"), { actual: segs.slice(0, i + 1).join("/"), isFile: i === segs.length - 1 });
     this.cost += cost;
     this.dirCount += newDirs;
-    this.cur = { fh, size: e.size, left: e.size };
+    this.cur = { fh, size: e.size, left: e.size, dest, rel: segs.join("/"), rule: v.rule === true, ...(v.renamedFrom !== undefined ? { renamedFrom: v.renamedFrom } : {}) };
     this.staged.push(segs.join("/"));
-    if (segs[0] === "projects") this.projects.add(segs[1]);
     return true;
+  }
+
+  /** Add mode: does anything (file, directory or link) already sit at this path of the tenant? Never follows the last segment. */
+  private async existsInTenant(segs: string[]): Promise<boolean> {
+    try {
+      await fs.promises.lstat(path.join(tenantRoot(this.o.dataDir, this.o.uid), ...segs));
+      return true;
+    } catch {
+      return false; // absent (or unreadable): it will be staged and charged, and commitAdd decides
+    }
   }
 
   private async checkStagingParent(parent: string): Promise<void> {
@@ -375,11 +510,89 @@ export class ImportSession {
 
   private async onFileEnd(): Promise<void> {
     const c = this.cur;
-    this.cur = null;
     if (!c) return;
-    await c.fh.close();
+    let size: number;
+    try {
+      size = await this.screenSecrets(c);
+    } finally {
+      this.cur = null;
+      await c.fh.close().catch(() => undefined);
+    }
+    if (size < 0) { await this.unstage(c); return; } // refused: counted, unstaged, removed
     this.report.imported++;
-    this.report.bytes += c.size;
+    this.report.bytes += size;
+    // Counted only once the file passed the secret scan (a refused file names no project and no rename).
+    this.noteProject(c.rel.split("/"), c.renamedFrom);
+  }
+
+  /** A file of projects/<slug>/ that is imported or skipped as already present: its project, and its rename (if any). */
+  private noteProject(segs: string[], renamedFrom: string | undefined): void {
+    if (segs[0] !== "projects") return;
+    this.projects.add(segs[1]);
+    const from = renamedFrom ?? segs[1];
+    if (renamedFrom !== undefined) this.renamed.set(from, segs[1]);
+    const set = this.sources.get(segs[1]) ?? new Set<string>();
+    set.add(from);
+    this.sources.set(segs[1], set);
+  }
+
+  /**
+   * B3 — the secret scan of one complete staged file, through its still-open handle (no path is
+   * resolved again). Returns the size it keeps in staging, or -1 when it must be refused: a
+   * rule file that holds a secret, or any error while reading or scanning it (fail-closed).
+   * A redaction rewrites the file in place and charges its new size; ImportAbort when that
+   * pushes the import past the quota (the whole import stops, as on any quota overrun).
+   */
+  private async screenSecrets(c: { fh: fs.promises.FileHandle; size: number; dest: string; rel: string; rule: boolean }): Promise<number> {
+    let content: string;
+    let redactions: number;
+    try {
+      await this.o.hooks?.beforeScan?.(c.dest);
+      const buf = Buffer.alloc(c.size);
+      let off = 0;
+      while (off < c.size) {
+        const { bytesRead } = await c.fh.read(buf, off, c.size - off, off);
+        if (bytesRead === 0) throw new Error("staged file shorter than declared");
+        off += bytesRead;
+      }
+      const r = await this.scanner.scan(decodeTextFile(buf), scrubFormat(c.rel));
+      content = r.content;
+      redactions = r.redactedCount;
+    } catch {
+      return -1;
+    }
+    if (redactions === 0) return c.size; // clean: the staged bytes stay exactly as they arrived
+    if (c.rule) return -1; // a rule is loaded verbatim into every agent: refuse it, never import a redacted guess
+    const out = Buffer.from(content, "utf8");
+    this.cost += blocks(out.length) - blocks(c.size);
+    if (this.cost > this.o.budgetBytes) {
+      throw new ImportAbort(413, "Not enough space", "This memory does not fit in your storage quota, so nothing was imported. Free some space, or use \"replace\" if you want the archive to take the place of what is there.");
+    }
+    await c.fh.truncate(0);
+    let off = 0;
+    while (off < out.length) {
+      const { bytesWritten } = await c.fh.write(out, off, out.length - off, off);
+      off += bytesWritten;
+    }
+    this.report.redacted++;
+    return out.length;
+  }
+
+  /** Takes a refused staged file back out of the import. Its blocks are returned to the budget. */
+  private async unstage(c: { size: number; dest: string; rel: string }): Promise<void> {
+    this.report.refused.secret++;
+    this.cost -= blocks(c.size);
+    const i = this.staged.lastIndexOf(c.rel);
+    if (i >= 0) this.staged.splice(i, 1);
+    try {
+      const real = await fs.promises.realpath(c.dest);
+      if (!inside(real, this.stagingReal)) throw new Error("staged file moved outside staging");
+      await fs.promises.unlink(real);
+    } catch (err) {
+      // "replace" renames the whole staging tree into the tenant: a refused file that is
+      // still there would go in with it. Stop the import instead (fail-closed).
+      if (code(err) !== "ENOENT") throw new ImportAbort(500, "Could not import", "A file could not be checked safely, so nothing was imported.");
+    }
   }
 
   /** Remove the staging directory and any open file. Safe to call twice; never throws. */
@@ -387,18 +600,30 @@ export class ImportSession {
     const c = this.cur;
     this.cur = null;
     await c?.fh.close().catch(() => undefined);
+    await this.scanner.close();
     if (this.stagingDir) await fs.promises.rm(this.stagingDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   // ---- commit ------------------------------------------------------------------------
 
   async commit(): Promise<ImportReport> {
-    if (this.staged.length === 0) {
+    if (this.staged.length === 0 && this.report.skippedExisting === 0) {
+      const r = this.report.rulesSkipped;
+      const x = this.report.refused;
+      const other = x.size + x.path + x.duplicate + x.special + x.secret; // "type" = not a memory file at all
+      if (r > 0) {
+        const rules = `${r} always-follow rule ${r === 1 ? "file" : "files"}`;
+        const box = `skipped because "Also import always-follow rules" was not ticked`;
+        throw new ImportAbort(422, "Nothing to import", other === 0
+          ? `The only memory files in this archive are ${rules}, and they were ${box}. Nothing was changed. To import them, tick that box and upload the archive again.`
+          : `This archive has ${rules}, ${box}, and ${other} other ${other === 1 ? "file was" : "files were"} left out (too large, unsafe path, link, duplicate or secret). Nothing was changed. To import the rules, tick that box and upload the archive again.`);
+      }
       throw new ImportAbort(422, "Nothing to import", "No file in this archive is part of an AgentRecall memory (projects/<name>/… and the awareness, identity and insight files), so nothing was changed.");
     }
     this.report.projects = [...this.projects].sort();
+    this.report.renamed = [...this.renamed].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([from, to]) => ({ from: printable(from), to, merged: (this.sources.get(to)?.size ?? 0) > 1 }));
     if (this.o.mode === "replace") await this.commitReplace();
-    else await this.commitAdd();
+    else if (this.staged.length > 0) await this.commitAdd();
     this.report.alwaysFollow = await countAlwaysFollow(tenantRoot(this.o.dataDir, this.o.uid));
     return this.report;
   }

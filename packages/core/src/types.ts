@@ -5,12 +5,13 @@
 import * as path from "node:path";
 import * as os from "node:os";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { PROJECT_SLUG_RE } from "./storage/sanitize.js";
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-export const VERSION = "3.6.0";
+export const VERSION = "3.6.1";
 
 // ---------------------------------------------------------------------------
 // Root directory (configurable at runtime for SDK usage)
@@ -149,7 +150,7 @@ export function credentialKeyOf(ref: unknown): string | undefined {
 const _tenantScope = new AsyncLocalStorage<TenantContext>();
 let _strictTenantMode = false;
 const TENANT_SID_RE = /^[a-f0-9-]{6,64}$/;
-const TENANT_PROJECT_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const TENANT_PROJECT_RE = PROJECT_SLUG_RE; // the one shared grammar (storage/sanitize.ts)
 const REVIEW_URL_MAX = 200;
 
 /** A plain http(s) URL, printable ASCII only, no credentials: it is printed inside agent-facing text. */

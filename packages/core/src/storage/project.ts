@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { getLegacyRoot, getTenantContext, isTenantScoped } from "../types.js";
 import { projectsRootDir, UNCLAIMED_PROJECT, isUnclaimedProject, isUserScopeProject } from "./paths.js";
+import { normalizeProjectSlug, PROJECT_SLUG_MAX_BYTES, PROJECT_SLUG_ONE_ONLY, PROJECT_SLUG_RE, projectSlugSuggestion } from "./sanitize.js";
 import { bookkeep, inReadScope } from "./deferred-bookkeeping.js";
 import type { ProjectInfo } from "../types.js";
 
@@ -41,42 +42,74 @@ const SLUG_DENY_LIST = new Set([
   "auto",
 ]);
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** What a caller may type: case and "." are allowed here (the directory is normalized on write). */
+const SLUG_CHARSET_RE = /^[A-Za-z0-9._-]+$/;
+
 /**
- * Validate whether a string is a legitimate project slug.
- *
- * Returns `false` for:
- *  - UUIDs (8-4-4-4-12 hex)
- *  - `.md` suffix
- *  - `_` prefix (internal / archive dirs)
- *  - Generic words on the deny-list
- *  - Path traversal artifacts (`..`, `/`, `\`)
- *  - Strings without any letter
+ * The slug rules, as a table (class-not-instance: a new rule is a new row).
+ * `shape` rules are about spelling only — a name failing nothing else still
+ * has a well-defined normalized slug; `identity` rules mean "not a project".
+ * Deny-list and UUID rows also look at the NORMALIZED form, so "auto-" /
+ * "phase_1" cannot slip past as the directory "auto" / "phase-1".
+ * B1 (2026-11-27) added the two shape rows: list strings ("a b c") and >64-byte
+ * names used to pass and became 95-char dirs + cwd-allowlist entries.
+ */
+type SlugRule = readonly [problem: string, kind: "shape" | "identity", fails: (raw: string, norm: () => string) => boolean];
+const SLUG_RULES: readonly SlugRule[] = [
+  ["empty", "identity", (s) => !s],
+  ["charset: only letters, digits, '.', '_' and '-' (no spaces or lists)", "shape", (s) => !SLUG_CHARSET_RE.test(s)],
+  [`longer than ${PROJECT_SLUG_MAX_BYTES} bytes`, "shape", (s) => Buffer.byteLength(s, "utf-8") > PROJECT_SLUG_MAX_BYTES],
+  ["UUID", "identity", (s, n) => UUID_RE.test(s) || UUID_RE.test(n())],
+  [".md suffix", "identity", (s) => /\.md$/i.test(s)],
+  ["_ prefix (reserved)", "identity", (s) => s.startsWith("_")],
+  [". prefix (hidden)", "identity", (s) => s.startsWith(".")],
+  ["path traversal", "identity", (s) => s.includes("..") || s.includes("/") || s.includes("\\")],
+  ["reserved word", "identity", (s, n) => SLUG_DENY_LIST.has(s.toLowerCase()) || SLUG_DENY_LIST.has(n())],
+  ["no letter", "identity", (s) => !/[a-zA-Z]/.test(s)],
+];
+
+function failingSlugRules(slug: string): SlugRule[] {
+  const s = typeof slug === "string" ? slug : "";
+  let norm: string | undefined;
+  const n = (): string => (norm ??= normalizeProjectSlug(s));
+  return SLUG_RULES.filter(([, , fails]) => fails(s, n));
+}
+
+/** The first slug rule `slug` breaks, or null when it is a valid project slug. */
+export function projectSlugProblem(slug: string): string | null {
+  return failingSlugRules(slug)[0]?.[0] ?? null;
+}
+
+/**
+ * Validate whether a string is a legitimate project slug (see SLUG_RULES):
+ * at most PROJECT_SLUG_MAX_BYTES of `[A-Za-z0-9._-]`, at least one letter, not a
+ * UUID, not `*.md`, not `_`/`.`-prefixed, no traversal, not a reserved word —
+ * and its normalized form (the directory name) is not reserved either.
+ * Invariant (property-tested): valid ⇒ `normalizeProjectSlug(slug)` matches
+ * PROJECT_SLUG_RE and is itself valid.
  */
 export function isValidProjectSlug(slug: string): boolean {
-  if (!slug) return false;
+  return failingSlugRules(slug).length === 0;
+}
 
-  // Reject UUIDs (8-4-4-4-12 hex pattern)
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug)) return false;
-
-  // Reject .md suffix
-  if (slug.endsWith(".md")) return false;
-
-  // Reject _ prefix (internal/archive dirs)
-  if (slug.startsWith("_")) return false;
-
-  // Reject . prefix (hidden dirs like .DS_Store, .aam)
-  if (slug.startsWith(".")) return false;
-
-  // Reject deny-listed generic words
-  if (SLUG_DENY_LIST.has(slug.toLowerCase())) return false;
-
-  // Reject path traversal artifacts
-  if (slug.includes("..") || slug.includes("/") || slug.includes("\\")) return false;
-
-  // Must contain at least one letter
-  if (!/[a-zA-Z]/.test(slug)) return false;
-
-  return true;
+/**
+ * THE mapping from an auto-DETECTED name (cwd basename, git remote, env var,
+ * transcript cwd, working-memory cwd) to a project slug — every detector uses
+ * this one helper (review MEDIUM-2, fix round 1), so "My App" means `my-app`
+ * on every path (MCP, hook-end, orphan rescue, the live continuity line):
+ *   - a valid slug → itself (unchanged, case kept);
+ *   - breaks ONLY `shape` rules (spaces, non-ASCII, >64 bytes) → its normalized
+ *     slug, the same directory the pre-B1 sanitizer created for it;
+ *   - breaks an `identity` rule (UUID, *.md, _/. prefix, reserved, no letter) → null.
+ * Explicit slugs never go through this: they are rejected (resolveProject).
+ */
+export function slugForDetectedName(name: string): string | null {
+  const failing = failingSlugRules(name);
+  if (failing.length === 0) return name;
+  if (failing.some(([, kind]) => kind !== "shape")) return null;
+  const n = normalizeProjectSlug(name);
+  return isValidProjectSlug(n) ? n : null;
 }
 
 /**
@@ -353,7 +386,7 @@ export async function resolveProject(project: string | undefined): Promise<strin
     );
   }
 
-  // Hosted: one spelling per project. Hosted slugs are lowercase-only (TENANT_SLUG_RE, the server's PROJECT_RE,
+  // Hosted: one spelling per project. Hosted slugs are lowercase-only (PROJECT_SLUG_RE, the server's PROJECT_RE,
   // TenantContext.lastProject), but an explicit argument used to pass through with its own case, so
   // "AgentRecall-X" and "agentrecall-x" became two directories on the case-sensitive server, and the mixed-case one
   // was invisible to tenantProjectSlugs (routing, /review). Fold case here, before any path use; refuse anything
@@ -381,11 +414,12 @@ export async function resolveProject(project: string | undefined): Promise<strin
       await stageFailedResolution("detect-failed", null);
       return UNCLAIMED_PROJECT;
     }
-    if (!isValidProjectSlug(detected)) {
+    const slug = slugForDetectedName(detected);
+    if (slug === null) {
       await stageFailedResolution(`invalid-detected:${detected}`, detected);
       return UNCLAIMED_PROJECT;
     }
-    return detected;
+    return slug;
   }
 
   // Explicit slug: validate before allowing new directory creation
@@ -399,10 +433,23 @@ export async function resolveProject(project: string | undefined): Promise<strin
     // corrections (projects/user/corrections exists) and resolve to a nested slug.
     const directChild = rel !== "" && !path.isAbsolute(rel) && rel !== ".." && !/[\\/]/.test(rel);
     if (!directChild || !fs.existsSync(projectDir)) {
+      // review LOW (fix round 1): still a rejection, but when the name only
+      // breaks shape rules and its normalized project already exists, say so.
+      const suggested = slugForDetectedName(project);
+      let hint = "";
+      try {
+        // The suggested slug's OWN dir only — never one reached through legacy-spelling
+        // resolution (a list string normalizes onto the 96-char junk dir's slug; re-review
+        // MEDIUM, fix round 2).
+        if (suggested !== null && fs.existsSync(path.join(projectsRootDir(), suggested))) hint = ` Use "${suggested}".`;
+      } catch {
+        // a hint is best-effort; the rejection below must still happen
+      }
       throw new Error(
-        `Invalid project slug "${project}". Slugs must contain at least one letter ` +
-        `and cannot be UUIDs, end with .md, start with _, or be a reserved word ` +
-        `(${[...SLUG_DENY_LIST].join(", ")}).`
+        `Invalid project slug "${project}" (${projectSlugProblem(project)}). Slugs are at most ` +
+        `${PROJECT_SLUG_MAX_BYTES} bytes of letters, digits, "_" or "-", contain at least one letter, ` +
+        `and cannot be UUIDs, end with .md, start with _ or ., or be a reserved word ` +
+        `(${[...SLUG_DENY_LIST].join(", ")}). Pass exactly one project slug (a list of projects is not a slug).${hint}`
       );
     }
     // Existing dir — allow resolution for backward compat but skip allowlist registration
@@ -445,22 +492,23 @@ export async function resolveProject(project: string | undefined): Promise<strin
 export type RoutedBy = "explicit" | "context" | "last_project" | "recency" | "default" | "none";
 export interface ProjectRoute { slug: string; routed_by: RoutedBy }
 
-/** Hosted project slug shape (the server's PROJECT_RE); a tenant directory not matching it is never a routing target. */
-const TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /**
  * The hosted spelling of an explicit project argument: trimmed and lowercased. Empty (after trimming) stays empty,
  * which resolveProject treats as "auto". Throws, with the slug the caller probably meant, when the folded value is
  * still not a hosted slug — never maps it silently, so two different names can never merge into one project.
+ * The shape is the one shared PROJECT_SLUG_RE (storage/sanitize.ts); the explicit-slug rules of isValidProjectSlug
+ * (deny-list, UUIDs, at least one letter) still run after it in resolveProject.
  */
 export function canonicalTenantSlug(project: string): string {
   if (typeof project !== "string") throw new Error("Invalid project slug: a project must be a string, or \"auto\".");
   const folded = project.trim().toLowerCase();
-  if (folded === "" || folded === "auto" || TENANT_SLUG_RE.test(folded)) return folded;
-  const suggestion = folded.replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|-+$/g, "").slice(0, 64);
+  if (folded === "" || folded === "auto" || PROJECT_SLUG_RE.test(folded)) return folded;
+  // The hint comes from the one normalizer, and never for a list or a name it would have to truncate (slug re-review).
+  const suggestion = projectSlugSuggestion(folded);
   throw new Error(
-    `Invalid project slug "${project.slice(0, 100)}" for the hosted server: use 1-64 lowercase letters, digits, ` +
-    `"-" or "_", starting with a letter or digit` + (suggestion && TENANT_SLUG_RE.test(suggestion) ? ` (for example "${suggestion}")` : "") +
-    `, or pass "auto".`,
+    `Invalid project slug "${project.slice(0, 100)}" for the hosted server: use 1-${PROJECT_SLUG_MAX_BYTES} lowercase letters, digits, ` +
+    `"-" or "_", starting with a letter or digit` + (suggestion !== null ? ` (for example "${suggestion}")` : "") +
+    `, or pass "auto". ${PROJECT_SLUG_ONE_ONLY}.`,
   );
 }
 
@@ -484,13 +532,17 @@ export function significantWords(text: string): Set<string> {
   return out;
 }
 
-/** The tenant's own project slugs on disk (valid hosted slugs only, `_`-namespace excluded). Never throws. */
+/**
+ * The tenant's own project slugs on disk (valid hosted slugs only, `_`-namespace excluded). Never throws.
+ * Hosted slug shape = the one shared PROJECT_SLUG_RE (storage/sanitize.ts, also the server's PROJECT_RE); a tenant
+ * directory not matching it (a legacy AgentRecall / foo.md / >64-byte name) is never a routing target.
+ */
 export function tenantProjectSlugs(): string[] {
   try {
     const dir = projectsRootDir();
     if (!fs.existsSync(dir)) return [];
     return fs.readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && TENANT_SLUG_RE.test(e.name) && isValidProjectSlug(e.name))
+      .filter((e) => e.isDirectory() && PROJECT_SLUG_RE.test(e.name) && isValidProjectSlug(e.name))
       .map((e) => e.name)
       .sort()
       .slice(0, ROUTE_SCAN_MAX);

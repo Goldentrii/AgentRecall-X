@@ -77,13 +77,21 @@ import { randomBytes } from "node:crypto";
 export function scrubPromptInjection(s: string): string {
   try {
     return s
+      // Invisible characters FIRST (follow-up R3): stripping a null byte or a
+      // bidi control AFTER the tag rules would rebuild a working tag out of
+      // `<system\0-reminder>` or `<|im_\0start|>`.
+      .replace(/[‪-‮⁦-⁩]/g, "") // bidi override chars
+      .replace(/\0/g, "") // null bytes
       .replace(
-        /<\/?\s*(system[-_]?(reminder|prompt|message|instruction)|important|critical)\b[^>]*>/gi,
+        // Only the tag OPENER is neutralised (fix round 2, re-review HIGH): the
+        // round-1 attribute grammar left `<system-reminder x=">…` and
+        // `<important src="https://x">` intact. The opener never touches a quote
+        // or a backslash, so it is JSON-safe by construction; a bare tag
+        // (`<system-reminder>`, `</important>`, `< /important>`) also takes its `>`.
+        /<\s{0,64}\/?\s{0,64}(system[-_]?(reminder|prompt|message|instruction)|important|critical)\b(?:\s{0,64}>)?/gi,
         "[stripped tag]",
       )
-      .replace(/<\|im_(start|end)\|>/gi, "[stripped]")
-      .replace(/[‪-‮⁦-⁩]/g, "") // bidi override chars
-      .replace(/\0/g, ""); // null bytes
+      .replace(/<\|im_(start|end)\|>/gi, "[stripped]");
   } catch {
     return s;
   }
@@ -112,23 +120,58 @@ export function scrubPromptInjection(s: string): string {
 // apply the isSecretLikeValue false-positive filter (digit required, ISO
 // dates / pure numbers / placeholders skipped). The pre-3.5.2 blanket
 // exemption ("high false-positive rate") no longer holds with that filter.
+// BOUNDED QUANTIFIERS ONLY in every scrub row (round 2, measured): V8 throws
+// "Maximum call stack size exceeded" when an unbounded `{n,}` / `*` runs over
+// a multi-MB stretch of its own alphabet, and the fail-closed scrubbers then
+// refuse or stub a legit file. Token-like values are capped at 4096 chars,
+// PEM bodies at 16384, base64 runs at 65536 (scanned in aligned pieces).
+// archive-secret-scrub.test.mjs feeds an 8 MB run to every row family.
 const SECRET_CONTENT_PATTERNS: ReadonlyArray<{ re: RegExp; label: string }> = [
-  { re: /\bAKIA[0-9A-Z]{16,}\b/g,          label: "AWS access key" },
-  { re: /\bghp_[A-Za-z0-9_]{20,}\b/g,      label: "GitHub PAT (ghp_)" },
-  { re: /\bgho_[A-Za-z0-9_]{20,}\b/g,      label: "GitHub OAuth token (gho_)" },
-  { re: /\bghs_[A-Za-z0-9_]{20,}\b/g,      label: "GitHub app token (ghs_)" },
-  { re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, label: "GitHub fine-grained PAT (github_pat_)" },
-  { re: /\bghr_[A-Za-z0-9]{20,}\b/g,       label: "GitHub refresh token (ghr_)" },
-  { re: /\bsk-[A-Za-z0-9\-_]{20,}\b/g,     label: "OpenAI/Anthropic secret key (sk-)" },
-  { re: /\bxoxb-[A-Za-z0-9\-]{20,}\b/g,    label: "Slack bot token (xoxb-)" },
-  { re: /\bxoxp-[A-Za-z0-9\-]{20,}\b/g,    label: "Slack user token (xoxp-)" },
-  { re: /\bxox[as]-[A-Za-z0-9\-]{10,}\b/g, label: "Slack app/legacy token (xoxa-/xoxs-)" },
-  { re: /\bglpat-[A-Za-z0-9\-_]{16,}\b/g,  label: "GitLab PAT (glpat-)" },
-  { re: /\bnpm_[A-Za-z0-9]{20,}\b/g,        label: "npm registry token" },
-  { re: /_authToken=[^\s"'\r\n]{8,}/g,       label: "npm _authToken (.npmrc)" },
+  // AKIA = long-term IAM user key, ASIA = temporary STS session key (B2, 2026-11-27).
+  { re: /\b(?:AKIA|ASIA)[0-9A-Z]{16,4096}\b/g, label: "AWS access key" },
+  { re: /\bghp_[A-Za-z0-9_]{20,4096}\b/g,      label: "GitHub PAT (ghp_)" },
+  { re: /\bgho_[A-Za-z0-9_]{20,4096}\b/g,      label: "GitHub OAuth token (gho_)" },
+  { re: /\bghs_[A-Za-z0-9_]{20,4096}\b/g,      label: "GitHub app token (ghs_)" },
+  { re: /\bgithub_pat_[A-Za-z0-9_]{20,4096}\b/g, label: "GitHub fine-grained PAT (github_pat_)" },
+  { re: /\bghr_[A-Za-z0-9]{20,4096}\b/g,       label: "GitHub refresh token (ghr_)" },
+  { re: /\bsk-[A-Za-z0-9\-_]{20,4096}\b/g,     label: "OpenAI/Anthropic secret key (sk-)" },
+  { re: /\bxoxb-[A-Za-z0-9\-]{20,4096}\b/g,    label: "Slack bot token (xoxb-)" },
+  { re: /\bxoxp-[A-Za-z0-9\-]{20,4096}\b/g,    label: "Slack user token (xoxp-)" },
+  { re: /\bxox[as]-[A-Za-z0-9\-]{10,4096}\b/g, label: "Slack app/legacy token (xoxa-/xoxs-)" },
+  { re: /\bglpat-[A-Za-z0-9\-_]{16,4096}\b/g,  label: "GitLab PAT (glpat-)" },
+  { re: /\bnpm_[A-Za-z0-9]{20,4096}\b/g,        label: "npm registry token" },
+  { re: /_authToken=[^\s"'\\\r\n]{8,4096}/g,     label: "npm _authToken (.npmrc)" },
+  // Supabase keys — merged from hygiene.ts's detection table (B2) so the
+  // write-time scrub and the hygiene audit agree on what a secret is.
+  { re: /\bsb_secret_[A-Za-z0-9_-]{16,4096}/g,  label: "Supabase secret key (sb_secret_)" },
+  { re: /\bsbp_[a-f0-9]{40}\b/g,            label: "Supabase access token (sbp_)" },
+  // Bare JWT (header.payload.signature, both JSON parts base64url "eyJ…").
+  // The lookbehind lets a match START only at the beginning of a base64url
+  // run, so "eyJ-eyJ-eyJ-…" cannot restart the O(n) segment scan at every
+  // "eyJ" (that would be quadratic); `.` is outside the segment class, so
+  // each segment ends deterministically.
+  { re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,16384}\.eyJ[A-Za-z0-9_-]{8,16384}\.[A-Za-z0-9_-]{8,16384}/g, label: "JWT" },
   {
-    re: /-----BEGIN\s+(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?(?:PRIVATE KEY|CERTIFICATE)-----[\s\S]*?-----END\s+(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?(?:PRIVATE KEY|CERTIFICATE)-----/g,
+    // Body scan stops at the NEXT "-----BEGIN" (B2 regex-safety fix): the
+    // former `[\s\S]*?` let every BEGIN lazily scan to the end of the input
+    // when no END followed — quadratic on a run of BEGIN markers (raw
+    // archive dumps are byte-sliced, so unterminated keys are realistic).
+    // "Proc-Type:"/"DEK-Info:" headers of encrypted PEMs still pass (a dash
+    // is only refused when it starts another BEGIN marker). A raw `"` ends
+    // the body too: a PEM never contains one, and on serialised JSON it is a
+    // string delimiter the match must not cross (W2 review HIGH).
+    re: /-----BEGIN\s{1,64}(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?(?:PRIVATE KEY|CERTIFICATE)-----(?:[^-"]|-(?!----BEGIN)){0,16384}?-----END\s{1,64}(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?(?:PRIVATE KEY|CERTIFICATE)-----/g,
     label: "PEM private key/certificate block",
+  },
+  {
+    // A PRIVATE KEY whose END marker was cut off (raw archive dumps are a
+    // byte-sliced head + tail, so a key can straddle the cut). Runs after the
+    // full-block rule, so any BEGIN still present here is unterminated. Body
+    // = base64 chars, real line breaks and JSON-escaped \n / \r; spaces end
+    // it, so prose after a truncated key is not swallowed. `\` is outside the
+    // class (no alternation ambiguity) and the run is bounded → linear.
+    re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:\\[nr]|[\r\n]|[A-Za-z0-9+/=]){16,16384}/g,
+    label: "PEM private key (unterminated)",
   },
 ];
 
@@ -188,6 +231,33 @@ function isSecretLikeValue(value: string): boolean {
   return true;
 }
 
+/**
+ * The secret-ish KEY-NAME vocabulary, shared by the KV text rule below and
+ * the structural JSON walk (scrubJsonlSecrets): one list, so a JSON object
+ * key and a `KEY=value` line are judged by the same words.
+ */
+const SECRET_KEY_WORDS = String.raw`secret|token|passwd|password|api[_-]?key|private[_-]?key|access[_-]?key`;
+const SECRET_KEY_NAME_RE = new RegExp(`(?:${SECRET_KEY_WORDS})`, "i");
+
+/**
+ * Prose-password value filter (B2): like isSecretLikeValue but a pure number
+ * IS kept as a secret here ("密码是 482913" is a PIN, not a count) — the
+ * prose context ("password is …") already carries the evidence. Still needs a
+ * digit (digit-free values are prose: "the password is required").
+ */
+function isProsePasswordValue(value: string): boolean {
+  if (/^[\[$<*]/.test(value)) return false;
+  if (/^https?:\/\//i.test(value)) return false;
+  if (!/\d/.test(value)) return false;
+  if (/^\d{4}-\d{2}-\d{2}/.test(value)) return false;
+  // Descriptions, not passwords (fix round 1): "base64-encoded", "sha256-hashed",
+  // length rules ("8-16位", "6到20位", "12 characters"), "至少8位".
+  if (/^[a-z]+\d*-[a-z]+(?:ed|ing)$/i.test(value)) return false;
+  if (/^\d+\s*(?:[-~～到至]\s*\d+)?\s*(?:位|个字符|字符|chars?\b|characters?\b)/i.test(value)) return false;
+  if (/^(?:至少|最少|最多|不少于|不超过|长度)/.test(value)) return false;
+  return true;
+}
+
 const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
   {
     // URL-embedded credentials: scheme://user:pass@host — the WHOLE userinfo
@@ -199,7 +269,9 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
     // gets this label even inside KEY=value lines (KV exempts http(s) URLs).
     // decide() skips an already-redacted userinfo so the fixpoint loop
     // converges instead of counting the same placeholder every round.
-    re: /\b([a-z][a-z0-9+.-]{1,30}:\/\/)([^/\s:@]{1,64}):([^@\s/]{1,128})@/gi,
+    // User/password exclude `"` and `\` (W2 review HIGH): on serialised JSON
+    // the match must stay inside one string value and never end mid-escape.
+    re: /\b([a-z][a-z0-9+.-]{1,30}:\/\/)([^/\s:@"\\]{1,64}):([^@\s/"\\]{1,128})@/gi,
     label: "URL-embedded credential",
     decide: (_m, groups) => {
       const user = groups[1] ?? "";
@@ -218,20 +290,66 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
     // {0,64} bounds it, and no real key name runs longer. Value must be on
     // the same line ([ \t], not \s — a YAML key with a nested block must not
     // swallow the next line).
-    re: /((?:secret|token|passwd|password|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_-]{0,64}["']?[ \t]*[:=][ \t]*)("([^"\r\n]{8,})"|'([^'\r\n]{8,})'|[^\s"',;]{8,})/gi,
+    //
+    // B2 (2026-11-27): JSON-ESCAPED quotes are accepted too — `\"API_KEY\":
+    // \"…\"` is how a KV looks inside a JSONL transcript line (a tool result
+    // that itself printed JSON), and a byte-sliced partial line can't be
+    // parsed back first. The key side takes up to 4 quote/backslash chars as
+    // ONE class (`["'\\]{0,4}`: same per-step cost as the old `["']?` on the
+    // suffix backtrack — measured); on the value side the escaped
+    // alternative comes FIRST and its inner class excludes `\` and `"`, so
+    // every alternative ends deterministically (linear; see the escaped-KV
+    // bait in archive-secret-scrub.test.mjs).
+    //
+    // JSON-SAFE (W2 review HIGH, fix round 1): text-scrubbing SERIALISED JSON
+    // must leave valid JSON. So an escaped quote is `\"` or `\\\"` (an odd
+    // backslash run — `\\"` is an escaped backslash + a real delimiter); a
+    // quoted value's inner part consumes complete escape pairs (`\.`), so it
+    // ends on the real closing quote; the unquoted value never takes a `\`
+    // (it would end mid-escape) nor a bracket (after a JSON key it would eat
+    // the closing `}`/`]`); and a quoted value is replaced INSIDE its
+    // quotes (`"api_key": "[REDACTED:secret-value]"` stays a JSON string).
+    re: new RegExp(
+      String.raw`((?:${SECRET_KEY_WORDS})[A-Za-z0-9_-]{0,64}["'\\]{0,4}[ \t]{0,64}[:=][ \t]{0,64})` +
+        String.raw`((?:\\\\)?\\"([^"\\\r\n]{8,4096})(?:\\\\)?\\"|"((?:[^"\\\r\n]|\\.){8,4096})"|'((?:[^'"\\\r\n]|\\.){8,4096})'|[^\s"',;\\{}[\]]{8,4096})`,
+      "gi",
+    ),
     label: "secret-named key/value assignment",
     decide: (_m, groups) => {
       const keyAndSep = groups[0] ?? "";
-      const value = groups[2] ?? groups[3] ?? groups[1] ?? "";
-      return isSecretLikeValue(value) ? `${keyAndSep}[REDACTED:secret-value]` : null;
+      const whole = groups[1] ?? "";
+      const value = groups[2] ?? groups[3] ?? groups[4] ?? whole;
+      // A quoted "value" that starts with JSON structure is the gap between two
+      // JSON strings (`["password=",[1,2],"x"]`), not a value (fix round 2).
+      if ((groups[2] ?? groups[3] ?? groups[4]) !== undefined && /^\s*[,:\]}]/.test(value)) return null;
+      if (!isSecretLikeValue(value)) return null;
+      if (groups[2] !== undefined) {
+        const open = /^(?:\\\\)?\\"/.exec(whole)?.[0] ?? "";
+        const close = /(?:\\\\)?\\"$/.exec(whole)?.[0] ?? "";
+        return `${keyAndSep}${open}[REDACTED:secret-value]${close}`;
+      }
+      if (groups[3] !== undefined) return `${keyAndSep}"[REDACTED:secret-value]"`;
+      if (groups[4] !== undefined) return `${keyAndSep}'[REDACTED:secret-value]'`;
+      return `${keyAndSep}[REDACTED:secret-value]`;
     },
+  },
+  {
+    // Prose passwords (B2, owner-approved incl. 密码 with a digit filter):
+    // "the password is X1…", "password was: …", "密码是 Ab3…", "口令：…". The
+    // KV rule above needs `:`/`=` right after the key; this needs the prose
+    // verb. Bounded whitespace keeps it linear. "password reset flow" has no
+    // verb; "the password is required" has no digit → both untouched. The
+    // value never takes a `\` (JSON-safe: it must not end mid-escape).
+    re: /((?:\b(?:password|passwd|passphrase)[ \t]{1,4}(?:is|was):?[ \t]{1,4}|(?:密码|口令)[ \t]{0,4}(?:是|为|為|:|：)[ \t]{0,4})["'“‘]?)([^\s"'“”‘’,;，。；、\\]{6,4096})/gi,
+    label: "prose password",
+    decide: (_m, groups) => (isProsePasswordValue(groups[1] ?? "") ? `${groups[0] ?? ""}[REDACTED:secret-value]` : null),
   },
   {
     // AWS secret access key in PROSE form ("aws secret access key: wJalr…"):
     // spaces inside the key name defeat the KV rule above, so match the exact
     // 40-char base64 value after an aws-secret-ish phrase. The env form
     // (AWS_SECRET_ACCESS_KEY=…) is already covered by the KV rule.
-    re: /((?:aws[_ -]?)?secret[_ -]?(?:access[_ -]?)?key\b["']?[^\S\r\n]*[:=][^\S\r\n]*["']?)([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
+    re: /((?:aws[_ -]?)?secret[_ -]?(?:access[_ -]?)?key\b["']?[^\S\r\n]{0,64}[:=][^\S\r\n]{0,64}["']?)([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
     label: "AWS secret access key",
     decide: (_m, groups) => `${groups[0] ?? ""}[REDACTED:secret-value]`,
   },
@@ -243,7 +361,7 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
     // entropy floor (e.g. 12-char hex) previously leaked. Same
     // isSecretLikeValue filter as the KV rule (digit required, ISO dates /
     // pure numbers / placeholders skipped).
-    re: /(\bauthorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token)?[ \t]*)([A-Za-z0-9\-._~+/=]{8,512})/gi,
+    re: /(\bauthorization["']?[ \t]{0,64}[:=][ \t]{0,64}["']?(?:bearer|basic|token)?[ \t]{0,64})([A-Za-z0-9\-._~+/=]{8,512})/gi,
     label: "Authorization header credential",
     decide: (_m, groups) => {
       const value = groups[1] ?? "";
@@ -255,7 +373,7 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
     // pasted request logs). "basic" is NOT matched bare — too common as an
     // English word; it only counts under an authorization key (rule above).
     // The digit filter keeps prose ("bearer of good news") out.
-    re: /(\bbearer[ \t]+)([A-Za-z0-9\-._~+/=]{8,512})/gi,
+    re: /(\bbearer[ \t]{1,64})([A-Za-z0-9\-._~+/=]{8,512})/gi,
     label: "bearer token",
     decide: (_m, groups) => {
       const value = groups[1] ?? "";
@@ -266,10 +384,82 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
     // Slack incoming-webhook URLs are bearer credentials (review 2026-10-16
     // MEDIUM-3): the KV rule exempts https URLs and `/` splits the entropy
     // candidate, so the path leaked. Redact everything after /services/.
-    re: /(\bhooks\.slack\.com\/services\/)[A-Za-z0-9/_-]{8,}/g,
+    re: /(\bhooks\.slack\.com\/services\/)[A-Za-z0-9/_-]{8,4096}/g,
     label: "Slack webhook URL",
     decide: (_m, groups) => `${groups[0] ?? ""}[REDACTED:secret-value]`,
   },
+];
+
+/**
+ * Decoded base64 is judged as TEXT only when it reads as text: valid UTF-8
+ * with (almost) no replacement or control characters. A base64 image or any
+ * binary blob fails this immediately, so it is never scanned (and never
+ * redacted); misaligned decodes of real text fail it too.
+ */
+function decodedText(buf: Buffer): string | null {
+  const text = buf.toString("utf8");
+  let bad = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0xfffd || c === 0x7f || (c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d)) bad++;
+  }
+  return bad <= Math.max(2, text.length * 0.05) ? text : null;
+}
+
+/**
+ * Base64-EMBEDDED secrets (B2): `base64 ~/.aws/credentials` output, a
+ * base64'd .env pasted into a chat. STRUCTURAL, one layer only: a base64 run
+ * (≥ 24 chars, standard alphabet) is decoded at the 4 possible alignments; if
+ * a decode reads as text AND that text trips the prefix/value tables above,
+ * the whole run is redacted. Never recursive (the decoded scan does not
+ * include this row). Plain base64 images, git SHAs and UUIDs stay untouched:
+ * binary decodes are not text, and a hex/UUID decode is binary garbage.
+ * Leftmost matching already starts every match at the beginning of a run
+ * (a run ≥ 24 matches from its first char, and the greedy class consumes it
+ * whole), so no lookbehind is needed — and without one V8 scans ~5x faster.
+ * A run is matched in pieces of at most 65536 chars (round 2): an unbounded
+ * `{24,}` overflowed V8's regex stack on a multi-MB run (one long base64
+ * data-URI), which made the fail-closed scrubbers refuse the whole file.
+ * 65536 is a multiple of 4, so every following piece stays base64-aligned;
+ * a secret straddling a piece boundary is a documented false negative.
+ * Cost control (measured on the regex-safety fixtures): each alignment is
+ * first judged on a 4 KB sample, so a binary blob (an image, a long letter
+ * run) is rejected without decoding it in full; and once alignment 0 reads
+ * as text the run is aligned, so the other three are not tried.
+ */
+const B64_SAMPLE_CHARS = 4096;
+
+function base64RunHidesSecret(run: string): boolean {
+  for (let off = 0; off < 4 && run.length - off >= 24; off++) {
+    const chunk = run.slice(off);
+    if (chunk.length > B64_SAMPLE_CHARS && decodedText(Buffer.from(chunk.slice(0, B64_SAMPLE_CHARS), "base64")) === null) continue;
+    const text = decodedText(Buffer.from(chunk, "base64"));
+    if (text === null) continue;
+    return (
+      applyContentPatterns(text, SECRET_CONTENT_PATTERNS).redactedCount > 0 ||
+      applyContentPatterns(text, SECRET_VALUE_PATTERNS).redactedCount > 0
+    );
+  }
+  return false;
+}
+
+const BASE64_EMBEDDED_PATTERN: ContentPattern = {
+  re: /[A-Za-z0-9+/]{24,65536}={0,2}/g,
+  label: "base64-embedded secret",
+  decide: (m) => (base64RunHidesSecret(m.replace(/=+$/, "")) ? "[REDACTED:base64-secret]" : null),
+};
+
+/**
+ * The LOCAL secret tables, in order — the one list every secret scrub
+ * (scrubSecretContent / scrubForCloud / scrubForExport / scrubJsonlSecrets /
+ * scrubSecretsStrict) runs. Extending detection = a new row in one of these,
+ * never a new code path. The base64 row runs LAST so context rules have
+ * already claimed what they recognise.
+ */
+const LOCAL_SECRET_TABLES: ReadonlyArray<ReadonlyArray<ContentPattern>> = [
+  SECRET_CONTENT_PATTERNS,
+  SECRET_VALUE_PATTERNS,
+  [BASE64_EMBEDDED_PATTERN],
 ];
 
 /**
@@ -327,16 +517,62 @@ function isHighEntropyToken(tok: string): boolean {
 function applyEntropyScrub(content: string): SecretScanResult {
   let redactedCount = 0;
   ENTROPY_CANDIDATE.lastIndex = 0;
-  const result = content.replace(ENTROPY_CANDIDATE, (m) => {
+  const result = content.replace(ENTROPY_CANDIDATE, (m: string, offset: number, whole: string) => {
     if (!isHighEntropyToken(m)) return m;
     redactedCount++;
-    return "[REDACTED:high-entropy]";
+    return keepEscapeTail("[REDACTED:high-entropy]", m, offset, whole);
   });
   return {
     content: result,
     redactedCount,
     labels: redactedCount > 0 ? ["high-entropy token"] : [],
   };
+}
+
+const isHexCode = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+
+/** Is the character at `pos` escaped, i.e. preceded by an ODD run of backslashes? */
+function escapedAt(whole: string, pos: number): boolean {
+  let n = 0;
+  for (let i = pos - 1; i >= 0 && whole.charCodeAt(i) === 92; i--) n++;
+  return n % 2 === 1;
+}
+
+/**
+ * JSON-SAFE replacement start (W2 review HIGH, fix round 1). Scrubbers also
+ * run over SERIALISED JSON, where a match may begin on the letter of an escape
+ * (`\npm_…` is "\n" + "pm_…", `\u0041…`): replacing from there would leave a
+ * lone `\` or a cut `\uXX` — invalid JSON. Returns how many leading chars of
+ * the match belong to an escape that started before it (they must be kept).
+ * One rule for every row: no row has to know about JSON.
+ */
+function escapeTailLength(match: string, offset: number, whole: string): number {
+  if (escapedAt(whole, offset)) {
+    if (match[0] !== "u") return 1;
+    let k = 1;
+    while (k < 5 && k < match.length && isHexCode(match.charCodeAt(k))) k++;
+    return k;
+  }
+  // Inside \uXXXX: 0–3 hex digits of the escape lie before the match.
+  for (let c = 0; c <= 3; c++) {
+    const u = offset - 1 - c;
+    if (u < 1) break;
+    if (c > 0 && !isHexCode(whole.charCodeAt(offset - c))) break;
+    if (whole[u] === "u" && escapedAt(whole, u)) {
+      let k = 0;
+      while (k < 4 - c && k < match.length && isHexCode(match.charCodeAt(k))) k++;
+      return k;
+    }
+  }
+  return 0;
+}
+
+/** Prefix the replacement with the escape tail the match started in, unless it already keeps it. */
+function keepEscapeTail(replacement: string, match: string, offset: number, whole: string): string {
+  const keep = escapeTailLength(match, offset, whole);
+  if (keep === 0) return replacement;
+  const tail = match.slice(0, keep);
+  return replacement.startsWith(tail) ? replacement : tail + replacement;
 }
 
 /** THROWING core — run a pattern table. Callers wrap for fail-open behavior. */
@@ -354,16 +590,18 @@ function applyContentPatterns(
     let found = 0;
     result = result.replace(p.re, (...args) => {
       const m = args[0] as string;
+      // args = (match, ...captures, offset, whole) — no named groups used.
+      const offset = args[args.length - 2] as number;
+      const whole = args[args.length - 1] as string;
       if (!p.decide) {
         found++;
-        return REDACTED_PLACEHOLDER;
+        return keepEscapeTail(REDACTED_PLACEHOLDER, m, offset, whole);
       }
-      // args = (match, ...captures, offset, whole) — no named groups used.
       const groups = args.slice(1, args.length - 2) as Array<string | undefined>;
       const replacement = p.decide(m, groups);
       if (replacement === null) return m; // filtered false positive — keep
       found++;
-      return replacement;
+      return keepEscapeTail(replacement, m, offset, whole);
     });
     if (found > 0) {
       redactedCount += found;
@@ -386,13 +624,16 @@ function applyContentPatterns(
  * their evidence is structural, not statistical.
  */
 function applySecretScrub(content: string): SecretScanResult {
-  const a = applyContentPatterns(content, SECRET_CONTENT_PATTERNS);
-  const b = applyContentPatterns(a.content, SECRET_VALUE_PATTERNS);
-  return {
-    content: b.content,
-    redactedCount: a.redactedCount + b.redactedCount,
-    labels: [...a.labels, ...b.labels],
-  };
+  let current = content;
+  let redactedCount = 0;
+  const labels: string[] = [];
+  for (const table of LOCAL_SECRET_TABLES) {
+    const r = applyContentPatterns(current, table);
+    current = r.content;
+    redactedCount += r.redactedCount;
+    labels.push(...r.labels);
+  }
+  return { content: current, redactedCount, labels };
 }
 
 /**
@@ -412,6 +653,208 @@ export function scrubSecretContent(content: string): SecretScanResult {
     // Never throw — return original content on error.
     return { content, redactedCount: 0, labels: [] };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Layer 2d — STRUCTURED secret scrub for JSON / JSONL (B2, 2026-11-27)
+//
+// A raw transcript dump is JSONL (one JSON record per line) whose first and
+// last lines may be cut mid-record (readHeadTail byte-slices head + tail).
+// Scrubbing the TEXT of a JSON line can break it (a quoted KV value is
+// replaced without its quotes), so a line that parses is scrubbed as DATA:
+// every string (keys included) runs the same tables, and a string value under
+// a secret-named key (SECRET_KEY_WORDS) is judged by the KV policy — the key
+// context a text regex would have seen. A changed line is re-serialized; an
+// unchanged line keeps its exact bytes. Lines that do not parse (cut
+// records, plain text) are scrubbed as text, consecutive ones as one block so
+// multi-line secrets (PEM) are still seen whole.
+// ---------------------------------------------------------------------------
+
+/** Nesting beyond this falls back to scrubbing the record as text (fail-safe, never pass-through). */
+const JSON_MAX_DEPTH = 64;
+
+class JsonTooDeep extends Error {}
+
+interface ScrubAcc { count: number; labels: Set<string> }
+
+/** No row can match fewer chars than this (the shortest, a KV value, needs key + sep + 8). */
+const MIN_SCANNED_STRING = 8;
+
+function scrubStringInto(s: string, acc: ScrubAcc): string {
+  if (s.length < MIN_SCANNED_STRING) return s; // cheap: most JSON strings in a transcript are short
+  const r = applySecretScrub(s);
+  if (r.redactedCount > 0) {
+    acc.count += r.redactedCount;
+    for (const l of r.labels) acc.labels.add(l);
+  }
+  return r.content;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== "object") return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+/** THROWING — the deepRedact walk (hosted-redact.ts) applied to secrets. */
+function deepScrubSecrets(value: unknown, acc: ScrubAcc, depth: number): unknown {
+  if (typeof value === "string") return scrubStringInto(value, acc);
+  if (depth >= JSON_MAX_DEPTH) throw new JsonTooDeep();
+  if (Array.isArray(value)) return value.map((v) => deepScrubSecrets(v, acc, depth + 1));
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const key = scrubStringInto(k, acc);
+      let next = deepScrubSecrets(v, acc, depth + 1);
+      if (typeof v === "string" && next === v && SECRET_KEY_NAME_RE.test(k) && v.length >= 8 && isSecretLikeValue(v)) {
+        next = "[REDACTED:secret-value]";
+        acc.count++;
+        acc.labels.add("secret-named key/value assignment");
+      }
+      // defineProperty, not `out[key] =`: a JSON "__proto__" key must stay DATA
+      // (assignment would call the prototype setter and silently drop it).
+      Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
+  return value;
+}
+
+/** THROWING — scrub one JSON document (already parsed); null when nothing changed. */
+function scrubParsedJson(parsed: unknown, acc: ScrubAcc): { value: unknown } | null {
+  const before = acc.count;
+  const value = deepScrubSecrets(parsed, acc, 0);
+  return acc.count > before ? { value } : null;
+}
+
+function tryParseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  const t = text.trim();
+  if (!(t.startsWith("{") || t.startsWith("["))) return { ok: false };
+  try {
+    return { ok: true, value: JSON.parse(t) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** A record that cannot be scrubbed safely is replaced by this (still valid JSON). */
+const UNSCRUBBABLE_RECORD = JSON.stringify("[REDACTED:unscrubbable-record]");
+
+/**
+ * Too deep to walk: scrub the record's TEXT. The rows are JSON-safe, but if
+ * the result ever stopped parsing, a valid stub replaces it — never a broken
+ * record, never the unscrubbed one.
+ */
+function scrubTooDeepRecord(text: string, acc: ScrubAcc): string {
+  const scrubbed = scrubStringInto(text, acc);
+  if (scrubbed === text) return text;
+  try {
+    JSON.parse(scrubbed);
+    return scrubbed;
+  } catch {
+    return UNSCRUBBABLE_RECORD;
+  }
+}
+
+/** THROWING core — JSONL. */
+function applyJsonlSecretScrub(content: string): SecretScanResult {
+  const acc: ScrubAcc = { count: 0, labels: new Set() };
+  const lines = content.split("\n");
+  const out: string[] = [];
+  let textBlock: string[] = [];
+  const flushText = (): void => {
+    if (textBlock.length === 0) return;
+    out.push(scrubStringInto(textBlock.join("\n"), acc));
+    textBlock = [];
+  };
+  for (const line of lines) {
+    const parsed = tryParseJson(line);
+    if (!parsed.ok) { textBlock.push(line); continue; }
+    flushText();
+    let changed: { value: unknown } | null;
+    try {
+      changed = scrubParsedJson(parsed.value, acc);
+    } catch (err) {
+      if (!(err instanceof JsonTooDeep)) throw err;
+      out.push(scrubTooDeepRecord(line, acc));
+      continue;
+    }
+    out.push(changed ? JSON.stringify(changed.value) + (line.endsWith("\r") ? "\r" : "") : line);
+  }
+  flushText();
+  return { content: out.join("\n"), redactedCount: acc.count, labels: [...acc.labels] };
+}
+
+/**
+ * THROWING core — one JSON document (a .json file). When the whole file does
+ * not parse it is treated as JSONL (fix round 1): several stores keep NDJSON
+ * under a .json name (feedback-log.json, alignment-log.json), and scrubbing
+ * those line by line keeps every record valid.
+ */
+function applyJsonSecretScrub(content: string): SecretScanResult {
+  const parsed = tryParseJson(content);
+  if (!parsed.ok) return applyJsonlSecretScrub(content);
+  const acc: ScrubAcc = { count: 0, labels: new Set() };
+  let changed: { value: unknown } | null;
+  try {
+    changed = scrubParsedJson(parsed.value, acc);
+  } catch (err) {
+    if (!(err instanceof JsonTooDeep)) throw err;
+    const text = scrubTooDeepRecord(content, acc);
+    return { content: text, redactedCount: acc.count, labels: [...acc.labels] };
+  }
+  if (!changed) return { content, redactedCount: 0, labels: [] };
+  const trailing = content.endsWith("\n") ? "\n" : "";
+  return { content: JSON.stringify(changed.value, null, 2) + trailing, redactedCount: acc.count, labels: [...acc.labels] };
+}
+
+export type SecretScrubFormat = "jsonl" | "json" | "text";
+
+function applyFormatScrub(content: string, format: SecretScrubFormat): SecretScanResult {
+  if (format === "jsonl") return applyJsonlSecretScrub(content);
+  if (format === "json") return applyJsonSecretScrub(content);
+  return applySecretScrub(content);
+}
+
+/**
+ * scrubJsonlSecrets(content) — SECRETS ONLY (no injection, no PII, no
+ * entropy), JSONL-aware: parseable lines are scrubbed structurally and stay
+ * valid JSON, cut/plain lines are scrubbed as text. Content with nothing to
+ * redact is returned byte-identical. Idempotent. Fail-OPEN like its siblings
+ * (internal error → original content, redactedCount 0); callers that must
+ * not fail open use scrubSecretsStrict. Used by archiveSession (raw tier).
+ */
+export function scrubJsonlSecrets(content: string): SecretScanResult {
+  try {
+    return applyJsonlSecretScrub(content);
+  } catch {
+    return { content, redactedCount: 0, labels: [] };
+  }
+}
+
+/**
+ * scrubSecretsStrict(content, format) — the FAIL-CLOSED, secrets-only scrub
+ * (hosted import, raw-archive backfill). No try/catch: an internal error
+ * propagates. Post-condition (scrubForExport's fixpoint idea, secrets only):
+ * re-scan until a pass finds nothing; if one still does after MAX_ROUNDS,
+ * throw SecretScanError rather than hand back content that still trips a
+ * detector.
+ */
+export function scrubSecretsStrict(content: string, format: SecretScrubFormat = "text"): SecretScanResult {
+  const MAX_ROUNDS = 4;
+  let current = content;
+  let redactedCount = 0;
+  const labels = new Set<string>();
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const r = applyFormatScrub(current, format);
+    if (r.redactedCount === 0) return { content: current, redactedCount, labels: [...labels] };
+    current = r.content;
+    redactedCount += r.redactedCount;
+    for (const l of r.labels) labels.add(l);
+  }
+  const residue = applyFormatScrub(current, format);
+  if (residue.redactedCount === 0) return { content: current, redactedCount, labels: [...labels] };
+  throw new SecretScanError(residue.labels[0] ?? "unresolved secret scrub fixpoint");
 }
 
 // ---------------------------------------------------------------------------

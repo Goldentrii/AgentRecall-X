@@ -73,4 +73,33 @@ describe("hook-end archive (Wave 2)", () => {
 
     fs.rmSync(tDir, { recursive: true, force: true });
   });
+
+  it("B2: secrets in the transcript never reach the raw archive file on disk (hook-end e2e)", async () => {
+    const sid = "b2e2e000-2345-6789-abcd-ef0123456789";
+    const SK = "sk-" + "testE2E0a1b2c3d4e5f6g7h8i9";
+    const AKIA = "AKIA" + "TESTFAKEE2E00009";
+    const tDir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-transcript-b2-"));
+    const transcriptPath = path.join(tDir, sid + ".jsonl");
+    const lines = [
+      JSON.stringify({ type: "user", cwd: "/tmp/x", message: { content: `Please wire the client with ${SK}` } }),
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `Configured AWS ${AKIA}; parser untouched.` }] } }),
+    ];
+    fs.writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+    const payload = JSON.stringify({ transcript_path: transcriptPath, session_id: sid });
+    const { code, stderr } = await runHook(["--project", "hookend-b2", "hook-end"], payload);
+    assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
+
+    const rawDir = path.join(TEST_ROOT, "projects", "hookend-b2", "journal", "archive", "raw");
+    const files = fs.readdirSync(rawDir).filter((f) => f.endsWith(".md"));
+    assert.equal(files.length, 1, "one raw file");
+    const body = fs.readFileSync(path.join(rawDir, files[0]), "utf-8");
+    assert.ok(!body.includes(SK) && !body.includes(AKIA), "no secret on disk");
+    assert.ok(body.includes("Please wire the client with"), "the rest of the transcript is kept");
+    assert.match(body, /^secretsRedacted: 2$/m, "frontmatter records the redactions");
+    for (const l of body.split("---\n").slice(2).join("---\n").split("\n").filter((x) => x.startsWith("{"))) {
+      assert.doesNotThrow(() => JSON.parse(l), `JSONL line still parses: ${l}`);
+    }
+    fs.rmSync(tDir, { recursive: true, force: true });
+  });
 });

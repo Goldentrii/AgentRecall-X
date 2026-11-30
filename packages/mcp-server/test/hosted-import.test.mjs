@@ -261,11 +261,59 @@ describe("import — units", () => {
     for (const p of ["../x.md", "projects/../x.md", "/etc/x.md", "C:/x.md", "projects\\main\\x.md", "projects//main/x.md", "./projects/main/x.md", "projects/main/./x.md", "projects/main/x.md\0", "projects/main/\u0001.md", "projects/main/CON.md", "projects/main/nul", "projects/main/a.md.", "projects/main/a.md ", "projects/main/a:b.md", `projects/main/${"a".repeat(256)}.md`, "a/".repeat(20) + "x.md", "x".repeat(600), "projects/main/x.md/"]) {
       assert.equal(why(p), "path", JSON.stringify(p));
     }
-    for (const p of ["config.json", "telemetry/x.json", "tmp/a.md", "working-memory/a.md", "_unclaimed/s/a.md", "hook-health.json", "sync-errors.log", ".lock-x", "recent-sessions.jsonl", "embeddings/index.bin", "projects/Bad Slug/a.md", "projects/UPPER/a.md", "projects/main/a.bin", "projects/main/noext", "projects/main/.hidden.md", "projects/main/.git/x.md", "projects/x.md", "projects/main"]) {
+    for (const p of ["config.json", "telemetry/x.json", "tmp/a.md", "working-memory/a.md", "_unclaimed/s/a.md", "hook-health.json", "sync-errors.log", ".lock-x", "recent-sessions.jsonl", "embeddings/index.bin", "projects/_archived_Downloads/a.md", "projects/_x/a.md", "projects/main/a.bin", "projects/main/noext", "projects/main/.hidden.md", "projects/main/.git/x.md", "projects/x.md", "projects/main"]) {
       assert.equal(why(p), "type", p);
     }
+    // B3: the raw transcript tier never leaves the machine, and secret-named paths below a project are refused.
+    for (const p of ["projects/main/journal/archive/raw/2026-01-01--abc.md", "agentrecall-gh-1/projects/main/journal/archive/raw/x.jsonl"]) {
+      assert.equal(why(p), "type", p);
+    }
+    // Narrowest rule (fix round 1, orchestrator decision): a FOLDER below the project whose name contains
+    // secrets/credentials (or a known secret folder), or a FILE whose name STARTS with credentials/secrets/tokens.
+    for (const p of ["projects/main/local-only-secrets/a.md", "projects/main/aws-Credentials/a.md", "projects/main/a/b-secrets-c/d.md", "projects/main/notes/credentials.md", "projects/main/notes/Secrets_prod.md", "projects/main/notes/tokens.json", "projects/main/notes/tokens-live.txt", "projects/main/gh/hosts.txt"]) {
+      assert.equal(why(p), "secret", p);
+    }
+    for (const p of ["projects/main/journal/2026-01-01--API-Tokens.md", "projects/main/journal/2026-01-01--rotate-credentials.md", "projects/main/notes/my-secrets.md", "projects/main/tokens/a.md", "projects/main/notes/tokenizer.md", "projects/main/journal/2026-01-01--token-budget.md"]) {
+      assert.ok(ok(p), `a memory that only MENTIONS the word is imported (content scanning covers it): ${p}`);
+    }
+    assert.ok(ok("projects/main/journal/archive/2026-01-01.md"), "the rollup archive (not raw) still imports");
+    assert.ok(ok("projects/secrets-app/journal/a.md"), "a project SLUG is not judged by the secret-name rule");
     assert.equal(classifyPath("agentrecall-a/projects/main/x.md", false, "agentrecall-b").ok, false, "a second wrapper is refused");
     assert.equal(classifyPath("projects/main/x.md", false, "agentrecall-b").ok, false, "unwrapped entry in a wrapped archive");
+  });
+
+  it("classifyPath: a non-conforming local project name is NORMALIZED to the shared grammar (and says so), not dropped", async () => {
+    const { classifyPath } = await load("tar-import.js");
+    const list96 = "agentrecall-auto-tchin-talk-novada-mcp-novada-test-engineering-pareto-loop-plywood-prismma-vault";
+    const cases = [
+      ["projects/AgentRecall/journal/2026-01-01.md", "projects/agentrecall/journal/2026-01-01.md", "AgentRecall"],
+      ["projects/Novada/palace/rooms/a/b.md", "projects/novada/palace/rooms/a/b.md", "Novada"],
+      ["projects/APQC-Process-Automation/x.md", "projects/apqc-process-automation/x.md", "APQC-Process-Automation"],
+      ["projects/acme-quarterly-notes.md/journal/x.md", "projects/acme-quarterly-notes/journal/x.md", "acme-quarterly-notes.md"],
+      [`projects/${list96}/palace/x.json`, "projects/agentrecall-auto-tchin-talk-novada-mcp-novada-test-engineering/palace/x.json", list96],
+      ["projects/Bad Slug/a.md", "projects/bad-slug/a.md", "Bad Slug"],
+      ["agentrecall-gh-1/projects/UPPER/a.md", "projects/upper/a.md", "UPPER"],
+    ];
+    for (const [raw, rel, from] of cases) {
+      const v = classifyPath(raw, false, undefined);
+      assert.equal(v.ok, true, raw);
+      assert.equal(v.rel, rel, raw);
+      assert.equal(v.renamedFrom, from, raw);
+      assert.equal(v.segs[1], rel.split("/")[1]);
+    }
+    const dir = classifyPath("projects/AgentRecall/", true, undefined);
+    assert.equal(dir.ok, true, "the directory entry on the way is accepted too");
+    assert.equal(classifyPath("projects/main/x.md", false, undefined).renamedFrom, undefined, "a conforming name is untouched");
+    assert.equal(classifyPath("projects/my_proj/x.md", false, undefined).rel, "projects/my_proj/x.md", "underscores that already conform are kept");
+    // Normalization must not mint a Windows-reserved name the raw name was not.
+    assert.equal(classifyPath("projects/con!/x.md", false, undefined).ok, false);
+  });
+
+  it("the hosted project grammar is core's one PROJECT_SLUG_RE (no local copy)", async () => {
+    const core = await import("agent-recall-core");
+    const { PROJECT_RE } = await load("tenant-paths.js");
+    assert.equal(PROJECT_RE, core.PROJECT_SLUG_RE);
+    for (const f of ["tenant-paths.ts", "trial.ts", "tar-import.ts"]) assert.ok(!readSrc(f).includes("{0,63}"), `${f} must not define its own slug regex`);
   });
 
   it("the multipart reader gives the same result however the body is cut into chunks", async () => {
@@ -384,7 +432,10 @@ describe("import — round trip, add, replace", () => {
       w("config.json", JSON.stringify({ supabase_key: "SECRET-KEY" }));
       w("telemetry/t.jsonl", "{}");
       fs.writeFileSync(path.join(store, "list.txt"), ["awareness.md", "projects/demo/journal/2026-02-02.md", "projects/demo/corrections/2026-02-02-x.json", "projects/demo/vectors.bin", "config.json", "telemetry/t.jsonl"].join("\n") + "\n");
-      const made = spawnSync("tar", ["--format=ustar", "-cf", "out.tar", "-T", "list.txt"], { cwd: store, encoding: "utf8" });
+      // B3/uid fix: force owner/group 0 the way the pack command does, so a uid > 2097151 (ustar's limit; e.g. GCP OS Login) still packs.
+      const { TAR_OWNER_FLAGS } = await load("site-pages.js");
+      const flags = /GNU tar/.test(probe.stdout) ? TAR_OWNER_FLAGS.gnu : TAR_OWNER_FLAGS.bsd;
+      const made = spawnSync("tar", ["--format=ustar", ...flags, "-cf", "out.tar", "-T", "list.txt"], { cwd: store, encoding: "utf8" });
       assert.equal(made.status, 0, made.stderr);
       const u = await env.user(5);
       const r = await u.b.upload({ csrf: u.csrf }, fs.readFileSync(path.join(store, "out.tar")));
@@ -409,6 +460,103 @@ describe("import — round trip, add, replace", () => {
       assert.ok(fs.existsSync(path.join(env.tenants("gh-11"), "projects", "main", "corrections", "2026-01-01-never-force-push.json")));
       assert.match(r.text, /left as they were/);
     } finally { await env.close(); }
+  });
+
+  // 2026-11-28 (hosted 3.6.0): re-importing the same memory failed "Not enough space" — add mode charged every
+  // archive file, also the ones that already existed and would be skipped. Only files that will be written cost quota.
+  it("add mode charges only files that will be written: an identical re-import near the quota succeeds, a new file over it still 413s", async () => {
+    const env = await startEnv({ quotaBytes: 200_000 });
+    try {
+      const u = await env.user(15);
+      const SAME = [0, 1, 2, 3].map((i) => ({ name: `projects/main/journal/2026-01-0${i + 1}.md`, data: `${i}`.repeat(40_000) }));
+      const first = await u.b.upload({ csrf: u.csrf, mode: "add" }, tarOf(SAME));
+      assert.equal(first.status, 200, first.text);
+      const tenant = env.tenants("gh-15");
+      const files = snapshot(tenant);
+      assert.equal(files.length, 4);
+      // About 80% of the quota is now used: the same archive again must still go through, as a no-op.
+      const again = await u.b.upload({ csrf: u.csrf, mode: "add" }, tarOf(SAME));
+      assert.equal(again.status, 200, again.text);
+      assert.match(again.text, /<li>4 left as they were/);
+      assert.match(again.text, /already in your memory/);
+      assert.deepEqual(snapshot(tenant), files);
+      assert.ok(stagingEmpty(env));
+      // A small genuinely new file beside them fits: 1 added, 4 left as they were.
+      const plus = await u.b.upload({ csrf: u.csrf, mode: "add" }, tarOf([...SAME, { name: "projects/main/journal/2026-02-01.md", data: "new" }]));
+      assert.equal(plus.status, 200, plus.text);
+      assert.match(plus.text, /<strong>1<\/strong> imported/);
+      assert.match(plus.text, /<li>4 left as they were/);
+      // A genuinely new file that does not fit is still refused while streaming, and nothing of it is written.
+      const over = await u.b.upload({ csrf: u.csrf, mode: "add" }, tarOf([...SAME, { name: "projects/main/journal/2026-03-01.md", data: "z".repeat(60_000) }]));
+      assert.equal(over.status, 413, over.text);
+      assert.match(over.text, /Not enough space/);
+      assert.ok(!fs.existsSync(path.join(tenant, "projects", "main", "journal", "2026-03-01.md")));
+      assert.ok(stagingEmpty(env));
+      for (let i = 0; i < 4; i++) assert.equal(fs.readFileSync(path.join(tenant, SAME[i].name), "utf8"), SAME[i].data, "existing files untouched");
+    } finally { await env.close(); }
+  });
+
+  // Review fix 1: the existing-file skip must not let a header's claimed size buy raw-stream allowance.
+  it("an existing path claiming more than the per-file cap is refused as too large, not skipped as already present", async () => {
+    const env = await startEnv({ limits: { maxFileBytes: 1000 } });
+    try {
+      const u = await env.user(16);
+      const rel = "projects/main/journal/2026-01-01.md";
+      fs.mkdirSync(path.dirname(path.join(env.tenants("gh-16"), rel)), { recursive: true });
+      fs.writeFileSync(path.join(env.tenants("gh-16"), rel), "MINE");
+      const r = await u.b.upload({ csrf: u.csrf, mode: "add" }, tarOf([{ name: rel, data: "x".repeat(5000) }, { name: "projects/main/journal/ok.md", data: "ok" }]));
+      assert.equal(r.status, 200, r.text);
+      assert.match(r.text, /too large/);
+      assert.doesNotMatch(r.text, /left as they were/);
+      assert.equal(fs.readFileSync(path.join(env.tenants("gh-16"), rel), "utf8"), "MINE");
+    } finally { await env.close(); }
+  });
+
+  it("an existing path claiming a huge size cannot stretch the raw cap: the stream is cut at budget + slack", async () => {
+    const { ImportSession, DEFAULT_IMPORT_LIMITS, RAW_SLACK } = await load("import-memory.js");
+    const dataDir = fs.mkdtempSync(path.join(root, "rawcap-"));
+    const uid = "gh-17";
+    const rel = "projects/main/journal/2026-01-01.md";
+    fs.mkdirSync(path.join(dataDir, "tenants", uid, "projects", "main", "journal"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "tenants", uid, rel), "MINE");
+    const budget = 16 * 4096;
+    const s = new ImportSession({ dataDir, uid, mode: "add", rules: true, budgetBytes: budget, limits: DEFAULT_IMPORT_LIMITS, now: Date.now });
+    await s.begin();
+    let fed = 0;
+    let err = null;
+    try {
+      await s.feed(tarOf([{ name: rel, declared: 512 * 1024 * 1024 }], { end: false }));
+      const chunk = Buffer.alloc(8 * 1024 * 1024);
+      while (fed < 160 * 1024 * 1024) { await s.feed(chunk); fed += chunk.length; }
+    } catch (e) { err = e; } finally { await s.cleanup(); }
+    assert.ok(err, `the stream must be cut, it took ${fed} bytes of a 512 MiB claim`);
+    assert.equal(err.status, 413);
+    assert.equal(err.title, "Archive too large");
+    assert.ok(fed <= budget + RAW_SLACK + 8 * 1024 * 1024, `cut near budget + slack, not after ${fed} bytes`);
+    assert.equal(s.report.skippedExisting, 0, "an over-cap entry is never counted as already present");
+  });
+
+  // Re-review follow-up: the TOTAL relief for skipped existing files stops at its cap (HARD_IMPORT_CAP by default).
+  it("the raw-cap relief for skipped existing files stops growing at its total cap", async () => {
+    const { ImportSession, DEFAULT_IMPORT_LIMITS, RAW_SLACK } = await load("import-memory.js");
+    const dataDir = fs.mkdtempSync(path.join(root, "reliefcap-"));
+    const uid = "gh-18";
+    const dir = path.join(dataDir, "tenants", uid, "projects", "main", "journal");
+    fs.mkdirSync(dir, { recursive: true });
+    const entries = [1, 2, 3, 4, 5].map((i) => ({ name: `projects/main/journal/2026-01-0${i}.md`, data: "x".repeat(1000) }));
+    for (const e of entries) fs.writeFileSync(path.join(dataDir, "tenants", uid, e.name), "MINE");
+    const span = 512 + Math.ceil(1000 / 512) * 512; // header + padded data of one 1000-byte file
+    const budget = 16 * 4096;
+    const reliefCapBytes = 2 * span + 100; // room for two files and a bit, never five
+    const s = new ImportSession({ dataDir, uid, mode: "add", rules: true, budgetBytes: budget, reliefCapBytes, limits: DEFAULT_IMPORT_LIMITS, now: Date.now });
+    await s.begin();
+    try {
+      await s.feed(tarOf(entries.slice(0, 1), { end: false }));
+      assert.equal(s.rawCapBytes, budget + RAW_SLACK + span, "one skipped file: its own span");
+      await s.feed(tarOf(entries.slice(1), { end: false }));
+      assert.equal(s.report.skippedExisting, 5);
+      assert.equal(s.rawCapBytes, budget + RAW_SLACK + reliefCapBytes, "five skipped files: the relief stops at its cap");
+    } finally { await s.cleanup(); }
   });
 
   it("replace needs the typed word REPLACE, swaps the memory, and keeps the old data in trash", async () => {
@@ -606,7 +754,7 @@ describe("import — hostile archives", () => {
     "hardlink entries": [{ name: "projects/main/hard.md", type: "1", linkname: "projects/main/journal/ok.md" }],
     "device and fifo entries": [{ name: "projects/main/dev.md", type: "3" }, { name: "projects/main/fifo.md", type: "6" }],
     "config.json at the root": [{ name: "config.json", data: JSON.stringify({ supabase_key: "k" }) }],
-    "a bad project slug": [{ name: "projects/Bad Slug/a.md", data: "x" }, { name: "projects/UP/a.md", data: "x" }, { name: "projects/-x/a.md", data: "x" }],
+    "a reserved (_-prefixed) project dir": [{ name: "projects/_archived_Downloads/a.md", data: "x" }, { name: "projects/_quarantine/a.md", data: "x" }],
     "disallowed extensions": [{ name: "projects/main/run.sh", data: "x" }, { name: "projects/main/a.bin", data: "x" }, { name: "projects/main/noext", data: "x" }, { name: "projects/main/.hidden.md", data: "x" }],
     "not-memory roots": [{ name: "telemetry/x.json", data: "x" }, { name: "tmp/x.md", data: "x" }, { name: "working-memory/x.md", data: "x" }, { name: "_unclaimed/s/x.md", data: "x" }, { name: "hook-health.json", data: "x" }, { name: "sync-errors.log", data: "x" }, { name: ".lock-1", data: "x" }, { name: "recent-sessions.jsonl", data: "x" }],
     "duplicate entries": [{ name: "projects/main/dup.md", data: "FIRST" }, { name: "projects/main/dup.md", data: "SECOND" }],
@@ -623,6 +771,55 @@ describe("import — hostile archives", () => {
       assert.match(r.text, /left out/);
     });
   }
+
+  it("non-conforming local project names are imported under their normalized slug and the page shows the mapping", async () => {
+    const entries = [
+      good1,
+      { name: "projects/AgentRecall/journal/a.md", data: "AR" },
+      { name: "projects/AgentRecall/palace/b.md", data: "AR2" },
+      { name: "projects/acme-quarterly-notes.md/journal/c.md", data: "E" },
+      { name: "projects/Bad Slug/d.md", data: "B" },
+      { name: "projects/-x/e.md", data: "X" },
+      { name: "projects/_archived_Downloads/f.md", data: "reserved" },
+    ];
+    const { r } = await check({ label: "normalize", entries, expect: importedOnly([
+      "projects/acme-quarterly-notes/journal/c.md",
+      "projects/agentrecall/journal/a.md",
+      "projects/agentrecall/palace/b.md",
+      "projects/bad-slug/d.md",
+      "projects/main/journal/ok.md",
+      "projects/x/e.md",
+    ]) });
+    assert.match(r.text, /Memory imported/);
+    assert.match(r.text, /renamed to fit/);
+    for (const [from, to] of [["AgentRecall", "agentrecall"], ["acme-quarterly-notes.md", "acme-quarterly-notes"], ["Bad Slug", "bad-slug"], ["-x", "x"]]) {
+      assert.ok(r.text.includes(`<code>${from}</code> → <code>${to}</code>`), `mapping ${from} → ${to} shown`);
+    }
+    assert.equal(r.text.split("<code>AgentRecall</code> →").length - 1, 1, "each mapping is listed once, however many files it had");
+    assert.match(r.text, /left out/, "the reserved _-prefixed dir is still left out, and counted");
+  });
+
+  it("a rename that lands on another project of the archive is reported as a MERGE (review LOW)", async () => {
+    const entries = [
+      good1,
+      { name: "projects/AgentRecall/journal/a.md", data: "upper" },
+      { name: "projects/agentrecall/journal/b.md", data: "lower" },
+      { name: "projects/foo.md/c.md", data: "md" },
+      { name: "projects/foo/d.md", data: "plain" },
+      { name: "projects/Solo/e.md", data: "solo" },
+    ];
+    const { r } = await check({ label: "merge", entries, expect: importedOnly([
+      "projects/agentrecall/journal/a.md",
+      "projects/agentrecall/journal/b.md",
+      "projects/foo/c.md",
+      "projects/foo/d.md",
+      "projects/main/journal/ok.md",
+      "projects/solo/e.md",
+    ]) });
+    assert.ok(r.text.includes("<code>AgentRecall</code> → <code>agentrecall</code> (merged with a project of that name)"), "AgentRecall merge labelled");
+    assert.ok(r.text.includes("<code>foo.md</code> → <code>foo</code> (merged with a project of that name)"), "foo.md merge labelled");
+    assert.ok(r.text.includes("<code>Solo</code> → <code>solo</code>") && !r.text.includes("<code>solo</code> (merged"), "a plain rename is not labelled a merge");
+  });
 
   it("a file over the size cap is refused and skipped", async () => {
     await check({ label: "oversize", entries: [good1, { name: "projects/main/huge.md", data: "x".repeat(5000) }], limits: { maxFileBytes: 1000 }, expect: async (r, env) => {
@@ -824,6 +1021,46 @@ describe("import — rules are opt-in, digests never", () => {
       assert.deepEqual(snapshot(env.tenants("gh-61")), ["projects/main/journal/ok.md"]);
       assert.match(r.text, /<strong>5<\/strong> always-follow rules were not imported\. Import again with the box ticked to include them\./);
       assert.match(r.text, /<strong>0<\/strong> always-follow corrections are now active/);
+    } finally { await env.close(); }
+  });
+
+  // 2026-11-28: a rules-only archive with the box unticked said the files were "not part of an AgentRecall memory".
+  it("a rules-only archive with the box off says the rules were skipped and names the checkbox (counts only)", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(63);
+      const r = await u.b.upload({ csrf: u.csrf, rules: undefined }, tarOf([
+        { name: "projects/main/corrections/2026-01-01-secret-rule-text.json", data: JSON.stringify({ severity: "p0", rule: "SYNTHETIC-RULE-BODY", active: true }) },
+        { name: "identity-card.md", data: "# SYNTHETIC-OWNER" },
+      ]));
+      assert.equal(r.status, 422, r.text);
+      assert.doesNotMatch(r.text, /not part of an AgentRecall memory|No file in this archive is part of/);
+      assert.match(r.text, /2 always-follow rule files/);
+      assert.match(r.text, /Also import always-follow rules/);
+      assert.match(r.text, /tick/);
+      assert.doesNotMatch(r.text, /SYNTHETIC-RULE-BODY|SYNTHETIC-OWNER|secret-rule-text/, "counts only, no content or names");
+      assert.ok(noMemory(env.tenants("gh-63")));
+      assert.ok(stagingEmpty(env));
+    } finally { await env.close(); }
+  });
+
+  // Review fix 3: "the only memory files are rules" must not be said when other memory files were refused.
+  it("rules skipped plus other refused memory files: the message counts both and does not say 'only'", async () => {
+    const env = await startEnv({ limits: { maxFileBytes: 1000 } });
+    try {
+      const u = await env.user(64);
+      const r = await u.b.upload({ csrf: u.csrf, rules: undefined }, tarOf([
+        { name: "projects/main/corrections/2026-01-01-r.json", data: JSON.stringify({ severity: "p0", rule: "SYNTHETIC-RULE-BODY", active: true }) },
+        { name: "projects/main/journal/huge.md", data: "x".repeat(5000) },
+        { name: "config.json", data: "{}" },
+      ]));
+      assert.equal(r.status, 422, r.text);
+      assert.doesNotMatch(r.text, /The only memory files/);
+      assert.match(r.text, /1 always-follow rule file\b/);
+      assert.match(r.text, /Also import always-follow rules/);
+      assert.match(r.text, /1 other file was left out \(too large, unsafe path, link, duplicate or secret\)/);
+      assert.doesNotMatch(r.text, /SYNTHETIC-RULE-BODY|huge\.md/, "counts only");
+      assert.ok(noMemory(env.tenants("gh-64")));
     } finally { await env.close(); }
   });
 
@@ -1244,5 +1481,262 @@ describe("import — an interrupted replace is recovered", () => {
     try {
       assert.ok(await until(() => fs.existsSync(path.join(dataDir, "tenants", "gh-82", "projects", "main", "a.md"))), "restored at start");
     } finally { server.closeAllConnections?.(); await new Promise((r) => server.close(r)); await mock.close(); }
+  });
+});
+
+// ---- B3: pack commands and secrets in content -----------------------------------------
+
+describe("import — the pack commands leave out raw transcripts and secret-named files (B3)", () => {
+  it("PACK_BASH and PACK_POWERSHELL exclude journal/archive/raw and the secret-name words, and force owner/group 0", async () => {
+    const { PACK_BASH, PACK_POWERSHELL, TAR_OWNER_FLAGS } = await load("site-pages.js");
+    for (const cmd of [PACK_BASH, PACK_POWERSHELL]) {
+      assert.match(cmd, /journal\/archive\/raw/);
+      for (const w of ["credentials", "secrets", "tokens"]) assert.ok(cmd.includes(w), `${w} excluded`);
+    }
+    assert.match(PACK_POWERSHELL, /System32\\tar\.exe/, "PowerShell prefers Windows' own bsdtar");
+    assert.match(PACK_POWERSHELL, /--force-local/, "GNU tar must not read C:\\ in -f as a remote host");
+    assert.match(PACK_POWERSHELL, /if \(\$c\) \{ exit \$c \}/, "a failed tar fails the PowerShell command");
+    assert.match(PACK_POWERSHELL, /GNU tar/, "PowerShell picks the owner flags by tar flavour too (Git's GNU tar may be first on PATH)");
+    assert.ok(PACK_BASH.includes(TAR_OWNER_FLAGS.gnu.join(" ")) && PACK_BASH.includes(TAR_OWNER_FLAGS.bsd.join(" ")), "GNU tar and bsdtar both get owner 0");
+    const ps = (xs) => xs.map((x) => `'${x}'`).join(",");
+    assert.ok(PACK_POWERSHELL.includes(ps(TAR_OWNER_FLAGS.bsd)) && PACK_POWERSHELL.includes(ps(TAR_OWNER_FLAGS.gnu)), "Windows tar (bsdtar, or Git's GNU tar) gets owner 0");
+  });
+
+  it("the bash pack command runs for any uid (incl. > 2097151) and packs only memory files", async (t) => {
+    if (process.platform === "win32") return void t.skip("the bash pack command is exercised on POSIX");
+    if (spawnSync("bash", ["-c", "true"]).status !== 0) return void t.skip("no bash");
+    if (spawnSync("tar", ["--version"]).status !== 0) return void t.skip("no tar on PATH");
+    const { PACK_BASH } = await load("site-pages.js");
+    const store = fs.mkdtempSync(path.join(root, "pstore-"));
+    const home = fs.mkdtempSync(path.join(root, "phome-"));
+    const w = (rel, content) => { fs.mkdirSync(path.dirname(path.join(store, rel)), { recursive: true }); fs.writeFileSync(path.join(store, rel), content); };
+    w("awareness.md", "# aw\n");
+    w("projects/demo/journal/2026-02-02.md", "# day\n");
+    w("projects/demo/journal/archive/2026-01.md", "# rollup\n");
+    w("projects/demo/journal/archive/raw/2026-02-02--s1.md", "raw transcript\n");
+    w("projects/demo/local-only-secrets/keys.md", "keys\n");
+    w("projects/demo/Secrets-Vault/x.md", "keys\n");
+    w("projects/demo/notes/credentials-aws.md", "creds\n");
+    w("projects/demo/notes/tokens.json", "{}");
+    w("projects/demo/notes/aws-credentials.md", "a note that mentions credentials\n");
+    w("projects/demo/journal/2026-02-02--reduce-tokens.md", "# tokens budget\n");
+    w("projects/demo/.hidden.md", "x\n");
+    w("config.json", "{}");
+    const r = spawnSync("bash", ["-c", PACK_BASH], { env: { ...process.env, HOME: home, AGENT_RECALL_ROOT: store }, encoding: "utf8" });
+    assert.equal(r.status, 0, `pack failed (uid ${process.getuid?.()}): ${r.stderr}`);
+    const tarBuf = fs.readFileSync(path.join(home, "agent-recall-memory.tar"));
+    const names = readTar(tarBuf).map((e) => e.name).sort();
+    assert.deepEqual(names, ["awareness.md", "projects/demo/journal/2026-02-02--reduce-tokens.md", "projects/demo/journal/2026-02-02.md", "projects/demo/journal/archive/2026-01.md", "projects/demo/notes/aws-credentials.md"]);
+    const { classifyPath } = await load("tar-import.js");
+    for (const n of names) assert.equal(classifyPath(n, false, undefined).ok, true, `the pack and the import agree on ${n}`);
+    const uidField = parseInt(tarBuf.subarray(108, 116).toString("latin1").replace(/\0.*$/, "").trim() || "0", 8);
+    assert.equal(uidField, 0, "owner written as 0");
+  });
+});
+
+describe("import — the PowerShell pack command (Windows)", () => {
+  it("PACK_POWERSHELL really runs and packs the same files the bash command does", async (t) => {
+    if (process.platform !== "win32") return void t.skip("PowerShell pack command is exercised on Windows");
+    const { PACK_POWERSHELL } = await load("site-pages.js");
+    const store = fs.mkdtempSync(path.join(root, "wstore-"));
+    const home = fs.mkdtempSync(path.join(root, "whome-"));
+    const w = (rel, content) => { fs.mkdirSync(path.dirname(path.join(store, rel)), { recursive: true }); fs.writeFileSync(path.join(store, rel), content); };
+    w("awareness.md", "# aw\n");
+    w("projects/demo/journal/2026-02-02.md", "# day\n");
+    w("projects/demo/journal/archive/raw/2026-02-02--s1.md", "raw transcript\n");
+    w("projects/demo/local-only-secrets/keys.md", "keys\n");
+    w("projects/demo/notes/credentials-aws.md", "creds\n");
+    w("projects/demo/notes/aws-credentials.md", "a note that mentions credentials\n");
+    w("projects/demo/.hidden.md", "x\n");
+    // Same command text; only $HOME is pointed at a temp folder so a developer's real home is never written.
+    const script = PACK_POWERSHELL.split("$HOME").join("$env:AR_TEST_HOME");
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], { env: { ...process.env, AGENT_RECALL_ROOT: store, AR_TEST_HOME: home }, encoding: "utf8" });
+    assert.equal(r.status, 0, `PowerShell pack failed: ${r.stderr}\n${r.stdout}`);
+    const names = readTar(fs.readFileSync(path.join(home, "agent-recall-memory.tar"))).map((e) => e.name).sort();
+    assert.deepEqual(names, ["awareness.md", "projects/demo/journal/2026-02-02.md", "projects/demo/notes/aws-credentials.md"]);
+  });
+});
+
+describe("import — secrets in content (B3)", () => {
+  const SK = "sk-" + "testIMP0a1b2c3d4e5f6g7h8i9";
+  const AKIA = "AKIA" + "TESTFAKEIMP00001";
+  const B64 = Buffer.from(`aws_access_key_id = ${"AKIA" + "TESTFAKEIMP00002"}\n`).toString("base64");
+  const corr = (id, rule) => JSON.stringify({ id, date: "2026-01-01", severity: "p0", project: "main", rule, context: "x", tags: [], active: true });
+
+  it("rule files with a secret are refused (box ticked), other files are redacted, raw tier and secret-named paths refused; the page shows counts only", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(71);
+      const r = await u.b.upload({ csrf: u.csrf, rules: "1" }, tarOf([
+        { name: "projects/main/corrections/2026-01-01-leak.json", data: corr("2026-01-01-leak", `call the API with ${SK}`) },
+        { name: "identity-card.md", data: `# me\nmy AWS key ${AKIA}\n` },
+        { name: "projects/main/corrections/2026-01-02-clean.json", data: corr("2026-01-02-clean", "never force push") },
+        { name: "projects/main/journal/2026-01-01.md", data: `# notes\ndeployed with ${SK} today\n` },
+        { name: "projects/main/journal/s.jsonl", data: [JSON.stringify({ type: "user", message: { content: `key ${AKIA}` } }), JSON.stringify({ a: 1 })].join("\n") + "\n" },
+        { name: "projects/main/palace/rooms/ops/blob.md", data: `blob ${B64}\n` },
+        { name: "projects/main/local-only-secrets/keys.md", data: `raw ${SK}` },
+        { name: "projects/main/journal/archive/raw/2026-01-01--x.md", data: `raw ${SK}` },
+      ]));
+      assert.equal(r.status, 200, r.text);
+      const t = env.tenants("gh-71");
+      assert.deepEqual(snapshot(t), ["projects/main/corrections/2026-01-02-clean.json", "projects/main/journal/2026-01-01.md", "projects/main/journal/s.jsonl", "projects/main/palace/rooms/ops/blob.md"]);
+      const read = (rel) => fs.readFileSync(path.join(t, rel), "utf8");
+      const md = read("projects/main/journal/2026-01-01.md");
+      assert.ok(!md.includes(SK) && md.includes("deployed with [REDACTED"), md);
+      const jl = read("projects/main/journal/s.jsonl");
+      assert.ok(!jl.includes(AKIA));
+      for (const l of jl.split("\n").filter(Boolean)) assert.doesNotThrow(() => JSON.parse(l), `JSONL line still valid: ${l}`);
+      assert.ok(!read("projects/main/palace/rooms/ops/blob.md").includes(B64), "base64-wrapped AWS key redacted");
+      assert.equal(read("projects/main/corrections/2026-01-02-clean.json"), corr("2026-01-02-clean", "never force push"), "a clean file is byte-identical");
+
+      assert.match(r.text, /<li>3 imported with secrets replaced by \[REDACTED\] placeholders<\/li>/);
+      assert.match(r.text, /3 held a secret in a rule file, have a secret-like name, or could not be checked for secrets/);
+      assert.match(r.text, /1 not part of a memory/, "the raw transcript is left out as not-a-memory");
+      assert.match(r.text, /<strong>1<\/strong> always-follow correction is now active/);
+      for (const bad of [SK, AKIA, B64, "local-only-secrets", "2026-01-01-leak"]) assert.ok(!r.text.includes(bad), `result page must not show ${bad.slice(0, 20)}`);
+      assert.ok(stagingEmpty(env));
+    } finally { await env.close(); }
+  });
+
+  it("quota is recomputed when redaction changes a file's size: a shrinking file frees room, a growing one can tip it over", async () => {
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\n" + ("MIIEowIBAAKCAQEA" + "q".repeat(48) + "\n").repeat(90) + "-----END RSA PRIVATE KEY-----";
+    const shrink = `# key\n${pem}\n`;
+    assert.ok(shrink.length > 4096 && shrink.length < 8192);
+    const next = "n".repeat(4000);
+    // 3 new folders (projects, projects/main, projects/main/journal) = 3 blocks; the shrunk file 1 block; the next file 1 block.
+    let env = await startEnv({ quotaBytes: 5 * 4096 });
+    try {
+      const u = await env.user(72);
+      const r = await u.b.upload({ csrf: u.csrf }, tarOf([{ name: "projects/main/journal/a.md", data: shrink }, { name: "projects/main/journal/b.md", data: next }]));
+      assert.equal(r.status, 200, r.text);
+      const a = fs.readFileSync(path.join(env.tenants("gh-72"), "projects/main/journal/a.md"), "utf8");
+      assert.ok(!a.includes("MIIEow") && a.length < 4096, "the key is gone and the file shrank");
+      assert.equal(fs.readFileSync(path.join(env.tenants("gh-72"), "projects/main/journal/b.md"), "utf8"), next);
+    } finally { await env.close(); }
+
+    // Exactly one block of content + 3 folders fits before redaction; the placeholder is longer than the value, so after it does not.
+    const grow = "password=Ab1cdefg\n" + "g".repeat(4096 - 18);
+    assert.equal(grow.length, 4096);
+    env = await startEnv({ quotaBytes: 4 * 4096 });
+    try {
+      const u = await env.user(73);
+      const r = await u.b.upload({ csrf: u.csrf }, tarOf([{ name: "projects/main/journal/g.md", data: grow }]));
+      assert.equal(r.status, 413, r.text);
+      assert.match(r.text, /storage quota/);
+      assert.ok(noMemory(env.tenants("gh-73")), "nothing imported");
+      assert.ok(stagingEmpty(env));
+    } finally { await env.close(); }
+  });
+
+  it("a large file is scanned in the worker thread (not on the event loop) and still redacted; small ones inline", async () => {
+    const modes = [];
+    const env = await startEnv({ hooks: { onScan: (mode, chars) => modes.push([mode, chars]) } });
+    try {
+      const u = await env.user(75);
+      const big = "# long session notes\n" + "the deploy went fine today and nothing else happened.\n".repeat(4000) + `final key ${SK}\n`;
+      assert.ok(big.length > 64 * 1024);
+      const r = await u.b.upload({ csrf: u.csrf }, tarOf([{ name: "projects/main/journal/big.md", data: big }, { name: "projects/main/journal/small.md", data: `small ${AKIA}` }]));
+      assert.equal(r.status, 200, r.text);
+      const t = env.tenants("gh-75");
+      const bigOut = fs.readFileSync(path.join(t, "projects/main/journal/big.md"), "utf8");
+      assert.ok(!bigOut.includes(SK) && bigOut.includes("final key [REDACTED"), "the worker redacted the large file");
+      assert.ok(!fs.readFileSync(path.join(t, "projects/main/journal/small.md"), "utf8").includes(AKIA));
+      assert.deepEqual(modes.map(([m]) => m).sort(), ["inline", "worker"]);
+      assert.match(r.text, /<li>2 imported with secrets replaced/);
+      assert.ok(stagingEmpty(env));
+    } finally { await env.close(); }
+  });
+
+  it("if the secret scan fails, the file is refused (fail-closed) and the rest still imports", async () => {
+    const env = await startEnv({ hooks: { beforeScan: async (abs) => { if (abs.endsWith("boom.md")) throw new Error("scanner down"); } } });
+    try {
+      const u = await env.user(74);
+      const r = await u.b.upload({ csrf: u.csrf }, tarOf([{ name: "projects/main/journal/ok.md", data: "fine" }, { name: "projects/main/journal/boom.md", data: "cannot be checked" }]));
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(snapshot(env.tenants("gh-74")), ["projects/main/journal/ok.md"]);
+      assert.match(r.text, /1 held a secret in a rule file, have a secret-like name, or could not be checked for secrets/);
+      assert.ok(stagingEmpty(env));
+    } finally { await env.close(); }
+  });
+
+  it("v3.6 user/** rule files with a secret are refused too (habits, records, ledgers, _pending); clean ones import", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(76);
+      const clean = JSON.stringify({ severity: "p0", rule: "user-wide rule: answer briefly", active: true });
+      const r = await u.b.upload({ csrf: u.csrf, rules: "1" }, tarOf([
+        { name: "user", type: "5" },
+        { name: "user/corrections", type: "5" },
+        { name: "user/corrections/_pending", type: "5" },
+        { name: "user/habits.json", data: JSON.stringify({ habits: [{ do: `always export OPENAI_API_KEY=${SK}` }] }) },
+        { name: "user/corrections/2026-01-01-leak.json", data: JSON.stringify({ severity: "p0", rule: `use ${AKIA} for deploys`, active: true }) },
+        { name: "user/corrections/_outcomes.jsonl", data: JSON.stringify({ id: "x", note: `key ${SK}` }) + "\n" },
+        { name: "user/corrections/_pending/p.json", data: JSON.stringify({ rule: `blob ${B64}` }) },
+        { name: "user/corrections/_index.md", data: `# index\n- the password is X1userfake9\n` },
+        { name: "user/corrections/2026-01-02-clean.json", data: clean },
+      ]));
+      assert.equal(r.status, 200, r.text);
+      const t = env.tenants("gh-76");
+      assert.deepEqual(snapshot(t), ["user/corrections/2026-01-02-clean.json"], "only the clean user-scope rule file is imported");
+      assert.equal(fs.readFileSync(path.join(t, "user/corrections/2026-01-02-clean.json"), "utf8"), clean, "byte-identical");
+      assert.match(r.text, /5 held a secret in a rule file, have a secret-like name, or could not be checked for secrets/);
+      for (const bad of [SK, AKIA, B64, "X1userfake9", "2026-01-01-leak"]) assert.ok(!r.text.includes(bad), `result page must not show ${bad.slice(0, 20)}`);
+      assert.ok(stagingEmpty(env));
+    } finally { await env.close(); }
+  });
+});
+
+// Integration (L1 slug rename × L2 secret scan × L4 skip-existing / rules-only message), 2026-11-28.
+describe("import — lanes together: renames, secret refusals, skipped files, the rules-only message", () => {
+  const SK = "sk-" + "testINTEG0a1b2c3d4e5f6g7h8";
+
+  it("a renamed project whose only file is refused as a secret is neither listed as renamed nor imported", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(401);
+      const r = await u.b.upload({ csrf: u.csrf, rules: "1" }, tarOf([
+        { name: "projects/main/journal/ok.md", data: "ok" },
+        { name: "projects/Leaky/corrections/2026-01-01-r.json", data: JSON.stringify({ id: "2026-01-01-r", date: "2026-01-01", severity: "p0", project: "leaky", rule: `use ${SK}`, context: "x", tags: [], active: true }) },
+      ]));
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(snapshot(env.tenants("gh-401")), ["projects/main/journal/ok.md"]);
+      assert.doesNotMatch(r.text, /renamed to fit/, "the refused file's project rename is not reported");
+      assert.ok(!r.text.includes("Leaky") && !r.text.includes(SK));
+    } finally { await env.close(); }
+  });
+
+  it("re-importing a renamed project whose files already exist still shows the mapping (add mode)", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(402);
+      const rel = "projects/agentrecall/journal/a.md";
+      fs.mkdirSync(path.dirname(path.join(env.tenants("gh-402"), rel)), { recursive: true });
+      fs.writeFileSync(path.join(env.tenants("gh-402"), rel), "MINE");
+      const r = await u.b.upload({ csrf: u.csrf, mode: "add" }, tarOf([
+        { name: "projects/AgentRecall/journal/a.md", data: "THEIRS" },
+        { name: "projects/main/journal/ok.md", data: "ok" },
+      ]));
+      assert.equal(r.status, 200, r.text);
+      assert.equal(fs.readFileSync(path.join(env.tenants("gh-402"), rel), "utf8"), "MINE");
+      assert.ok(r.text.includes("<code>AgentRecall</code> → <code>agentrecall</code>"), "mapping shown for the skipped project");
+    } finally { await env.close(); }
+  });
+
+  it("rules skipped plus a secret-named file: the message does not say the rules were the only memory files", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(403);
+      const r = await u.b.upload({ csrf: u.csrf, rules: undefined }, tarOf([
+        { name: "projects/main/corrections/2026-01-01-r.json", data: JSON.stringify({ severity: "p0", rule: "SYNTHETIC-RULE-BODY", active: true }) },
+        { name: "projects/main/tokens.json", data: "{}" },
+      ]));
+      assert.equal(r.status, 422, r.text);
+      assert.doesNotMatch(r.text, /The only memory files/);
+      assert.match(r.text, /1 always-follow rule file\b/);
+      assert.match(r.text, /1 other file was left out/);
+      assert.doesNotMatch(r.text, /tokens\.json|SYNTHETIC-RULE-BODY/, "counts only");
+      assert.ok(noMemory(env.tenants("gh-403")));
+    } finally { await env.close(); }
   });
 });

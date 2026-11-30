@@ -9,15 +9,20 @@
  *       journaling, and session_end outcome recording stay ON in both arms —
  *       we A/B the injection EFFECT, not the capture pipeline.
  *
- *       OFF-arm semantics (orchestrator ruling 2026-07-03): "this agent has no
- *       correction memory today". ALL correction-derived surfaces are absent or
- *       empty in an OFF payload:
- *         corrections → [] · watch_for → [] · predicted_risks → absent ·
- *         blind_spots → [] · mirror_available → absent · alignment → null ·
+ *       OFF-arm semantics (orchestrator ruling 2026-07-03, amended by the owner
+ *       2026-11-28): "this agent has no advisory correction memory today". The
+ *       P0 HARD RULES are never suppressed (a hard rule is not an experiment
+ *       variable): they stay in `corrections`, count in injected_count, and are
+ *       recorded as "retrieved" like in ON. Every other correction-derived
+ *       surface is absent or empty in an OFF payload:
+ *         advisory_rules / rules_more / habits / pending_corrections → absent ·
+ *         watch_for → [] · predicted_risks → absent · blind_spots → [] ·
+ *         mirror_available → absent · alignment → null ·
  *         recognition.person → absent (tendencies derive from blind spots).
- *       Additionally NO "retrieved" outcomes are recorded in OFF sessions —
+ *       NO "retrieved" outcome is recorded for the P1s the OFF arm suppresses —
  *       recording retrieval for rules the agent never saw would corrupt the
- *       precision KPI and the experiment itself.
+ *       precision KPI. The experiment therefore measures the P1/advisory and
+ *       KPI surfaces; P0s are in both arms.
  *
  *       Insights, rooms, and captures (journal lineage) are intentionally NOT
  *       manipulated in v1 and stay in BOTH arms: v1 measures corrections only.
@@ -82,11 +87,11 @@ export interface ABLedgerRow {
    * of prior arm rows for this project before this session was appended.
    */
   session_key: string;
-  /** Number of corrections that were actually injected (0 for OFF arm) */
+  /** Number of corrections actually injected (OFF arm: the P0 hard rules it still shows) */
   injected_count: number;
   /**
    * Approximate token cost of the corrections section
-   * (JSON.stringify(corrections).length / 4, rounded). 0 for OFF arm.
+   * (JSON.stringify(corrections).length / 4, rounded). OFF arm: the P0s' cost.
    */
   payload_tokens: number;
 }

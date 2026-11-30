@@ -274,7 +274,7 @@ Five tools ship by default, locally and hosted. Each description is written for 
 
 | Tool | Call it | What it does |
 |---|---|---|
-| `session_start` | First, before acting | Default `mode: "cards"` loads the owner identity card, the HARD RULES and the project state card, nothing else; `mode: "full"` adds insights, continuity, rooms, captures and `watch_for` warnings |
+| `session_start` | First, before acting | Default `mode: "cards"` loads the owner identity card, the HARD RULES and the project state card, nothing else; `mode: "full"` adds insights, continuity, rooms, captures and `watch_for` warnings. `format: "hook"` returns it as Claude Code hook JSON for a `type: "mcp_tool"` hook ([hosted server doc](docs/hosted-server.md#claude-code-load-the-briefing-with-a-hook)) |
 | `remember` | The moment something is decided | Saves one fact; auto-routes to journal / palace room / awareness |
 | `recall` | Whenever past context would help | Ranked search across every store (RRF), with `useful` feedback that re-weights future ranking |
 | `check` | When corrected, and before risky or irreversible actions | Records a correction (`human_correction: {rule, why, applies_when}`; staged for approval on the hosted server). With `action_description`, matches the plan against known corrections and returns `verdict: "blocked"` when one overrides it |

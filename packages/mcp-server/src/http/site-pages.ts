@@ -14,6 +14,7 @@
 import type { LearningCurveResult, RuleHealthSummary } from "agent-recall-core";
 import type { TrialState } from "./trial.js";
 import { createHash } from "node:crypto";
+import { SECRET_DIR_NAMES, SECRET_FOLDER_WORDS, SECRET_NAME_WORDS } from "agent-recall-core";
 import { esc } from "./oauth-pages.js";
 import { SITE_TOKENS } from "./site-theme.js";
 import { ROOT_FILES } from "./tar-import.js";
@@ -328,11 +329,40 @@ export function localAgentPrompt(): string {
 const ROOT_LIST = ROOT_FILES.join(" ");
 const PACK_NAME = "agent-recall-memory.tar";
 
-/** bash / zsh: only memory files (root files that exist + projects/**.{md,json,jsonl,txt}, no dotfiles), POSIX ustar. */
+/**
+ * Owner/group written into the archive as 0. ustar stores ids in 7 octal digits (max
+ * 2097151): GNU tar and bsdtar both REFUSE to pack for a user above that (GCP OS Login,
+ * LDAP/AD users: e.g. uid 3000000000), and the import never uses ownership anyway.
+ * GNU tar spells it --owner/--group; bsdtar (macOS, Windows) has --uid/--gid since 2010.
+ */
+export const TAR_OWNER_FLAGS = {
+  gnu: ["--owner=0", "--group=0", "--numeric-owner"],
+  bsd: ["--uid", "0", "--gid", "0"],
+} as const;
+
+/**
+ * What a pack never takes from a project — the same rule as classifyPath / core isSecretMemoryPath:
+ * the raw transcript tier; a folder whose name contains SECRET_FOLDER_WORDS or is a known secret
+ * folder; a file whose name STARTS with SECRET_NAME_WORDS + `.`/`_`/`-`. (Dot paths are already out.)
+ */
+const RAW_TIER = "journal/archive/raw";
+/** Secret-holding folder names; the dot ones (.ssh, .aws, …) are already excluded with every dotfile. */
+const SECRET_DIRS = SECRET_DIR_NAMES.filter((d) => !d.startsWith("."));
+const FIND_SECRET_EXCLUDES = [
+  ...SECRET_FOLDER_WORDS.map((w) => `-not -ipath 'projects/*/*${w}*/*'`),
+  ...SECRET_DIRS.map((d) => `-not -path 'projects/*/${d}/*'`),
+  ...SECRET_NAME_WORDS.flatMap((w) => [".", "_", "-"].map((sep) => `-not -iname '${w}${sep}*'`)),
+].join(" ");
+const PS_SECRET_RE =
+  `^projects/[^/]+/(${RAW_TIER}/|(.*/)?((${SECRET_DIRS.join("|")})/|[^/]*(${SECRET_FOLDER_WORDS.join("|")})[^/]*/)|(.*/)?(${SECRET_NAME_WORDS.join("|")})([._-][^/]*)?$)`;
+const psArray = (xs: readonly string[]): string => `@(${xs.map((x) => `'${x}'`).join(",")})`;
+
+/** bash / zsh: only memory files (root files that exist + projects/**.{md,json,jsonl,txt}, no dotfiles, no raw transcripts, no secret-named paths), POSIX ustar, owner 0. */
 export const PACK_BASH =
   `cd "\${AGENT_RECALL_ROOT:-$HOME/.agent-recall}" && { ls -1 ${ROOT_LIST} 2>/dev/null; ` +
-  `find projects -type f \\( -iname '*.md' -o -iname '*.json' -o -iname '*.jsonl' -o -iname '*.txt' \\) -not -path '*/.*' 2>/dev/null; } ` +
-  `| tar --format=ustar -cf "$HOME/${PACK_NAME}" -T -`;
+  `find projects -type f \\( -iname '*.md' -o -iname '*.json' -o -iname '*.jsonl' -o -iname '*.txt' \\) -not -path '*/.*' ` +
+  `-not -path 'projects/*/${RAW_TIER}/*' ${FIND_SECRET_EXCLUDES} 2>/dev/null; } ` +
+  `| tar --format=ustar $(tar --version 2>/dev/null | grep -q 'GNU tar' && echo ${TAR_OWNER_FLAGS.gnu.join(" ")} || echo ${TAR_OWNER_FLAGS.bsd.join(" ")}) -cf "$HOME/${PACK_NAME}" -T -`;
 
 /** PowerShell 5.1+/7 with the Windows system tar (bsdtar). */
 export const PACK_POWERSHELL = [
@@ -340,11 +370,18 @@ export const PACK_POWERSHELL = [
   `Push-Location -LiteralPath $r`,
   `$n = (Get-Location).ProviderPath.TrimEnd('\\').Length + 1`,
   `$f = @(@(${ROOT_FILES.map((x) => `'${x}'`).join(",")}) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })`,
-  `$f += @(Get-ChildItem projects -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.md','.json','.jsonl','.txt' } | ForEach-Object { $_.FullName.Substring($n).Replace('\\','/') } | Where-Object { -not $_.Contains('/.') })`,
+  `$f += @(Get-ChildItem projects -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.md','.json','.jsonl','.txt' } | ForEach-Object { $_.FullName.Substring($n).Replace('\\','/') } | Where-Object { -not $_.Contains('/.') -and $_ -notmatch '${PS_SECRET_RE}' })`,
   `$l = Join-Path $env:TEMP 'agent-recall-files.txt'`,
   `[IO.File]::WriteAllLines($l, [string[]]$f)`,
-  `tar --format=ustar -cf (Join-Path $HOME '${PACK_NAME}') -T $l`,
+  // Windows' own tar is bsdtar, but Git's GNU tar can come first on PATH: pick the owner flags by flavour, as bash does.
+  // Prefer Windows' own bsdtar: Git's GNU tar can come first on PATH, and GNU tar reads "C:\\…" in -f as a remote host
+  // unless --force-local is given. A failed tar must fail the command (Pop-Location would otherwise exit 0).
+  `$t = Join-Path $env:SystemRoot 'System32\\tar.exe'; if (-not (Test-Path -LiteralPath $t)) { $t = 'tar' }`,
+  `$o = if ((& $t --version) -match 'GNU tar') { ${psArray(TAR_OWNER_FLAGS.gnu)} + @('--force-local') } else { ${psArray(TAR_OWNER_FLAGS.bsd)} }`,
+  `& $t --format=ustar @o -cf (Join-Path $HOME '${PACK_NAME}') -T $l`,
+  `$c = $LASTEXITCODE`,
   `Pop-Location`,
+  `if ($c) { exit $c }`,
 ].join("; ");
 
 export function importAgentPrompt(b: string): string {
@@ -354,7 +391,7 @@ export function importAgentPrompt(b: string): string {
     `- macOS / Linux / Git Bash (bash or zsh), run: ${PACK_BASH}`,
     `- Windows PowerShell, run: ${PACK_POWERSHELL}`,
     ``,
-    `This writes ${PACK_NAME} in my home folder. It holds only memory files (projects/**, awareness, insights, identity card), never config.json, telemetry, keys or logs. A missing optional file is fine.`,
+    `This writes ${PACK_NAME} in my home folder. It holds only memory files (projects/**, awareness, insights, identity card), never config.json, telemetry, keys, logs, raw session transcripts or secret-named files. A missing optional file is fine.`,
     `Then tell me the full path of the file and ask me to open ${b}/connect, find "Import memory", choose that file and press Import. Do not send the file anywhere else. Full instructions: ${b}/connect.md`,
   ].join("\n");
 }
@@ -389,6 +426,11 @@ export function supportPage(ctx: SiteCtx, contact: string | null): string {
     ctx, "support", "How to get help with AgentRecall.");
 }
 
+/** The settings.json hook entry for /connect.md. ${…} are Claude Code's own placeholders, substituted when the hook runs. */
+export const HOOK_ENTRY = JSON.stringify({ hooks: [{ type: "mcp_tool", server: "agent-recall", tool: "session_start", input: { format: "hook", hookEvent: "${hook_event_name}", hookSession: "${session_id}" } }] });
+/** The SessionStart "compact" entry: Claude Code keeps the session id across compaction, so this one has no hookSession and always re-injects. */
+export const HOOK_ENTRY_COMPACT = JSON.stringify({ matcher: "compact", hooks: [{ type: "mcp_tool", server: "agent-recall", tool: "session_start", input: { format: "hook", hookEvent: "${hook_event_name}" } }] });
+
 export function connectMarkdown(b: string, hosted: boolean): string {
   return [
     `# Connect an agent to AgentRecall (hosted)`,
@@ -415,6 +457,7 @@ export function connectMarkdown(b: string, hosted: boolean): string {
     `- Dashboard (human, browser): ${b}/connect shows the ID, connected agents (disconnect any), storage used, and "Download my memory".`,
     `- Corrections you propose with \`check\` wait for the human to approve them at ${b}/review. Tell them it is waiting.`,
     `- Loop: session_start first; remember for facts; check for corrections and before risky actions; session_end when done. Saying "noted" is not saving: only a tool call saves.`,
+    `- Claude Code (optional): a hook can load the briefing on each session's first prompt with no tool call. Add to ~/.claude/settings.json under hooks.UserPromptSubmit: \`${HOOK_ENTRY}\`, and under hooks.SessionStart: \`${HOOK_ENTRY_COMPACT}\` (reloads it after compaction). Show the human the exact change and get a yes first; never overwrite existing hooks. Details: ${REPO_URL}/blob/main/docs/hosted-server.md#claude-code-load-the-briefing-with-a-hook`,
     ``,
     ...(hosted ? [
       `## Import a local memory`,
@@ -429,7 +472,7 @@ export function connectMarkdown(b: string, hosted: boolean): string {
       `2. Tell the human to open ${b}/connect, find "Import memory", choose the file, pick "Add" (keeps everything already here, never overwrites) or "Replace" (type REPLACE; the old memory is kept 7 days, then deleted), and press Import.`,
       `3. The result page lists what was imported, skipped (already present) and refused. Then call \`session_start\` and report what it returned.`,
       ``,
-      `Accepted: projects/<name>/** (.md .json .jsonl .txt) and the root files ${ROOT_FILES.join(", ")}. Never imported: config.json, telemetry, tmp, working-memory, logs, locks, vector indexes, dotfiles, links. Only import an archive the human made themselves.`,
+      `Accepted: projects/<name>/** (.md .json .jsonl .txt) and the root files ${ROOT_FILES.join(", ")}. Never imported: config.json, telemetry, tmp, working-memory, logs, locks, vector indexes, dotfiles, links, raw session transcripts (projects/<name>/${RAW_TIER}/), secret-named folders (names containing ${SECRET_FOLDER_WORDS.join(" or ")}) and files whose names start with ${SECRET_NAME_WORDS.join(", ")}. Every file is scanned for secrets: a rule file holding one is refused, any other file is imported with the secret replaced by a placeholder. Only import an archive the human made themselves.`,
       ``,
     ] : []),
     `Local install instead: ${b}/local.md`,
@@ -475,6 +518,7 @@ export function llmsTxt(b: string): string {
     ``,
     `- [Connect to the hosted server](${b}/connect.md): add ${b}/mcp to your MCP client; the human signs in with GitHub`,
     `- [Install locally](${b}/local.md): npx -y agent-recall-mcp, plain markdown in ~/.agent-recall/`,
+    `- [Claude Code hook](${REPO_URL}/blob/main/docs/hosted-server.md#claude-code-load-the-briefing-with-a-hook): session_start with format "hook" loads the briefing once per session through a type "mcp_tool" hook`,
     ``,
     `## For humans`,
     ``,
@@ -731,6 +775,10 @@ function ruleHealthPanel(v: DashboardView): string {
     `<div class="hbox warn"><b>${esc(h.failing)}</b><span>Still recurring (needs sharper trigger)</span></div>` +
     `<div class="hbox dim"><b>${esc(h.undelivered)}</b><span>Not yet surfaced (0 retrievals)</span></div>` +
     `</div>` +
+    // R2-L5 (flag-only): flagged rules are counted here only (not also as "Not yet surfaced"); listed on /review.
+    (h.flagged && h.flagged > 0
+      ? `<p class="small"><b>${esc(h.flagged)}</b> active ${h.flagged === 1 ? "rule is" : "rules are"} flagged for your review (the agent's own narration, a fragment without a why, or a one-release version decision). ${h.flagged === 1 ? "It is" : "They are"} still delivered to your agents; see the list on the <a href="/review">review page</a>.</p>`
+      : "") +
     learningCurveSvg(lc) +
     `<p class="small">${trend}</p></section>`;
 }
@@ -813,15 +861,19 @@ export function dashboardPage(ctx: SiteCtx, v: DashboardView): string {
 
 export function importResultPage(ctx: SiteCtx, r: ImportReport): string {
   const x = r.refused;
-  const refused = x.path + x.type + x.size + x.special + x.duplicate;
+  const refused = x.path + x.type + x.size + x.special + x.duplicate + x.secret;
   const li = (n: number, t: string): string => (n > 0 ? `<li>${esc(n)} ${t}</li>` : "");
   return layout("Memory imported: AgentRecall",
     `<section class="msg"><h1>Memory imported</h1>` +
-    `<div class="notice ok" role="status">${esc(r.imported)} ${r.imported === 1 ? "file was" : "files were"} ${r.mode === "replace" ? "imported. Your previous memory is kept for 7 days, then deleted." : "added."}</div>` +
+    (r.mode === "add" && r.imported === 0 && r.skippedExisting > 0 && refused === 0 && r.rulesSkipped === 0
+      ? `<div class="notice ok" role="status">Everything in this archive is already in your memory, so nothing was changed.</div>`
+      : `<div class="notice ok" role="status">${esc(r.imported)} ${r.imported === 1 ? "file was" : "files were"} ${r.mode === "replace" ? "imported. Your previous memory is kept for 7 days, then deleted." : "added."}</div>`) +
     `<ul><li><strong>${esc(r.imported)}</strong> imported (${esc(mb(r.bytes))})${r.projects.length ? ` into ${r.projects.length} ${r.projects.length === 1 ? "project" : "projects"}: ${esc(r.projects.slice(0, 20).join(", "))}${r.projects.length > 20 ? ", …" : ""}` : ""}</li>` +
     li(r.skippedExisting, "left as they were (the file already existed here; nothing was overwritten)") +
-    li(refused, `left out: ${[x.type && `${x.type} not part of a memory (config, telemetry, other file types)`, x.path && `${x.path} with an unsafe path`, x.size && `${x.size} too large`, x.special && `${x.special} links or special files`, x.duplicate && `${x.duplicate} duplicates or name clashes`].filter(Boolean).map(String).map(esc).join("; ")}`) +
+    li(r.redacted, "imported with secrets replaced by [REDACTED] placeholders") +
+    li(refused, `left out: ${[x.type && `${x.type} not part of a memory (config, telemetry, raw transcripts, other file types)`, x.path && `${x.path} with an unsafe path`, x.size && `${x.size} too large`, x.special && `${x.special} links or special files`, x.duplicate && `${x.duplicate} duplicates or name clashes`, x.secret && `${x.secret} held a secret in a rule file, have a secret-like name, or could not be checked for secrets`].filter(Boolean).map(String).map(esc).join("; ")}`) +
     `<li><strong>${esc(r.alwaysFollow)}</strong> always-follow ${r.alwaysFollow === 1 ? "correction is" : "corrections are"} now active for your agents.</li>${r.rulesSkipped > 0 ? `<li><strong>${esc(r.rulesSkipped)}</strong> always-follow ${r.rulesSkipped === 1 ? "rule was" : "rules were"} not imported. Import again with the box ticked to include them.</li>` : ""}</ul>` +
+    (r.renamed.length ? `<p class="small">${esc(r.renamed.length)} project ${r.renamed.length === 1 ? "name was" : "names were"} renamed to fit the project-name rules (lowercase letters, digits, - and _, at most 64 characters): ${r.renamed.slice(0, 20).map((m) => `<code>${esc(m.from)}</code> → <code>${esc(m.to)}</code>${m.merged ? " (merged with a project of that name)" : ""}`).join(", ")}${r.renamed.length > 20 ? ", …" : ""}</p>` : "") +
     (r.samples.length ? `<p class="small">Left out, for example: ${r.samples.map((p) => `<code>${esc(p)}</code>`).join(", ")}</p>` : "") +
     `<p><a class="btn" href="/connect">Back to your dashboard</a></p></section>`, ctx, "none");
 }

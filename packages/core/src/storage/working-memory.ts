@@ -34,7 +34,7 @@ import { ensureDir, truncateUtf8Bytes } from "./fs-utils.js";
 import { isSystemText, parseJsonlLenient } from "./extraction.js";
 import { recordHookFailure } from "./hook-health.js";
 import { sanitizeSlug, projectsRootDir } from "./paths.js";
-import { isValidProjectSlug, listAllProjects } from "./project.js";
+import { slugForDetectedName, listAllProjects } from "./project.js";
 import { findUnclaimedCardForSid } from "./unclaimed.js";
 import { RESCUE_SOURCE_TAG } from "../helpers/journal-filter.js";
 import { scrubForCloud } from "./content-guard.js";
@@ -297,7 +297,7 @@ export function wmDelete(sid: string): void {
  * mechanism most needs to handle) unless that project already has an
  * AR_ROOT/projects/<slug> directory — so all three consumers share this
  * lighter, uniform heuristic instead. Every candidate is still checked
- * against `isValidProjectSlug` (the SAME gate F1 itself applies) so a
+ * through `slugForDetectedName` (the SAME mapping F1 itself applies) so a
  * deny-listed/UUID-shaped/otherwise-invalid cwd segment is never selected.
  * Returns `null` when no line's `cwd` matches the pattern, or when every
  * match was invalid (caller falls back to a literal `"auto"`, the existing
@@ -325,8 +325,9 @@ export function guessSlugFromWmLines(lines: WorkingMemoryLine[]): string | null 
     if (!l.cwd) continue;
     const m = CWD_SLUG_RE.exec(l.cwd);
     if (!m) continue;
-    const slug = m[1].replace(/[`'".,;)>]+$/, "");
-    if (!isValidProjectSlug(slug)) continue; // same safety gate F1 itself applies
+    // Same mapping F1 applies (B1 fix round 1): invalid → skipped, shape-only → normalized.
+    const slug = slugForDetectedName(m[1].replace(/[`'".,;)>]+$/, ""));
+    if (slug === null) continue;
     counts.set(slug, (counts.get(slug) ?? 0) + 1);
   }
   if (counts.size === 0) return null;
@@ -340,7 +341,7 @@ export function guessSlugFromWmLines(lines: WorkingMemoryLine[]): string | null 
   // win even when a noisier candidate happens to have a higher raw count in
   // this particular WM slice.
   try {
-    const existingSlugs = new Set(listAllProjects().map((p) => p.slug));
+    const existingSlugs = new Set(listAllProjects().map((p) => slugForDetectedName(p.slug)).filter((s): s is string => s !== null));
     for (const cand of ranked) {
       if (existingSlugs.has(cand.slug)) return cand.slug;
     }

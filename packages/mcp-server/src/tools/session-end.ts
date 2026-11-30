@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { projectArg } from "./project-param.js";
-import { sessionEnd, requestSessionRef, usageIsConsistent } from "agent-recall-core";
+import { sessionEnd, requestSessionRef, usageIsConsistent, PROJECT_SLUG_DESCRIPTION } from "agent-recall-core";
 import { OVERWRITE } from "./annotations.js";
 import { usageCompactSchema } from "./usage-schema.js";
 
@@ -74,7 +74,7 @@ export function register(server: McpServer): void {
         usage: usageCompactSchema
           .optional()
           .describe("Optional. ONLY pass an object you actually obtained from the session_usage_report tool or from `ar usage-report <dir> <session-id> --json` (its `usage` field), unchanged. Never estimate, edit or invent these numbers; if you have no such result, omit this field."),
-        project: projectArg().default("auto"),
+        project: projectArg().default("auto").describe(PROJECT_SLUG_DESCRIPTION),
         session_ref: z
           .string()
           .optional()

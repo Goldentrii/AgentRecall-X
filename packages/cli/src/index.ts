@@ -187,6 +187,11 @@ DIAGNOSTICS:
       command can make is its own baseline file, and only with --baseline-update.
       First run: \`ar hygiene --baseline-update\` to seed the baseline against everything already there.
       Every later bare run reports only NEW findings since that baseline; exit 1 only on a NEW red finding.
+  ar hygiene --scrub-raw [--apply] [--json] [--project <slug>]
+      Backfill for raw transcript dumps (journal/archive/raw) written before secrets were scrubbed at
+      write time. DRY-RUN by default: counts the dumps that still hold secrets, changes nothing.
+      --apply replaces those secrets in place (irreversible for the secret values; JSONL lines stay
+      valid, frontmatter gets secretsRedacted). Prints counts only — never a secret value.
   ar rooms             Show palace rooms with entry counts and topic keywords
   ar sync-memory       Sync AgentRecall → Claude auto-memory (corrections + insights + rooms)
   ar health [--json]   Fail-loud hook health (continuity wave): recent hook failures (24h count + last
@@ -1460,10 +1465,32 @@ async function main(): Promise<void> {
     }
     case "hygiene": {
       // DETECTION-ONLY store trash audit (sibling to `doctor`/`repair`, but a
-      // different axis: trash, not structural integrity). NEVER mutates the
-      // store — its only possible write is its own baseline file, and only
-      // when --baseline-update is passed.
+      // different axis: trash, not structural integrity). The scan NEVER
+      // mutates the store — its only possible write is its own baseline file,
+      // and only when --baseline-update is passed. The separate --scrub-raw
+      // mode (B2b) is dry-run unless --apply is given.
       const root = core.getRoot();
+      if (hasFlag("--scrub-raw", rest)) {
+        // B2b backfill — the one hygiene mode that can rewrite store files, and
+        // only with an explicit --apply (dry-run otherwise). Counts only: the
+        // report never carries a path, a label or a value of a secret.
+        const apply = hasFlag("--apply", rest);
+        const report = core.scrubRawArchives({ root, apply, project: project ?? undefined });
+        if (hasFlag("--json", rest)) {
+          output(report);
+        } else {
+          const lines = [
+            `hygiene --scrub-raw${apply ? "" : " (dry-run)"}: scanned ${report.scanned} raw file(s); ` +
+              `${report.withSecrets} hold secrets (${report.redactions} in total)`,
+          ];
+          if (apply) lines.push(`  rewrote ${report.rewritten} file(s) in place`);
+          else if (report.withSecrets > 0) lines.push("  nothing changed — re-run with --apply to redact them in place");
+          if (report.errors > 0) lines.push(`  ⚠ ${report.errors} file(s) could not be scanned or written (left untouched)`);
+          output(lines.join("\n"));
+        }
+        if (report.errors > 0) process.exitCode = 1;
+        break;
+      }
       const baselinePath = core.hygieneBaselinePath(root);
       const scan = core.runHygieneScan(root);
       const projectFilter = project ? project.toLowerCase() : undefined;

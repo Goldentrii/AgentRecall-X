@@ -1,7 +1,7 @@
 /**
  * Hosted project slugs have one spelling.
  *
- * Hosted slugs are lowercase-only (TENANT_SLUG_RE, the server's PROJECT_RE,
+ * Hosted slugs are lowercase-only (PROJECT_SLUG_RE, the server's PROJECT_RE,
  * TenantContext.lastProject). Before this fix an explicit `project` argument
  * kept its case, so "AgentRecall-X" and "agentrecall-x" became two project
  * directories on the case-sensitive server, the mixed-case one was invisible
@@ -36,6 +36,34 @@ describe("canonicalTenantSlug", () => {
     assert.throws(() => canonicalTenantSlug("../evil"), /Invalid project slug/);
     assert.throws(() => canonicalTenantSlug("a".repeat(65)), /Invalid project slug/);
     assert.throws(() => canonicalTenantSlug("_user"), /Invalid project slug/);
+  });
+
+  // Slug re-review MEDIUM (2026-11-29): the hint is built by the one normalizer (normalizeProjectSlug) and never
+  // glues a list of projects, or a name it had to truncate, into one 64-char "suggestion" (the junk-dir class).
+  const errOf = (v) => { try { canonicalTenantSlug(v); } catch (e) { return e.message; } assert.fail(`${JSON.stringify(v)} was accepted`); };
+  it("a hosted list string gets no suggestion and says one project only", () => {
+    for (const list of [
+      "agentrecall auto tchin-talk novada-mcp novada-test-engineering pareto-loop plywood prismma-vault",
+      "agentrecall novada-mcp",
+      "agentrecall\nnovada-mcp",
+      "agentrecall, prismma",
+    ]) {
+      const m = errOf(list);
+      assert.doesNotMatch(m, /for example/, `no combined suggestion for ${JSON.stringify(list)}: ${m}`);
+      assert.match(m, /one project only, not a list/i, m);
+    }
+  });
+
+  it("a name that normalizes past 64 bytes gets no (truncated) suggestion", () => {
+    const m = errOf("My " + "Long".repeat(20));
+    assert.doesNotMatch(m, /for example/, m);
+    assert.match(m, /one project only, not a list/i, m);
+  });
+
+  it("a single name with spaces still gets its normalized slug, and the one-project note", () => {
+    const m = errOf("My App");
+    assert.match(m, /for example "my-app"/);
+    assert.match(m, /one project only, not a list/i);
   });
 });
 

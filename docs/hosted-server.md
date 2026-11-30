@@ -20,7 +20,7 @@ agent ──HTTPS──▶ TLS proxy ──▶ agent-recall-server :8787   POST 
     - cwd-based project detection
     - the process session id
   - Responses never show the server's filesystem. Store paths appear as `hosted:/projects/<slug>/…`, and every tool, resource and prompt result, including error messages, has the tenant root scrubbed before it leaves the server.
-- **Lifecycle:** remote clients have no AgentRecall hooks. The server always sends the agent-driven (Tier B) instructions, so the agent calls `session_start` first and `session_end` before stopping.
+- **Lifecycle:** remote clients have no AgentRecall hooks. The server always sends the agent-driven (Tier B) instructions, so the agent calls `session_start` first and `session_end` before stopping. In Claude Code a hook can load the briefing as well, and the agent is then told not to call `session_start` again: see [Claude Code: load the briefing with a hook](#claude-code-load-the-briefing-with-a-hook).
 - **Projects:** a tool called with `project: "auto"` (the default) uses the user's `main` project. Agents can pass an explicit project slug to keep separate projects.
 - **Stateless:** each MCP message is an independent `POST /mcp` with a JSON response. `GET` / `DELETE /mcp` return 405.
 
@@ -101,7 +101,7 @@ Tests: `bash deploy/hosted/domain-switch.test.sh` (stubs, no server) and `bash d
 Run the smoke check from any machine with Node 18+ (no install, no dependencies). It only reads, plus one unauthenticated `POST /mcp` that must be refused:
 
 ```bash
-node deploy/hosted/smoke.mjs --base https://agentrecallx.com --expect-version 3.6.0
+node deploy/hosted/smoke.mjs --base https://agentrecallx.com --expect-version 3.6.1
 node deploy/hosted/smoke.mjs --base https://agentrecallx.com --alias https://recall.aiakada.com   # also checks the alias
 ```
 
@@ -171,6 +171,53 @@ claude mcp add --transport http agent-recall https://mcp.example.com/mcp --heade
 **Codex and other clients:** use their Streamable-HTTP MCP setting with the URL above and an `Authorization: Bearer` header. Check the client's docs for the exact key names.
 
 claude.ai custom connectors need OAuth: see the next section. Without OAuth configured, use one of the options above.
+
+### Claude Code: load the briefing with a hook
+
+Remote clients have no AgentRecall hooks, so the agent has to call `session_start` itself. In Claude Code a hook can load the briefing as well, with no model tokens and no extra credential: a `type: "mcp_tool"` hook calls the tool through the connection Claude Code already has (static token or OAuth). Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "agent-recall",
+            "tool": "session_start",
+            "input": { "format": "hook", "hookEvent": "${hook_event_name}", "hookSession": "${session_id}" }
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "agent-recall",
+            "tool": "session_start",
+            "input": { "format": "hook", "hookEvent": "${hook_event_name}" }
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- `server` is the name you gave the server in `claude mcp add` (`agent-recall` above). Claude Code replaces `${hook_event_name}` and `${session_id}` before it calls the tool.
+- `format: "hook"` makes `session_start` return its usual text (owner card, HARD RULES, state card, inside the memory fence) wrapped as hook JSON, `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"…"}}`, and Claude Code adds `additionalContext` to the model's context. It drops a plain-text tool result, so without `format: "hook"` the hook runs but nothing reaches the model.
+- Claude Code runs this hook on **every** prompt. Adding `"once": true` does not change that for a hook in `settings.json`: Claude Code only removes `once` hooks that a skill registers (checked on Claude Code 2.1.332: two prompts, two tool calls). The dedupe is server-side instead: `hookSession` is the Claude Code session id, and the server sends the briefing on the first prompt of that session and `{}` (nothing) after that. The key is the user's memory + `project` + `hookSession`, so another user, another project or a new session (`/clear` starts one) gets the briefing again. Served sessions are kept in memory for 24 hours, so a server restart, or a second server process, sends the briefing once more. Without `hookSession` every prompt gets the briefing again. A value Claude Code did not replace (a literal `${session_id}`) is refused, because one constant key would mute every later session. The server keeps at most 50 served sessions per user (at most 10,000 users, least recently used first), so one user can never push out another user's entries.
+- **Compaction.** `/compact` and auto-compact keep the session id, so after compaction the `UserPromptSubmit` hook only gets `{}` while the briefing is gone from the context. The second entry, under `SessionStart` with `"matcher": "compact"`, runs after every compaction and has no `hookSession`, so it always loads the briefing again. The first line of the briefing tells the agent not to call `session_start` again unless the conversation was compacted; the briefing the `compact` entry loads says it was reloaded after compaction and not to call `session_start` again.
+- On the hosted server every hook call, including the `{}` ones, is a tool call, so it keeps the server-derived session (the `session_ref` on the briefing's `AgentRecall — <project>` line) open while the user is active; the agent can pass that `session_ref` to `session_end`.
+- The briefing starts with a line, outside the memory fence, telling the agent it was loaded by a hook and not to call `session_start` again in that session (unless the conversation was compacted). If anything was cut to fit (see the next point), that line instead tells the agent to call `session_start` (without `format`) before acting, which returns the whole briefing.
+- In hook format the text is capped at 9,500 characters (Claude Code's own unit, so Chinese or Japanese text gets the same room as English), even if the operator set `AGENT_RECALL_SESSION_START_MAX_BYTES` higher; a lower value applies, counted in characters. Claude Code saves hook context over 10,000 characters to a file and shows the model only a 2,000-character preview. Over the cap, sections go in the usual order (portfolio, habits, advisory rules, …, then the state card and the owner card's body) and the last line inside the fence says the briefing was cut. HARD RULES go last: since 3.6.0 every P0 is in the briefing, so a memory with many long P0s can exceed the cap on its own. Then the highest-ranked P0s are shown whole and a line after the fence says how many more did not fit; the text-format `session_start` the agent is told to call returns every P0. `mode` (`cards`, `full`, `lite`) and `project` work as usual in `input`. `verbose` is refused: use `mode: "full"`.
+- Load the briefing with `UserPromptSubmit`: a `SessionStart` `mcp_tool` hook at startup can run before Claude Code has connected to a remote server, and is then skipped (after compaction the server is connected, so the `compact` entry works). Keep `"hookEvent": "${hook_event_name}"` if you register the hook under `SessionStart` (for example for a local stdio server): the JSON has to name the event the hook runs under. `hookEvent` or `hookSession` without `format: "hook"` is refused.
+- This only loads memory. Saving is still the agent's job: it calls `session_end` before it stops.
+- The same works with a local server (`npx -y agent-recall-mcp`); set `server` to its name. Skip it if the `ar hook-start` hooks already load the briefing, or the agent gets it twice.
 
 ## Connect with OAuth
 

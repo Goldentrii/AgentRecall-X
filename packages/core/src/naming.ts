@@ -42,7 +42,7 @@
  * readers should fall back from new → legacy.
  */
 
-import { sanitizeName } from "./storage/sanitize.js";
+import { sanitizeName, normalizeProjectSlug } from "./storage/sanitize.js";
 import { PROJECTS_DIRNAME } from "./storage/paths.js";
 
 export type MemoryScope = "project" | "global";
@@ -99,7 +99,8 @@ export function canonicalPath(name: CanonicalName): string {
     // Note: canonicalPath is a pure string builder (no fs access, no root) —
     // there is no resolveProjectDirName concern here since nothing is
     // written; this is purely about not re-inlining the literal.
-    parts.push(PROJECTS_DIRNAME, toSlug(name.project, 100), name.type);
+    // B1 (2026-11-27): the project segment uses the ONE project-slug grammar (same as sanitizeProject).
+    parts.push(PROJECTS_DIRNAME, normalizeProjectSlug(name.project), name.type);
   }
   // topic--temporal--slug.md or temporal--slug.md
   const fileParts: string[] = [];

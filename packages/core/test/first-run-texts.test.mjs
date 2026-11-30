@@ -80,6 +80,44 @@ describe("empty memory", () => {
     assert.equal(res.empty_state, "No memory yet for main: this is a new AgentRecall memory. Ask the user which rules every agent should follow, then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it. Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.");
   });
 
+  // 2026-11-28 (hosted 3.6.0): a project with ~600 journal/palace files but no rules or cards was told in cards mode
+  // "No memory yet … this is a new AgentRecall memory". Only a project with no memory files at all is new.
+  it("hosted cards mode: a project with journals (or palace notes) but no cards is not called a new memory; it points to recall", async () => {
+    const seeds = {
+      journal: ["projects/main/journal/2026-10-01.md", "# old session\nwork\n"],
+      "archived journal": ["projects/main/journal/archive/2026-01-01.md", "# rolled up\n"],
+      palace: ["projects/main/palace/rooms/notes/2026-10-01.md", "# notes\n### a note\nbody\n"],
+      // An imported room without its _room.json is still memory: rooms are read directly, not through listRooms.
+      "palace room without _room.json": ["projects/main/palace/rooms/bare/2026-10-02.md", "# bare\n### an entry\nbody\n"],
+    };
+    for (const [label, [rel, body]] of Object.entries(seeds)) {
+      const root = path.join(base, "tenants", `t${++n}`);
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), body);
+      if (label === "palace") fs.writeFileSync(path.join(path.dirname(path.join(root, rel)), "_room.json"), JSON.stringify({ slug: "notes", name: "Notes", salience: 0.5 }));
+      const sid = (n.toString(16) + "c3c3c3c3").slice(0, 8);
+      const res = await core.withTenant({ root, sid, defaultProject: "main", stageAgentCorrections: true }, () => core.sessionStart({ project: "main", mode: "cards" }));
+      const text = res.empty_state ?? "";
+      assert.ok(text.length > 0, `${label}: still tells the agent how to add rules and the state card`);
+      assert.doesNotMatch(text, /new AgentRecall memory|^No memory yet/, `${label}: not a new memory`);
+      assert.match(text, /\brecall\b/, `${label}: points to recall for what is stored`);
+      assert.match(text, /\bcheck\b/, label);
+      assert.match(text, /session_end/, label);
+      assert.match(text, /owner approves/, `${label}: owner-gate wording kept`);
+      assert.doesNotMatch(text, /\n/, `${label}: one line`);
+      assert.ok(Buffer.byteLength(text) <= 420, `${label}: stays short (${Buffer.byteLength(text)} bytes)`);
+    }
+    // With a state card the project is not empty: no empty state at all (unchanged).
+    const root = path.join(base, "tenants", `t${++n}`);
+    const sid = (n.toString(16) + "d4d4d4d4").slice(0, 8);
+    const ctx = { root, sid, defaultProject: "main", stageAgentCorrections: true };
+    fs.mkdirSync(path.join(root, "projects", "main", "journal"), { recursive: true });
+    fs.writeFileSync(path.join(root, "projects", "main", "journal", "2026-10-01.md"), "# old\n");
+    await core.withTenant(ctx, async () => core.writeStateCard("main", core.mergeStateCard({ previous: null, session: "s1", state: { goal: "Ship it" } }).card));
+    const withCard = await core.withTenant(ctx, () => core.sessionStart({ project: "main", mode: "cards" }));
+    assert.equal(withCard.empty_state, undefined);
+  });
+
   it("local: cards text is unchanged; full mode no longer names the removed bootstrap_scan() tool", async () => {
     const root = path.join(base, "local");
     fs.mkdirSync(root, { recursive: true });

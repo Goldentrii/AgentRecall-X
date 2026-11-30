@@ -40,6 +40,22 @@ export interface HabitReviewItem {
   created: string;
 }
 
+/** R2-L5 (flag-only) — an ACTIVE rule flagged for the owner's review; still delivered to agents unchanged. */
+export interface FlaggedRuleItem {
+  id: string;
+  scope: ReviewScope;
+  /** The project slug; empty for a user-scope rule. */
+  project: string;
+  severity: string;
+  rule: string;
+  /** RULE_QUALITY_FLAGS class: agent_speech | fragment | version_pinned. */
+  kind: string;
+  /** What to do about it (the class's rewrite hint). */
+  hint: string;
+  /** recurrence_count: how often the mistake it targets recurred after the rule was shown. */
+  recurrenceCount: number;
+}
+
 export interface ReviewListView {
   /** Who signed in, e.g. "GitHub account 101". */
   account: string;
@@ -55,6 +71,8 @@ export interface ReviewListView {
   hidden: number;
   /** v3.6 Wave 4 — proposed habits; absent or [] renders no Habits block. */
   habits?: HabitReviewItem[];
+  /** R2-L5 — active rules flagged for review; absent or [] renders no section. Read-only (no forms). */
+  flagged?: FlaggedRuleItem[];
 }
 
 export interface ReviewSignInView {
@@ -111,6 +129,29 @@ function habitsBlock(habits: HabitReviewItem[] | undefined, csrf: string): strin
     `<p>${n} habit${n === 1 ? " was" : "s were"} found by counting what repeats across your projects (no AI judgment). ` +
     `None is active until you approve it.</p>` +
     habits.map((h) => habitItem(h, csrf)).join("");
+}
+
+const FLAG_LABELS: Record<string, string> = {
+  agent_speech: "reads like the agent's own narration",
+  fragment: "a fragment without a why",
+  version_pinned: "a decision about one release",
+};
+
+function flaggedBlock(flagged: FlaggedRuleItem[] | undefined): string {
+  if (!flagged || flagged.length === 0) return "";
+  const n = flagged.length;
+  return `<h2>Rules flagged for review</h2>` +
+    `<p>${n} active rule${n === 1 ? " looks" : "s look"} like ${n === 1 ? "it is" : "they are"} not a lasting rule. ` +
+    `${n === 1 ? "It is" : "They are"} still delivered to your agents exactly as before; nothing was changed or deleted. ` +
+    `Rewrite, re-approve or retract ${n === 1 ? "it" : "them"} with your agent or the operator CLI.</p>` +
+    flagged.map((f) => {
+      const where = f.scope === "user" ? `scope <strong>all projects</strong>` : `project <strong>${esc(f.project)}</strong>`;
+      return `<section class="p flagged" data-kind="flagged">` +
+        `<p class="meta">${where} · ${esc(f.severity)} · flagged: <code>${esc(f.kind)}</code> (${esc(FLAG_LABELS[f.kind] ?? f.kind)}) · recurred ${esc(f.recurrenceCount)}× after being shown</p>` +
+        `<p class="rule">${esc(f.rule)}</p>` +
+        `<p class="why"><strong>Suggested:</strong> ${esc(f.hint)}</p>` +
+        `<p class="id">${esc(f.id)}</p></section>`;
+    }).join("");
 }
 
 export function noticeKey(v: unknown): string | undefined {
@@ -184,6 +225,7 @@ export function reviewListPage(v: ReviewListView): string {
         v.items.map((it) => item(it, v.csrf)).join("")) +
     (v.hidden > 0 ? `<p class="note">${esc(v.hidden)} more waiting. Approve or reject these to see them.</p>` : "") +
     habitsBlock(v.habits, v.csrf) +
+    flaggedBlock(v.flagged) +
     (v.incomplete > 0
       ? `<p class="note">${esc(v.incomplete)} other capture${v.incomplete === 1 ? "" : "s"} cannot be approved as ${v.incomplete === 1 ? "it stands" : "they stand"}: ` +
         `ask your agent to re-submit ${v.incomplete === 1 ? "it" : "them"} with a rule (at most 200 characters), a why (at most 600) and applies_when (at most 8 entries of at most 60 characters). They expire after 14 days.</p>`
