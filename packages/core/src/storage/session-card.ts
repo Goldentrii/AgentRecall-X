@@ -55,6 +55,10 @@ export interface SessionCardMeta {
   slugCandidates: Array<{ slug: string; count: number }>;
   /** ISO date (YYYY-MM-DD). Defaults to today if omitted. */
   date?: string;
+  /** agent-resume §1.8: inferred end reason (frontmatter `end_reason`). */
+  endReason?: string;
+  /** agent-resume §1.6: archive revision of this sid; > 1 writes `--card--<sid>--r<rev>`. */
+  revision?: number;
 }
 
 export interface SessionCardInput {
@@ -85,6 +89,8 @@ export interface SessionCardResult {
   slug_confidence?: number;
   /** fix5: F1's ranked candidates, preserved into staging provenance. */
   slug_candidates?: Array<{ slug: string; count: number }>;
+  /** agent-resume §1.6: `--r<rev>` when a sid is finalized again (never overwrite the earlier card, C12). */
+  fileSuffix?: string;
 }
 
 export interface WriteSessionCardResult {
@@ -241,6 +247,7 @@ export function buildSessionCard(raw: SessionCardInput): SessionCardResult {
       slug_confidence: Number((raw?.meta?.slugConfidence ?? 0).toFixed(3)),
       slug_candidates: cappedSlugCandidates,
       source: "hook-end",
+      ...(raw?.meta?.endReason ? { end_reason: raw.meta.endReason } : {}),
     });
 
     const sections: string[] = [`# ${title}`, ""];
@@ -290,6 +297,7 @@ export function buildSessionCard(raw: SessionCardInput): SessionCardResult {
       // gate (and staging provenance) see what the resolver actually knew.
       slug_confidence: raw?.meta?.slugConfidence ?? 0,
       slug_candidates: cappedSlugCandidates,
+      ...((raw?.meta?.revision ?? 0) > 1 ? { fileSuffix: `--r${Math.floor(raw!.meta!.revision as number)}` } : {}),
     };
   } catch (err) {
     // Never throw into the hook-end path — degrade to a minimal, valid card.
@@ -334,6 +342,11 @@ export function buildSessionCard(raw: SessionCardInput): SessionCardResult {
  * archive-write.ts's convention) and never throws — a failed write must not
  * break the hook-end / Stop turn.
  */
+/** Only `--r<digits>` may reach a filename. */
+export function revSuffix(v: string | undefined): string {
+  return typeof v === "string" && /^--r\d{1,6}$/.test(v) ? v : "";
+}
+
 export function writeSessionCard(card: SessionCardResult): WriteSessionCardResult {
   try {
     // fix5 (2026-09-11, eval-standard S5 plan #5) — the CREATION-INVARIANT
@@ -366,7 +379,7 @@ export function writeSessionCard(card: SessionCardResult): WriteSessionCardResul
     // fix5 review MEDIUM-2 (2026-09-11): `card.date` can arrive from hook
     // stdin (`meta.date`) — validate the shape before it enters the filename
     // (sid is already sanitized above; date was the one raw interpolation).
-    const dest = path.join(dir, `${safeIsoDateOrToday(card.date)}--card--${sid}.md`);
+    const dest = path.join(dir, `${safeIsoDateOrToday(card.date)}--card--${sid}${revSuffix(card.fileSuffix)}.md`);
     if (fs.existsSync(dest)) {
       return { path: dest, bytes: 0, slug: resolvedSlug };
     }

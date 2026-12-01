@@ -16,6 +16,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ON_WINDOWS } from "../../../scripts/test-helpers/posix-only.mjs"; // decision #80: Windows keeps the 3.6.1 hooks
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, "..", "dist", "index.js");
@@ -62,6 +63,17 @@ function ambientPayload(prompt, sessionId, cwd) {
  * main tree, green an hour earlier). Expectations must derive the date the
  * same way the product does, from the same mtime.
  */
+/**
+ * agent-resume fix round 1 (H1, SPEC §1.6-5): hook-ambient now also writes an action log, and a sid with an
+ * UNFINALIZED action log belongs to the finalizer, never to the WM rescue. These rescue tests model WM-only data
+ * (hook-less hosts / pre-action-log stores), so the sid's action log is removed after the prompts.
+ */
+function dropActionLog(sid) {
+  const dir = path.join(TEST_ROOT, "action-log");
+  if (!fs.existsSync(dir)) return;
+  for (const f of fs.readdirSync(dir)) if (f.startsWith(sid + ".")) fs.rmSync(path.join(dir, f), { force: true });
+}
+
 function backdateOrphan(wmFilePath, extraMs = 60 * 60 * 1000) {
   const past = (Date.now() - (60 * 60 * 1000 + extraMs)) / 1000; // > WM_ORPHAN_WINDOW_MS (1h)
   fs.utimesSync(wmFilePath, past, past);
@@ -166,6 +178,11 @@ describe("working-memory wave — hook-end cleanup (sleep consolidation)", () =>
       env: { HOME: home, USERPROFILE: home },
     });
     assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
+    // POSIX: Stop alone no longer deletes WM (the finalizer does). Windows (decision #80): the 3.6.1 Stop writes the
+    // card and deletes WM itself; the `ar finalize` below is then a no-op ("unsupported").
+    if (!ON_WINDOWS) assert.ok(fs.existsSync(wmFile), "Stop alone no longer deletes WM (the finalizer does)");
+    // agent-resume §1.6 (F1): Stop only appends turn_end; the archive/card come from the finalizer (SessionEnd → `ar finalize`).
+    await runCli(["finalize", sid, "--force"], { env: { HOME: home, USERPROFILE: home } });
 
     const cardPath = path.join(TEST_ROOT, "projects", slug, "journal", `${new Date().toISOString().slice(0, 10)}--card--${sid}.md`);
     assert.ok(fs.existsSync(cardPath), `session card should have been written; stderr=${stderr}`);
@@ -313,6 +330,7 @@ describe("working-memory wave — hook-start orphan rescue", () => {
       stdin: ambientPayload(`API key check: ${secret} ${injectionTag} then fix the checkout race`, sid, `/Users/testuser/Projects/${slug}`),
       env: { HOME: home, USERPROFILE: home },
     });
+    dropActionLog(sid);
     const wmFilePath = path.join(TEST_ROOT, "working-memory", `${sid}.jsonl`);
     assert.ok(fs.existsSync(wmFilePath), "precondition: WM file must exist");
     const cardDate = backdateOrphan(wmFilePath);
@@ -405,6 +423,7 @@ describe("working-memory wave — hook-start orphan rescue", () => {
       env: { HOME: home, USERPROFILE: home },
     });
 
+    dropActionLog(sid);
     const wmFilePath = path.join(TEST_ROOT, "working-memory", `${sid}.jsonl`);
     assert.ok(fs.existsSync(wmFilePath), "precondition: WM file must exist from the simulated prompts");
     backdateOrphan(wmFilePath); // simulate "it's been over an hour since the crash"

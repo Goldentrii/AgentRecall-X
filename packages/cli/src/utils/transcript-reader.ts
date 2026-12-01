@@ -27,6 +27,7 @@ import {
 // package. Re-exported here so every existing call site in this package
 // (index.ts's archive hook, this file's own tests) keeps working unchanged.
 export { resolveSessionProject } from "agent-recall-core";
+import { cwdProjectName, resumeSupported } from "agent-recall-core";
 export type { ProjectCandidate, ResolvedSessionProject } from "agent-recall-core";
 
 export interface SessionInfo {
@@ -239,7 +240,8 @@ export function readTranscriptByPath(filePath: string): TranscriptByPath | null 
         (d) => d && typeof d === "object" && "cwd" in (d as object),
       ) as Record<string, unknown> | undefined)?.cwd as string | null) ?? null;
 
-    const projectGuess = extractProjectSlug(head) ?? extractProjectSlug(tail);
+    // F4: non-macOS cwd (e.g. /home/<u>/…) → git / $HOME-basename chain.
+    const projectGuess = extractProjectSlug(head) ?? extractProjectSlug(tail) ?? (typeof cwdGuess === "string" && cwdGuess ? cwdProjectName(cwdGuess) : null);
 
     // F1b: a SEPARATE, tail-biased read dedicated to the verbatim archive
     // dump — deliberately not reusing `head`/`tail` above, which stay tuned
@@ -297,13 +299,22 @@ export function readTranscriptByPath(filePath: string): TranscriptByPath | null 
  * Locate and parse all Claude Code sessions modified today.
  *
  * @param claudeDir  Directory containing the .jsonl files.
- *                   Defaults to ~/.claude/projects/-Users-{username}
+ *                   Default: every dir under <CLAUDE_CONFIG_DIR|~/.claude>/projects/ (F5).
  */
 export function readTodaySessions(claudeDir?: string): SessionInfo[] {
-  const username = os.userInfo().username;
-  const dir =
-    claudeDir ??
-    path.join(os.homedir(), ".claude", "projects", `-Users-${username}`);
+  // F5 (agent-resume §1.7): without an explicit dir, scan EVERY project dir under
+  // <CLAUDE_CONFIG_DIR or ~/.claude>/projects/ — not only `-Users-<username>` (sessions launched from $HOME,
+  // macOS only). Lowest priority: callers prefer the stdin transcript_path.
+  if (claudeDir === undefined && resumeSupported()) {
+    const projectsDir = path.join(process.env["CLAUDE_CONFIG_DIR"] || path.join(os.homedir(), ".claude"), "projects");
+    let dirs: string[] = [];
+    try {
+      dirs = fs.readdirSync(projectsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(projectsDir, e.name));
+    } catch { return []; }
+    return dirs.flatMap((d) => readTodaySessions(d)).sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
+  }
+  // decision #80: Windows keeps the 3.6.1 default (`-Users-<username>`; no F5)
+  const dir = claudeDir ?? path.join(os.homedir(), ".claude", "projects", `-Users-${os.userInfo().username}`);
 
   if (!fs.existsSync(dir)) return [];
 
@@ -332,7 +343,8 @@ export function readTodaySessions(claudeDir?: string): SessionInfo[] {
       ) as Record<string, unknown> | undefined)?.cwd as string | null ?? null;
 
     // Project: scan head first (fewer lines but more context), fall back to tail
-    const projectGuess = extractProjectSlug(head) ?? extractProjectSlug(tail);
+    // F4: non-macOS cwd (e.g. /home/<u>/…) → git / $HOME-basename chain.
+    const projectGuess = extractProjectSlug(head) ?? extractProjectSlug(tail) ?? (typeof cwdGuess === "string" && cwdGuess ? cwdProjectName(cwdGuess) : null);
 
     return {
       file: full,

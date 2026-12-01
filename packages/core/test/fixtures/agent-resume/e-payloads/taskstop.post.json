@@ -1,0 +1,26 @@
+{
+ "source_run": "E5-payloads",
+ "hook_input": {
+  "session_id": "1f1dc6ab-93ac-4c2f-8b5b-1c372887638a",
+  "transcript_path": "/tmp/arx-e/cfg/projects/-tmp-arx-e-wd/1f1dc6ab-93ac-4c2f-8b5b-1c372887638a.jsonl",
+  "cwd": "/tmp/arx-e/wd",
+  "prompt_id": "c97addcd-85b3-49d4-a56f-d1e9c8cfa8f0",
+  "permission_mode": "default",
+  "effort": {
+   "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "TaskStop",
+  "tool_input": {
+   "task_id": "bru51a9we"
+  },
+  "tool_response": {
+   "message": "Successfully stopped task: bru51a9we (sleep 60)",
+   "task_id": "bru51a9we",
+   "task_type": "local_bash",
+   "command": "sleep 60"
+  },
+  "tool_use_id": "toolu_e2_0_56012",
+  "duration_ms": 5
+ }
+}

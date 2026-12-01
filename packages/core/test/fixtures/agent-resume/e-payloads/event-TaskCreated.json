@@ -1,0 +1,13 @@
+{
+ "source_run": "E5-payloads",
+ "hook_input": {
+  "session_id": "1f1dc6ab-93ac-4c2f-8b5b-1c372887638a",
+  "transcript_path": "/tmp/arx-e/cfg/projects/-tmp-arx-e-wd/1f1dc6ab-93ac-4c2f-8b5b-1c372887638a.jsonl",
+  "cwd": "/tmp/arx-e/wd",
+  "prompt_id": "c97addcd-85b3-49d4-a56f-d1e9c8cfa8f0",
+  "hook_event_name": "TaskCreated",
+  "task_id": "1",
+  "task_subject": "arx task A",
+  "task_description": "desc A"
+ }
+}

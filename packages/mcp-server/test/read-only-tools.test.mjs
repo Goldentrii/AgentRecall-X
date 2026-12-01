@@ -20,6 +20,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import {
   bookkeep, withDeferredBookkeeping, flushBookkeeping, flushAllBookkeeping, bookkeepingStats, withTenant, getRoot,
 } from "agent-recall-core";
+import { stopChild, removeTree } from "../../../scripts/test-helpers/teardown.mjs";
 
 // A hook-less host: ambient capture is installed, so a read-only call must not append working memory either.
 for (const k of Object.keys(process.env)) if (k.startsWith("CLAUDE_CODE_") || k === "CLAUDECODE") delete process.env[k];
@@ -30,7 +31,8 @@ const { buildServer } = await import("../dist/build-server.js");
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mk = (p) => fs.mkdtempSync(path.join(tmpdir(), p));
 const cleanup = [];
-after(() => { for (const d of cleanup) fs.rmSync(d, { recursive: true, force: true }); });
+// The hosted server below flushes into its data dir on SIGTERM: remove the dirs only after it exited.
+after(async () => { await removeTree(cleanup); });
 
 /** Every file under root; `skip` names top-level directories left out (see the stdio test). */
 function snapshot(root, skip = []) {
@@ -240,7 +242,7 @@ describe("hosted http server", () => {
       proc.stderr.on("data", () => { if (log.join("").includes("listening on")) { clearTimeout(t); resolve(); } });
     });
   });
-  after(() => { proc?.kill(); });
+  after(async () => { await stopChild(proc); });
 
   it("reads leave the tenant's files byte-identical and never touch another tenant; the next write applies them", async () => {
     const alice = await connect(tokenA);

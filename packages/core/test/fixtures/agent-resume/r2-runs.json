@@ -1,0 +1,3071 @@
+{
+"E1-normal": {
+"signal": "exit=0",
+"hooks": [
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo hi",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "PostToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo hi",
+"description": "fake step"
+},
+"tool_response": {
+"stdout": "hi",
+"stderr": "",
+"interrupted": false,
+"isImage": false,
+"noOutputExpected": false
+},
+"tool_use_id": "toolu_fake0",
+"duration_ms": 111
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "PostToolBatch",
+"tool_calls": [
+{
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo hi",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0",
+"tool_response": "hi"
+}
+]
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "seq 1 200000",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake1"
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "PostToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "seq 1 200000",
+"description": "fake step"
+},
+"tool_response": {
+"_trimmed_len": 36476,
+"_head": "{\"stdout\": \"1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\\n18\\n19\\n20\\n21\\n22\\n23\\n24\\n25\\n26\\n27\\n28\\n29\\n30\\n31\\n32\\n33\\n34\\n35\\n36\\n37\\n38\\n39\\n40\\n41\\n42\\n43\\n44\\n45\\n46\\n47\\n48\\n49\\n50\\n51\\n52\\n53\\n54\\n55\\n56\\n57\\n58\\n59\\n60\\n61\\n62\\n63\\n64\\n65\\n66\\n67\\n68\\n69\\n70\\n71\\n72\\n73\\n74\\n7"
+},
+"tool_use_id": "toolu_fake1",
+"duration_ms": 30
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "PostToolBatch",
+"tool_calls": {
+"_trimmed_len": 2891,
+"_head": "[{\"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"seq 1 200000\", \"description\": \"fake step\"}, \"tool_use_id\": \"toolu_fake1\", \"tool_response\": \"<persisted-output>\\nOutput too large (1.2MB). Full output saved to: /home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec/tool-results/bl"
+}
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "Stop",
+"stop_hook_active": false,
+"last_assistant_message": "done (fake)",
+"background_tasks": [],
+"session_crons": []
+},
+{
+"session_id": "fb56f548-3f0c-48f6-bb71-0238ddc81bec",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c471fa68-3881-411c-9492-ff17d6c95214",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "echo hi",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": false,
+"content": "hi"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake1",
+"name": "Bash",
+"input": {
+"command": "seq 1 200000",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake1",
+"is_error": false,
+"content": "<persisted-output>\nOutput too large (1.2MB). Full output saved to: /home/u/.claude/projects/-home-u-w/fb56f548-3f0c-48f6-bb71-0238ddc81bec/tool-results/blz0seksa.txt\n\nPreview (first 2KB):\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n4"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "end_turn",
+"content": [
+{
+"type": "text",
+"text": "done (fake)"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "system",
+"subtype": "stop_hook_summary"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E2-sigHUP": {
+"signal": "sent HUP \nexit=129",
+"hooks": [
+{
+"session_id": "2720fee4-5309-4b8e-90a0-cfc7d725c0db",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/2720fee4-5309-4b8e-90a0-cfc7d725c0db.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "2720fee4-5309-4b8e-90a0-cfc7d725c0db",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/2720fee4-5309-4b8e-90a0-cfc7d725c0db.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "b2da1d68-a5b8-4446-871f-e8f7fcf8679c",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "2720fee4-5309-4b8e-90a0-cfc7d725c0db",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/2720fee4-5309-4b8e-90a0-cfc7d725c0db.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "b2da1d68-a5b8-4446-871f-e8f7fcf8679c",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "2720fee4-5309-4b8e-90a0-cfc7d725c0db",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/2720fee4-5309-4b8e-90a0-cfc7d725c0db.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "b2da1d68-a5b8-4446-871f-e8f7fcf8679c",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": true,
+"content": "Exit code 137"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+}
+]
+},
+"E2-sigINT": {
+"signal": "sent INT \nexit=0",
+"hooks": [
+{
+"session_id": "c2c15723-fd29-42ff-9abf-ecea945382cd",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c2c15723-fd29-42ff-9abf-ecea945382cd.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "c2c15723-fd29-42ff-9abf-ecea945382cd",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c2c15723-fd29-42ff-9abf-ecea945382cd.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "26942f16-d3a7-4686-bfb0-5e5de83b8d8a",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "c2c15723-fd29-42ff-9abf-ecea945382cd",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c2c15723-fd29-42ff-9abf-ecea945382cd.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "26942f16-d3a7-4686-bfb0-5e5de83b8d8a",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "c2c15723-fd29-42ff-9abf-ecea945382cd",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c2c15723-fd29-42ff-9abf-ecea945382cd.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "26942f16-d3a7-4686-bfb0-5e5de83b8d8a",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": true,
+"content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "text",
+"text": "[Request interrupted by user for tool use]"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+}
+]
+},
+"E2-sigKILL": {
+"signal": "sent KILL \nexit=137",
+"hooks": [
+{
+"session_id": "7bcc3aa2-c18d-4e6f-8e75-0e0f0ad46aa6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/7bcc3aa2-c18d-4e6f-8e75-0e0f0ad46aa6.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "7bcc3aa2-c18d-4e6f-8e75-0e0f0ad46aa6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/7bcc3aa2-c18d-4e6f-8e75-0e0f0ad46aa6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "50e9c988-276d-4ac9-bef3-ff40b24042b4",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "7bcc3aa2-c18d-4e6f-8e75-0e0f0ad46aa6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/7bcc3aa2-c18d-4e6f-8e75-0e0f0ad46aa6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "50e9c988-276d-4ac9-bef3-ff40b24042b4",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+}
+]
+},
+"E2-sigTERM": {
+"signal": "sent TERM \nexit=143",
+"hooks": [
+{
+"session_id": "ee64b118-c37f-44ef-88b3-c979bfe35a55",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/ee64b118-c37f-44ef-88b3-c979bfe35a55.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "ee64b118-c37f-44ef-88b3-c979bfe35a55",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/ee64b118-c37f-44ef-88b3-c979bfe35a55.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "71c24493-7e3b-4ed7-a02a-9ebcb2976e95",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "ee64b118-c37f-44ef-88b3-c979bfe35a55",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/ee64b118-c37f-44ef-88b3-c979bfe35a55.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "71c24493-7e3b-4ed7-a02a-9ebcb2976e95",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "ee64b118-c37f-44ef-88b3-c979bfe35a55",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/ee64b118-c37f-44ef-88b3-c979bfe35a55.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "71c24493-7e3b-4ed7-a02a-9ebcb2976e95",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": true,
+"content": "Exit code 137"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+}
+]
+},
+"E3-auth": {
+"signal": "exit=1",
+"hooks": [
+{
+"session_id": "51811881-f643-4298-a3ad-eaf52043328d",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/51811881-f643-4298-a3ad-eaf52043328d.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "51811881-f643-4298-a3ad-eaf52043328d",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/51811881-f643-4298-a3ad-eaf52043328d.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "a32389be-0262-400d-9396-954192d1957a",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "51811881-f643-4298-a3ad-eaf52043328d",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/51811881-f643-4298-a3ad-eaf52043328d.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "a32389be-0262-400d-9396-954192d1957a",
+"hook_event_name": "StopFailure",
+"error": "authentication_failed",
+"last_assistant_message": "Not logged in \u00b7 Please run /login"
+},
+{
+"session_id": "51811881-f643-4298-a3ad-eaf52043328d",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/51811881-f643-4298-a3ad-eaf52043328d.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "a32389be-0262-400d-9396-954192d1957a",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"isApiErrorMessage": true,
+"error": "authentication_failed",
+"message": {
+"role": "assistant",
+"stop_reason": "stop_sequence",
+"content": [
+{
+"type": "text",
+"text": "Not logged in \u00b7 Please run /login"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E3-overflow": {
+"signal": "exit=1",
+"hooks": [
+{
+"session_id": "eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0f7f036c-3597-4f8f-be19-e6728f5ff760",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0f7f036c-3597-4f8f-be19-e6728f5ff760",
+"hook_event_name": "StopFailure",
+"error": "invalid_request",
+"error_details": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 215000 tokens > 200000 maximum\"}}",
+"last_assistant_message": "Prompt is too long \u00b7 the request is ~215000 tokens (limit 200000) but this conversation is only ~2506 tokens \u2014 the rest is system prompt, tool definitions, and attachment content. A single-exchange conversation cannot be compacted; reduce attached files/tools or start with less context."
+},
+{
+"session_id": "eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/eb0c8cd0-5ba9-4d0a-8d59-452bf0baa104.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0f7f036c-3597-4f8f-be19-e6728f5ff760",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"isApiErrorMessage": true,
+"error": "invalid_request",
+"message": {
+"role": "assistant",
+"stop_reason": "stop_sequence",
+"content": [
+{
+"type": "text",
+"text": "Prompt is too long \u00b7 the request is ~215000 tokens (limit 200000) but this conversation is only ~2506 tokens \u2014 the rest is system prompt, tool definitions, and attachment content. A single-exchange conversation cannot be compacted; reduce attached files/tools or start with less context."
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E3-overloaded": {
+"signal": "exit=1",
+"hooks": [
+{
+"session_id": "c3161929-722b-44cc-8be1-729de9e27f35",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c3161929-722b-44cc-8be1-729de9e27f35.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "c3161929-722b-44cc-8be1-729de9e27f35",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c3161929-722b-44cc-8be1-729de9e27f35.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "1bdbd02d-6438-48e4-a44d-a570a0daeac1",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "c3161929-722b-44cc-8be1-729de9e27f35",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c3161929-722b-44cc-8be1-729de9e27f35.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "1bdbd02d-6438-48e4-a44d-a570a0daeac1",
+"hook_event_name": "StopFailure",
+"error": "server_error",
+"last_assistant_message": "API Error: 529 Overloaded. This is a server-side issue, usually temporary \u2014 try again in a moment. If it persists, check your inference gateway (203.0.113.7:18080)."
+},
+{
+"session_id": "c3161929-722b-44cc-8be1-729de9e27f35",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/c3161929-722b-44cc-8be1-729de9e27f35.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "1bdbd02d-6438-48e4-a44d-a570a0daeac1",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"isApiErrorMessage": true,
+"error": "server_error",
+"message": {
+"role": "assistant",
+"stop_reason": "stop_sequence",
+"content": [
+{
+"type": "text",
+"text": "API Error: 529 Overloaded. This is a server-side issue, usually temporary \u2014 try again in a moment. If it persists, check your inference gateway (203.0.113.7:18080)."
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E3-rate_limit": {
+"signal": "exit=1",
+"hooks": [
+{
+"session_id": "f778927c-263b-4e7b-9450-a537f2bf91d1",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/f778927c-263b-4e7b-9450-a537f2bf91d1.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "f778927c-263b-4e7b-9450-a537f2bf91d1",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/f778927c-263b-4e7b-9450-a537f2bf91d1.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "9a763835-1ce3-49a3-91f7-1a816f5480ba",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "f778927c-263b-4e7b-9450-a537f2bf91d1",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/f778927c-263b-4e7b-9450-a537f2bf91d1.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "9a763835-1ce3-49a3-91f7-1a816f5480ba",
+"hook_event_name": "StopFailure",
+"error": "rate_limit",
+"last_assistant_message": "API Error: Request rejected (429) \u00b7 Number of request tokens has exceeded your per-minute rate limit"
+},
+{
+"session_id": "f778927c-263b-4e7b-9450-a537f2bf91d1",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/f778927c-263b-4e7b-9450-a537f2bf91d1.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "9a763835-1ce3-49a3-91f7-1a816f5480ba",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"isApiErrorMessage": true,
+"error": "rate_limit",
+"message": {
+"role": "assistant",
+"stop_reason": "stop_sequence",
+"content": [
+{
+"type": "text",
+"text": "API Error: Request rejected (429) \u00b7 Number of request tokens has exceeded your per-minute rate limit"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E3-usage_limit": {
+"signal": "exit=1",
+"hooks": [
+{
+"session_id": "6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "59a36c11-1a81-482c-b33d-60e1820e234a",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "59a36c11-1a81-482c-b33d-60e1820e234a",
+"hook_event_name": "StopFailure",
+"error": "rate_limit",
+"last_assistant_message": "API Error: Request rejected (429) \u00b7 usage limit"
+},
+{
+"session_id": "6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6cd2dcfe-2a98-47f1-9dfa-9c2b3a875ff5.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "59a36c11-1a81-482c-b33d-60e1820e234a",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"isApiErrorMessage": true,
+"error": "rate_limit",
+"message": {
+"role": "assistant",
+"stop_reason": "stop_sequence",
+"content": [
+{
+"type": "text",
+"text": "API Error: Request rejected (429) \u00b7 usage limit"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E4-autocompact": {
+"signal": "exit=0",
+"hooks": [
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PostToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_response": {
+"stdout": "a",
+"stderr": "",
+"interrupted": false,
+"isImage": false,
+"noOutputExpected": false
+},
+"tool_use_id": "toolu_fake0",
+"duration_ms": 97
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PostToolBatch",
+"tool_calls": [
+{
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0",
+"tool_response": "a"
+}
+]
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PreCompact",
+"trigger": "auto",
+"custom_instructions": null
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"agent_id": "ae506943a9858d68c",
+"agent_type": "",
+"hook_event_name": "SubagentStop",
+"stop_hook_active": false,
+"agent_transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6/subagents/agent-ae506943a9858d68c.jsonl",
+"last_assistant_message": "<summary>fake summary of the session</summary>",
+"background_tasks": [],
+"session_crons": []
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "SessionStart",
+"source": "compact",
+"model": "claude-opus-5-5"
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PostCompact",
+"trigger": "auto",
+"compact_summary": "<summary>fake summary of the session</summary>"
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PostToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_response": {
+"stdout": "a",
+"stderr": "",
+"interrupted": false,
+"isImage": false,
+"noOutputExpected": false
+},
+"tool_use_id": "toolu_fake0",
+"duration_ms": 15
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PostToolBatch",
+"tool_calls": [
+{
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0",
+"tool_response": "a"
+}
+]
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo b",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake1"
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PostToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo b",
+"description": "fake step"
+},
+"tool_response": {
+"stdout": "b",
+"stderr": "",
+"interrupted": false,
+"isImage": false,
+"noOutputExpected": false
+},
+"tool_use_id": "toolu_fake1",
+"duration_ms": 13
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "PostToolBatch",
+"tool_calls": [
+{
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo b",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake1",
+"tool_response": "b"
+}
+]
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "Stop",
+"stop_hook_active": false,
+"last_assistant_message": "done (fake)",
+"background_tasks": [],
+"session_crons": []
+},
+{
+"session_id": "6c5b67e1-06a3-459b-bbaf-5381c95568b6",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/6c5b67e1-06a3-459b-bbaf-5381c95568b6.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e237e83f-c2dd-4c6d-af8d-839a9b4be041",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "echo a",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": false,
+"content": "a"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "system",
+"subtype": "compact_boundary"
+},
+{
+"type": "user",
+"isCompactSummary": true,
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<system-reminder>\n<tools-used-before-summary>Bash, mcp__rec__record</tools-used-before-summary>\n</system-reminder>\nSummary:\nfake summary of the ses"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "echo a",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": false,
+"content": "a"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake1",
+"name": "Bash",
+"input": {
+"command": "echo b",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake1",
+"is_error": false,
+"content": "b"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "end_turn",
+"content": [
+{
+"type": "text",
+"text": "done (fake)"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "system",
+"subtype": "stop_hook_summary"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E5-midapi-ABRT": {
+"signal": "sent ABRT \nexit=134",
+"hooks": [
+{
+"session_id": "3ac3bfb9-172f-455c-98c9-36c8d279f285",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/3ac3bfb9-172f-455c-98c9-36c8d279f285.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "3ac3bfb9-172f-455c-98c9-36c8d279f285",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/3ac3bfb9-172f-455c-98c9-36c8d279f285.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0f3b7918-2d30-41c1-8529-ffdd60389c6f",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+}
+]
+},
+"E5-midapi-INT": {
+"signal": "sent INT \nexit=0",
+"hooks": [
+{
+"session_id": "5c06905d-b1fd-4ae3-bd65-a8f7677b807c",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/5c06905d-b1fd-4ae3-bd65-a8f7677b807c.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "5c06905d-b1fd-4ae3-bd65-a8f7677b807c",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/5c06905d-b1fd-4ae3-bd65-a8f7677b807c.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "6674c2a8-2add-48e0-8724-475e6577fbb6",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "5c06905d-b1fd-4ae3-bd65-a8f7677b807c",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/5c06905d-b1fd-4ae3-bd65-a8f7677b807c.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "6674c2a8-2add-48e0-8724-475e6577fbb6",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "text",
+"text": "[Request interrupted by user]"
+}
+]
+}
+}
+]
+},
+"E5-midapi-SEGV": {
+"signal": "sent SEGV \nexit=139",
+"hooks": [
+{
+"session_id": "eddf2974-0daf-45cc-8a6e-1bd54c4e8909",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/eddf2974-0daf-45cc-8a6e-1bd54c4e8909.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "eddf2974-0daf-45cc-8a6e-1bd54c4e8909",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/eddf2974-0daf-45cc-8a6e-1bd54c4e8909.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c185aadc-2b12-4b2e-8212-81f94a4b2c49",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+}
+]
+},
+"E6-slowmcp": {
+"signal": "exit=0",
+"hooks": [
+{
+"session_id": "af1dba17-7bd9-47f0-b425-a607746ad609",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/af1dba17-7bd9-47f0-b425-a607746ad609.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "af1dba17-7bd9-47f0-b425-a607746ad609",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/af1dba17-7bd9-47f0-b425-a607746ad609.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e1378da2-d9fc-4104-bde8-a4fa6b15f6a6",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "af1dba17-7bd9-47f0-b425-a607746ad609",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/af1dba17-7bd9-47f0-b425-a607746ad609.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e1378da2-d9fc-4104-bde8-a4fa6b15f6a6",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "af1dba17-7bd9-47f0-b425-a607746ad609",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/af1dba17-7bd9-47f0-b425-a607746ad609.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e1378da2-d9fc-4104-bde8-a4fa6b15f6a6",
+"hook_event_name": "PostToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_response": {
+"stdout": "a",
+"stderr": "",
+"interrupted": false,
+"isImage": false,
+"noOutputExpected": false
+},
+"tool_use_id": "toolu_fake0",
+"duration_ms": 98
+},
+{
+"session_id": "af1dba17-7bd9-47f0-b425-a607746ad609",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/af1dba17-7bd9-47f0-b425-a607746ad609.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e1378da2-d9fc-4104-bde8-a4fa6b15f6a6",
+"hook_event_name": "PostToolBatch",
+"tool_calls": [
+{
+"tool_name": "Bash",
+"tool_input": {
+"command": "echo a",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0",
+"tool_response": "a"
+}
+]
+},
+{
+"session_id": "af1dba17-7bd9-47f0-b425-a607746ad609",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/af1dba17-7bd9-47f0-b425-a607746ad609.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e1378da2-d9fc-4104-bde8-a4fa6b15f6a6",
+"hook_event_name": "Stop",
+"stop_hook_active": false,
+"last_assistant_message": "done (fake)",
+"background_tasks": [],
+"session_crons": []
+},
+{
+"session_id": "af1dba17-7bd9-47f0-b425-a607746ad609",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/af1dba17-7bd9-47f0-b425-a607746ad609.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "e1378da2-d9fc-4104-bde8-a4fa6b15f6a6",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "echo a",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": false,
+"content": "a"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "end_turn",
+"content": [
+{
+"type": "text",
+"text": "done (fake)"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "system",
+"subtype": "stop_hook_summary"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E7-toolfail": {
+"signal": "exit=0",
+"hooks": [
+{
+"session_id": "973ee1ec-4032-4004-baf2-c6ea28e521d9",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/973ee1ec-4032-4004-baf2-c6ea28e521d9.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "973ee1ec-4032-4004-baf2-c6ea28e521d9",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/973ee1ec-4032-4004-baf2-c6ea28e521d9.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0b3ea80a-bc28-414c-8bea-ea7d2452c0e6",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "973ee1ec-4032-4004-baf2-c6ea28e521d9",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/973ee1ec-4032-4004-baf2-c6ea28e521d9.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0b3ea80a-bc28-414c-8bea-ea7d2452c0e6",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "ls /nonexistent-r2",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "973ee1ec-4032-4004-baf2-c6ea28e521d9",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/973ee1ec-4032-4004-baf2-c6ea28e521d9.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0b3ea80a-bc28-414c-8bea-ea7d2452c0e6",
+"hook_event_name": "PostToolUseFailure",
+"tool_name": "Bash",
+"tool_input": {
+"command": "ls /nonexistent-r2",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0",
+"error": "Exit code 2\nls: cannot access '/nonexistent-r2': No such file or directory",
+"is_interrupt": false,
+"duration_ms": 108
+},
+{
+"session_id": "973ee1ec-4032-4004-baf2-c6ea28e521d9",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/973ee1ec-4032-4004-baf2-c6ea28e521d9.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0b3ea80a-bc28-414c-8bea-ea7d2452c0e6",
+"hook_event_name": "PostToolBatch",
+"tool_calls": [
+{
+"tool_name": "Bash",
+"tool_input": {
+"command": "ls /nonexistent-r2",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0",
+"tool_response": "Exit code 2\nls: cannot access '/nonexistent-r2': No such file or directory"
+}
+]
+},
+{
+"session_id": "973ee1ec-4032-4004-baf2-c6ea28e521d9",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/973ee1ec-4032-4004-baf2-c6ea28e521d9.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0b3ea80a-bc28-414c-8bea-ea7d2452c0e6",
+"hook_event_name": "Stop",
+"stop_hook_active": false,
+"last_assistant_message": "done (fake)",
+"background_tasks": [],
+"session_crons": []
+},
+{
+"session_id": "973ee1ec-4032-4004-baf2-c6ea28e521d9",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/973ee1ec-4032-4004-baf2-c6ea28e521d9.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "0b3ea80a-bc28-414c-8bea-ea7d2452c0e6",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "ls /nonexistent-r2",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": true,
+"content": "Exit code 2\nls: cannot access '/nonexistent-r2': No such file or directory"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "end_turn",
+"content": [
+{
+"type": "text",
+"text": "done (fake)"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "system",
+"subtype": "stop_hook_summary"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"E8-blocked": {
+"signal": "exit=0",
+"hooks": [
+{
+"session_id": "3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup"
+},
+{
+"session_id": "3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c65c70b4-d1d3-4d55-af86-1f5b500427da",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c65c70b4-d1d3-4d55-af86-1f5b500427da",
+"hook_event_name": "PostToolBatch",
+"tool_calls": {
+"_trimmed_len": 420,
+"_head": "[{\"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"sleep 30\", \"description\": \"fake step\"}, \"tool_use_id\": \"toolu_fake0\", \"tool_response\": \"<tool_use_error>Blocked: standalone sleep 30. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a comm"
+}
+},
+{
+"session_id": "3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c65c70b4-d1d3-4d55-af86-1f5b500427da",
+"hook_event_name": "Stop",
+"stop_hook_active": false,
+"last_assistant_message": "done (fake)",
+"background_tasks": [],
+"session_crons": []
+},
+{
+"session_id": "3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/3ec2e3ec-9319-404f-b3da-5bc5f9e2fbb3.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c65c70b4-d1d3-4d55-af86-1f5b500427da",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "sleep 30",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": true,
+"content": "<tool_use_error>Blocked: standalone sleep 30. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "end_turn",
+"content": [
+{
+"type": "text",
+"text": "done (fake)"
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "system",
+"subtype": "stop_hook_summary"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"I0-probe": {
+"signal": "",
+"hooks": [
+{
+"session_id": "df13a8e6-1f87-4907-98b3-6d72a891e767",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/df13a8e6-1f87-4907-98b3-6d72a891e767.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup",
+"model": "claude-opus-5-5"
+},
+{
+"session_id": "df13a8e6-1f87-4907-98b3-6d72a891e767",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/df13a8e6-1f87-4907-98b3-6d72a891e767.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionEnd",
+"reason": "prompt_input_exit"
+}
+],
+"transcript": []
+},
+"I1-clear-exit": {
+"signal": "",
+"hooks": [
+{
+"session_id": "fa683e23-3f4d-4244-9dd7-d34091ffd18e",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fa683e23-3f4d-4244-9dd7-d34091ffd18e.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup",
+"model": "claude-opus-5-5"
+},
+{
+"session_id": "fa683e23-3f4d-4244-9dd7-d34091ffd18e",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/fa683e23-3f4d-4244-9dd7-d34091ffd18e.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "62a229a3-e395-4ab4-ba27-8d3299c8d407",
+"hook_event_name": "SessionEnd",
+"reason": "clear"
+},
+{
+"session_id": "e1fcf828-e673-4a78-a67d-79cdfa3a4e2b",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/e1fcf828-e673-4a78-a67d-79cdfa3a4e2b.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "clear"
+},
+{
+"session_id": "e1fcf828-e673-4a78-a67d-79cdfa3a4e2b",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/e1fcf828-e673-4a78-a67d-79cdfa3a4e2b.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "1e5926e5-0b77-4dfb-b838-68657cd4b4ff",
+"hook_event_name": "SessionEnd",
+"reason": "prompt_input_exit"
+}
+],
+"transcript": [
+{
+"type": "mode"
+},
+{
+"type": "file-history-snapshot"
+},
+{
+"type": "user",
+"isMeta": true,
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
+}
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "<command-name>/clear</command-name>\n            <command-message>clear</command-message>\n            <command-args></command-args>"
+}
+},
+{
+"type": "system",
+"subtype": "local_command",
+"isMeta": false
+},
+{
+"type": "file-history-snapshot"
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "cost-state"
+},
+{
+"type": "user",
+"isMeta": true,
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
+}
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "<command-name>/exit</command-name>\n            <command-message>exit</command-message>\n            <command-args></command-args>"
+}
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "<local-command-stdout>Bye!</local-command-stdout>"
+}
+}
+]
+},
+"I2-esc": {
+"signal": "",
+"hooks": [
+{
+"session_id": "53c8f479-241c-4baf-86e5-1bb501b58591",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/53c8f479-241c-4baf-86e5-1bb501b58591.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup",
+"model": "claude-opus-5-5"
+},
+{
+"session_id": "53c8f479-241c-4baf-86e5-1bb501b58591",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/53c8f479-241c-4baf-86e5-1bb501b58591.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "6bfecee1-f02e-4133-828c-2f48d6bcdb50",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "53c8f479-241c-4baf-86e5-1bb501b58591",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/53c8f479-241c-4baf-86e5-1bb501b58591.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "6bfecee1-f02e-4133-828c-2f48d6bcdb50",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "53c8f479-241c-4baf-86e5-1bb501b58591",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/53c8f479-241c-4baf-86e5-1bb501b58591.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "6bfecee1-f02e-4133-828c-2f48d6bcdb50",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "mode"
+},
+{
+"type": "permission-mode"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "file-history-snapshot"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "mode"
+},
+{
+"type": "permission-mode"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": true,
+"content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "text",
+"text": "[Request interrupted by user for tool use]"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "mode"
+},
+{
+"type": "permission-mode"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+}
+]
+},
+"I3-ctrlc-tool": {
+"signal": "",
+"hooks": [
+{
+"session_id": "29d9e353-099a-47c1-b0a2-dcae16606ac0",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/29d9e353-099a-47c1-b0a2-dcae16606ac0.jsonl",
+"cwd": "/home/u/w",
+"hook_event_name": "SessionStart",
+"source": "startup",
+"model": "claude-opus-5-5"
+},
+{
+"session_id": "29d9e353-099a-47c1-b0a2-dcae16606ac0",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/29d9e353-099a-47c1-b0a2-dcae16606ac0.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c327fa8f-e8bd-4baf-be21-e164e47ba771",
+"hook_event_name": "UserPromptSubmit",
+"prompt": "do the task"
+},
+{
+"session_id": "29d9e353-099a-47c1-b0a2-dcae16606ac0",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/29d9e353-099a-47c1-b0a2-dcae16606ac0.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c327fa8f-e8bd-4baf-be21-e164e47ba771",
+"hook_event_name": "PreToolUse",
+"tool_name": "Bash",
+"tool_input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+},
+"tool_use_id": "toolu_fake0"
+},
+{
+"session_id": "29d9e353-099a-47c1-b0a2-dcae16606ac0",
+"transcript_path": "/home/u/.claude/projects/-home-u-w/29d9e353-099a-47c1-b0a2-dcae16606ac0.jsonl",
+"cwd": "/home/u/w",
+"prompt_id": "c327fa8f-e8bd-4baf-be21-e164e47ba771",
+"hook_event_name": "SessionEnd",
+"reason": "other"
+}
+],
+"transcript": [
+{
+"type": "mode"
+},
+{
+"type": "permission-mode"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "file-history-snapshot"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": "do the task"
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "attachment"
+},
+{
+"type": "assistant",
+"message": {
+"role": "assistant",
+"stop_reason": "tool_use",
+"content": [
+{
+"type": "tool_use",
+"id": "toolu_fake0",
+"name": "Bash",
+"input": {
+"command": "python3 -c \"import time; time.sleep(25)\"",
+"description": "fake step"
+}
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "mode"
+},
+{
+"type": "permission-mode"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "toolu_fake0",
+"is_error": true,
+"content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+}
+]
+}
+},
+{
+"type": "attachment"
+},
+{
+"type": "user",
+"message": {
+"role": "user",
+"stop_reason": null,
+"content": [
+{
+"type": "text",
+"text": "[Request interrupted by user for tool use]"
+}
+]
+}
+},
+{
+"type": "last-prompt"
+},
+{
+"type": "mode"
+},
+{
+"type": "permission-mode"
+},
+{
+"type": "atis-latch"
+},
+{
+"type": "cost-state"
+}
+]
+}
+}

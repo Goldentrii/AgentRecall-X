@@ -1,0 +1,30 @@
+{
+ "source_run": "E5-payloads",
+ "hook_input": {
+  "session_id": "1f1dc6ab-93ac-4c2f-8b5b-1c372887638a",
+  "transcript_path": "/tmp/arx-e/cfg/projects/-tmp-arx-e-wd/1f1dc6ab-93ac-4c2f-8b5b-1c372887638a.jsonl",
+  "cwd": "/tmp/arx-e/wd",
+  "prompt_id": "c97addcd-85b3-49d4-a56f-d1e9c8cfa8f0",
+  "permission_mode": "default",
+  "effort": {
+   "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+   "command": "sleep 60",
+   "description": "bg long",
+   "run_in_background": true
+  },
+  "tool_response": {
+   "stdout": "",
+   "stderr": "",
+   "interrupted": false,
+   "isImage": false,
+   "noOutputExpected": false,
+   "backgroundTaskId": "bru51a9we"
+  },
+  "tool_use_id": "toolu_e1_0_55714",
+  "duration_ms": 60
+ }
+}

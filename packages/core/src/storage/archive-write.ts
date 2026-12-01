@@ -52,6 +52,10 @@ export interface ArchiveSessionInput {
   rawTranscript: string;
   /** Optional one-line human summary (first user message), for the index line. */
   summary?: string;
+  /** agent-resume §1.8: inferred end reason → frontmatter `endReason`. */
+  endReason?: string;
+  /** agent-resume §1.6: archive revision of this sid; > 1 writes `<date>--<sid>--r<rev>.md` (never overwrites). */
+  revision?: number;
 }
 
 export interface ArchiveSessionResult {
@@ -130,6 +134,7 @@ function buildFrontmatter(meta: {
   transcriptPath?: string;
   /** Count of secrets replaced at write time, or "scan-failed" (written unscrubbed). */
   secretsRedacted: number | "scan-failed";
+  endReason?: string;
 }): string {
   const lines = [
     "---",
@@ -139,6 +144,7 @@ function buildFrontmatter(meta: {
     `source: ${meta.source}`,
     `secretsRedacted: ${meta.secretsRedacted}`,
   ];
+  if (meta.endReason && /^[a-z_:]{1,60}$/.test(meta.endReason)) lines.push(`endReason: ${meta.endReason}`);
   if (meta.transcriptPath) {
     // JSON-encode to neutralize any newline/colon in the untrusted path.
     lines.push(`transcriptPath: ${JSON.stringify(meta.transcriptPath)}`);
@@ -197,7 +203,8 @@ export function archiveSession(input: ArchiveSessionInput): ArchiveSessionResult
       : archiveRawDir(slug);
     ensureDir(dir);
 
-    const dest = path.join(dir, `${todayISO()}--${sid}.md`);
+    const rev = typeof input.revision === "number" && input.revision > 1 ? `--r${Math.floor(input.revision)}` : "";
+    const dest = path.join(dir, `${todayISO()}--${sid}${rev}.md`);
 
     // Idempotent on the session UUID: never overwrite an existing dump.
     if (fs.existsSync(dest)) {
@@ -227,6 +234,7 @@ export function archiveSession(input: ArchiveSessionInput): ArchiveSessionResult
       source: "hook-archive",
       transcriptPath: input.transcriptPath,
       secretsRedacted,
+      endReason: input.endReason,
     });
 
     // Atomic write: tmp + rename so a partial dump never appears as complete.

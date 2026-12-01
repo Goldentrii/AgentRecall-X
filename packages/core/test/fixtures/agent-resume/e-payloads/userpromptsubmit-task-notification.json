@@ -1,0 +1,12 @@
+{
+ "source_run": "E5-payloads",
+ "hook_input": {
+  "session_id": "1f1dc6ab-93ac-4c2f-8b5b-1c372887638a",
+  "transcript_path": "/tmp/arx-e/cfg/projects/-tmp-arx-e-wd/1f1dc6ab-93ac-4c2f-8b5b-1c372887638a.jsonl",
+  "cwd": "/tmp/arx-e/wd",
+  "prompt_id": "c97addcd-85b3-49d4-a56f-d1e9c8cfa8f0",
+  "permission_mode": "default",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "<task-notification>\n<task-id>bcv8kj6sk</task-id>\n<tool-use-id>toolu_e3_0_56276</tool-use-id>\n<output-file>/tmp/claude-UID/-tmp-arx-e-wd/1f1dc6ab-93ac-4c2f-8b5b-1c372887638a/tasks/bcv8kj6sk.output</output-file>\n<status>completed</status>\n<summary>Background command \"bg short\" completed (exit code 0)</summary>\n</task-notification>"
+ }
+}

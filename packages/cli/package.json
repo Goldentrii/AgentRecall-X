@@ -4,14 +4,15 @@
   "description": "AgentRecall CLI: corrections, rules and session context shared by all your agents",
   "type": "module",
   "bin": {
-    "ar": "dist/index.js"
+    "ar": "dist/index.js",
+    "ar-hook": "dist/hook-fast.js"
   },
   "files": [
     "dist",
     "README.md"
   ],
   "scripts": {
-    "build": "tsc && node -e \"require('fs').chmodSync('dist/index.js', 0o755)\"",
+    "build": "tsc && node -e \"require('fs').chmodSync('dist/index.js', 0o755); require('fs').chmodSync('dist/hook-fast.js', 0o755)\"",
     "test": "node --test test/*.test.mjs"
   },
   "keywords": [

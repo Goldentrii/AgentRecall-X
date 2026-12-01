@@ -1,5 +1,7 @@
 /** Cards v1 (G1) — one session-id resolver for every CLI hook. Core getSessionId() is unchanged. */
 import type { Readable } from "node:stream";
+import { recordHookFailure } from "./hook-health.js";
+import { resumeSupported } from "./action-log.js";
 
 const ENV_KEYS = ["CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "SESSION_ID"] as const;
 const clean = (v: unknown): string | undefined =>
@@ -30,7 +32,10 @@ export function readHookStdin(stream: Readable & { isTTY?: boolean } = process.s
       done = true;
       clearTimeout(timer);
       stream.off("data", onData);
-      if (timedOut) { try { stream.destroy(); } catch { /* best effort */ } }
+      if (timedOut) {
+        try { stream.destroy(); } catch { /* best effort */ }
+        if (resumeSupported()) recordHookFailure("hook-stdin", new Error(`stdin not closed within ${timeoutMs} ms`)); // agent-resume P1-8 (decision #80)
+      }
       try {
         const v: unknown = JSON.parse(Buffer.concat(chunks).toString("utf-8").trim() || "{}");
         resolve(v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});

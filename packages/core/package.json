@@ -9,6 +9,22 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./action": {
+      "types": "./dist/action-entry.d.ts",
+      "import": "./dist/action-entry.js"
+    },
+    "./advisory": {
+      "types": "./dist/advisory-entry.d.ts",
+      "import": "./dist/advisory-entry.js"
+    },
+    "./lease": {
+      "types": "./dist/lease-entry.d.ts",
+      "import": "./dist/lease-entry.js"
+    },
+    "./lease-renew": {
+      "types": "./dist/lease-renew-entry.d.ts",
+      "import": "./dist/lease-renew-entry.js"
     }
   },
   "files": [
@@ -44,6 +60,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "sh-syntax": "^0.8.7",
     "typescript": "^5.7.0"
   },
   "engines": {

@@ -6,6 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Hooks: the README block is the `ar hook-settings` output.** On macOS and Linux, users of the 3.6.1 hook block should replace the whole AgentRecall block with it (renaming only the PreToolUse command to `ar-hook hook-pretool` without the PostToolUse entries leaves recorded actions open). The legacy `ar hook-pretool` stays an advisory that records nothing; on macOS and Linux its warning now triggers on the narrowed danger table (e.g. `rm -rf node_modules` no longer warns). A renamed MCP server needs `AGENT_RECALL_MCP_SERVERS` in the hooks' environment.
+- **Windows keeps the 3.6.1 behaviour (decision #80: resume is macOS/Linux only).** Windows = 3.6.1 + stronger secret scrubbing (argv credential rows: `mysql -p…`, `--password=…`, `PGPASSWORD=…`, `curl -u user:pass`, `sshpass -p`, …) + the bounded stdin reader of `ar hook-pretool`. There, `ar hook-settings` prints the 3.6.1 hook block (keep it) and `session_start({mode:"resume"})` is refused with an `agent_instruction`.
+
+---
+
 ## [3.6.1] — 2026-11-29
 
 ### Added

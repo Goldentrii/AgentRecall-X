@@ -860,7 +860,7 @@ export type {
 // 2026-09-17 — evolution p1a, transcript-audit.ts needs it and core cannot
 // depend on the cli package). packages/cli/src/utils/transcript-reader.ts
 // re-exports resolveSessionProject from here instead of duplicating it.
-export { resolveSessionProject, isSystemText, textFromContent, isBoilerplateRecord, SYSTEM_PREFIXES } from "./helpers/transcript-project.js";
+export { resolveSessionProject, isSystemText, textFromContent, isBoilerplateRecord, SYSTEM_PREFIXES, cwdProjectName, cwdProjectIdentity } from "./helpers/transcript-project.js";
 export type { ProjectCandidate, ResolvedSessionProject } from "./helpers/transcript-project.js";
 
 // Evolution p1a (2026-09-17) — `ar outcomes audit`: transcript-grounded
@@ -1204,3 +1204,61 @@ export type {
   RuleHealthSummary,
   PhantomDiagnosticsReport,
 } from "./tools-logic/phantom-rules.js";
+
+// ── agent-resume P1 (2026-11-30): action log, side-effect classes, end reason, liveness ──
+export {
+  classifyAction, classifyBash, isExternalReadCommand, isSecretPath, privatizePath, privatizeCommandPaths, inputSha, fileSha,
+  isDangerousCommand, pretoolTriggers, PRETOOL_DANGER_RE_361, sideEffectToolMatcher, nonSideEffectToolMatcher, MCP_READ_VERBS, MCP_WRITE_VERBS,
+  segments, headAndRest, innerCommands, commandsDeep, hasUnbalancedQuotes, DEPLOY_SCRIPT_RES, isLifecycleTool, isHttpClientTool, naiveSegments,
+  isLifecycleSessionTool, lifecycleSessionToolSource, toolClassOf,
+  analyzeCommand, analyzeBash,
+} from "./storage/action-class.js";
+export type { ActionClass, ActionClassification } from "./storage/action-class.js";
+export {
+  appendActionRecord, readActionLog, readActionMeta, updateActionMeta, listActionLogSids, serializeActionRecord, safeSid, isRotatedCopy, actionHashKey, resumeSupported,
+  actionLogDir, actionLogPath, actionMetaPath, acquireSidLock, pruneActionLogs, resolveActionLogRetentionDays,
+  _setActionLogScrubbersForTests, ACTION_LINE_MAX_BYTES, ACTION_ROTATE_BYTES, DEFAULT_ACTION_LOG_RETENTION_DAYS,
+} from "./storage/action-log.js";
+export type { ActionRecord, ActionRecordInput, ActionLogMeta, ActionEvent, ActionHost, WorkspaceFingerprint } from "./storage/action-log.js";
+export { recordsForHookEvent, summarizeToolInput, summarizeToolResponse, SUPPORTED_HOOK_EVENTS } from "./storage/action-hooks.js";
+export { inferEndReason, computeOpenActions, actedIntents, hasActed, parseTranscriptText, TRANSCRIPT_TAIL_BYTES } from "./storage/end-reason.js";
+export type { EndReason, EndReasonResult, OpenAction } from "./storage/end-reason.js";
+export {
+  holderAlive, findHostProcess, readProcessStart, pidState, defaultLivenessDeps, TIME_ONLY_WINDOW_MS, CROSS_HOST_TTL_MS, HOST_SIGNATURES,
+} from "./storage/liveness.js";
+export type { Holder, LivenessDeps, LivenessVerdict, HostProcess } from "./storage/liveness.js";
+export {
+  ingestHookEvent, lastLifecycleIsEnd, lastLifecycleRecord, sidHasEnded, lastActivityIso, sidLiveness, readFileTail, recordInterruptsFromTranscript,
+  reconcileOpenIntentsFromTranscript,
+} from "./storage/action-ingest.js";
+export { captureWorkspaceFingerprint, gitRootsOf, fsGitRoots } from "./storage/workspace-fingerprint.js";
+export { parseShell, SHELL_PARSE_MAX_BYTES } from "./storage/shell-lite.js";
+export type { ShParse, ShCmd, ShWord, ShHeredoc } from "./storage/shell-lite.js";
+export { pretoolAdvisory } from "./tools-logic/pretool-advisory.js";
+
+// ── agent-resume P2 (2026-11-30): resume briefing, handoff protocol, claim / lease ──
+export {
+  TASK_ID_RE, CLAIM_NONCE_RE, LEASE_TIMING, SESSION_TOOL_RE, taskIdForSid, validTaskId, taskDir, leasePath, taskRecordPath,
+  readTaskRecord, ensureTaskRecord, readLease, holderForSid, leaseHolderVerdict, claimLease, releaseLease, bindSidToTask,
+  renewLeaseForEvent, refreshLeaseHolderPid, resumeLeaseForSid, leaseOnFinalize, transferLeaseOnClear, findClearPredecessor,
+  markerPathFor, readWorktreeMarker, writeWorktreeMarker, claimsDir, writeClaimNonce, toolResponseText, bindClaimFromHook, consumePendingNonces,
+  leaseBeforeIngest, leaseAfterIngest, hookContextJson, readTaskLineage, LINEAGE_TRANSITIONS,
+} from "./storage/task-lease.js";
+export type {
+  Lease, LeaseHolder, LeaseState, LeaseHistoryEntry, TaskRecord, ClaimResult as LeaseClaimResult, ClaimOutcome, ClaimOpts, ReleaseOutcome, RenewOutcome,
+  HolderVerdict, WorktreeMarker, ClaimNonce, BindResult, TaskLineage, ResumeLeaseOutcome,
+} from "./storage/task-lease.js";
+export {
+  RESUME_MAX_CHARS, RESUME_SECTION_CAPS, RESUME_PROTOCOL_TEXT, resumeProtocolText, RESUMABLE_MAX_AGE_MS, NOT_RESUMABLE_END_REASONS, CONDITIONAL_END_REASONS, RESUME_SID_RE,
+  listResumableTasks, buildResumeData, renderResumeBriefing, verifyLines, pathOfWriteSummary, selectResumeTask, sessionStartResume,
+  resumablePointerLines, candidateLine, claimLabel, sidIsResumable, isOwnHolder, hooksSeenForHost, candidateForInterruptedSid, resolveOwnHost, _resetOwnHostCacheForTests,
+} from "./tools-logic/resume.js";
+export type { ResumeCandidate, ResumeData, ResumeInput, ResumeOutput, RenderedResume, ResumeStep, ResumeWrite, OwnHost } from "./tools-logic/resume.js";
+export {
+  runRedoGuard, renderPreToolUseStdout, isIdempotentCommand, readProcessTable, parseLstart, GUARD_RULES, GUARD_SCOPE_DAYS, NORMAL_END_REASONS, isUnattendedRun,
+} from "./storage/redo-guard.js";
+export type { GuardHit, GuardRuleId, GuardDecision, RedoGuardDeps, RedoGuardResult, LeaseView, ProcRow, PreToolUseDecisionOutput } from "./storage/redo-guard.js";
+export { effectKey, readHeadSha, strengthOf, EFFECT_ROWS, EFFECT_STRENGTH } from "./storage/effect-key.js";
+export type { EffectKey, EffectKeyOptions, EffectRow, EffectStrength } from "./storage/effect-key.js";
+export { shellWords } from "./storage/shell-words.js";
+export { readLineageAt, leaseDirForGuard, confirmTentativeClaim } from "./storage/lease-core.js";

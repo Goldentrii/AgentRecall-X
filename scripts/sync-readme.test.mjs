@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { absolutize } from "./sync-readme.mjs";
+import { absolutize, mapOutsideCode } from "./sync-readme.mjs";
 
 const RAW = "https://raw.githubusercontent.com/Goldentrii/AgentRecall-X/main/";
 const BLOB = "https://github.com/Goldentrii/AgentRecall-X/blob/main/";
@@ -22,9 +22,37 @@ test("anchors, absolute URLs and protocol-relative URLs are untouched", () => {
   assert.equal(absolutize(md), md);
 });
 
-test("the real README has no relative URL left after absolutize", () => {
+test("fenced code blocks (``` and ~~~) stay byte-identical, even with `](…)` inside; mirror: links around them are made absolute", () => {
+  const md = [
+    "[before](docs/a.md)",
+    "```json",
+    '{ "matcher": "[-_](?<!pull[-_])request", "x": "see [y](relative.md)" }',
+    "```",
+    "~~~",
+    'href="docs/raw.md" ](relative.md)',
+    "~~~",
+    "[after](docs/b.md)",
+  ].join("\n");
+  const out = absolutize(md).split("\n");
+  assert.equal(out[0], `[before](${BLOB}docs/a.md)`);
+  assert.deepEqual(out.slice(1, 7), md.split("\n").slice(1, 7), "code blocks untouched");
+  assert.equal(out[7], `[after](${BLOB}docs/b.md)`);
+});
+
+test("inline code spans stay untouched; mirror: a link on the same line is made absolute", () => {
+  assert.equal(absolutize("use `[x](y.md)` or ``a ` [z](w.md)`` then [doc](d.md)"), `use \`[x](y.md)\` or \`\`a \` [z](w.md)\`\` then [doc](${BLOB}d.md)`);
+});
+
+test("an unclosed fence leaves the rest of the document as code (CommonMark)", () => {
+  assert.equal(absolutize("```\n[a](b.md)\n"), "```\n[a](b.md)\n");
+});
+
+test("the real README has no relative URL left after absolutize (outside code)", () => {
   const md = absolutize(fs.readFileSync(new URL("../README.md", import.meta.url), "utf8"));
-  const urls = [...md.matchAll(/\b(?:src|srcset|href)="([^"]*)"/g), ...md.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]);
+  const prose = [];
+  mapOutsideCode(md, (t) => { prose.push(t); return t; });
+  const text = prose.join("\n");
+  const urls = [...text.matchAll(/\b(?:src|srcset|href)="([^"]*)"/g), ...text.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]);
   const relative = urls.filter((u) => !/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(u));
   assert.deepEqual(relative, []);
 });
