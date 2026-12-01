@@ -1,0 +1,26 @@
+{
+ "source_run": "E5b-todowrite-sub",
+ "hook_input": {
+  "session_id": "d78523e3-2e04-46bb-88c8-a981178a827a",
+  "transcript_path": "/tmp/arx-e/cfg/projects/-tmp-arx-e-wd/d78523e3-2e04-46bb-88c8-a981178a827a.jsonl",
+  "cwd": "/tmp/arx-e/wd",
+  "prompt_id": "33241619-bf5b-429e-8f31-a06da691f6a6",
+  "permission_mode": "default",
+  "effort": {
+   "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "done (fake)",
+  "background_tasks": [
+   {
+    "id": "a7d50830e178fe3fd",
+    "type": "subagent",
+    "status": "running",
+    "description": "arx sub",
+    "agent_type": "general-purpose"
+   }
+  ],
+  "session_crons": []
+ }
+}

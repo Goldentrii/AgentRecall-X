@@ -140,8 +140,13 @@ codex mcp add agent-recall -- npx -y agent-recall-mcp
 
 ### Hooks: Claude Code runs the loop for you
 
-Optional. Locally, Claude Code hooks fire memory without agent discipline. Install the CLI (`npm i -g agent-recall-cli` gives you `ar`) and wire the hooks you want in `~/.claude/settings.json`:
+Optional. Locally, Claude Code hooks fire memory without agent discipline. Install the CLI (`npm i -g agent-recall-cli` gives you `ar`), run `ar hook-settings` and merge the block it prints into `~/.claude/settings.json` (it only prints; it never edits your settings).
 
+**Upgrading from the 3.6.1 hooks (macOS / Linux): replace your whole AgentRecall hook block with the `ar hook-settings` block.** Renaming only the PreToolUse command to `ar-hook hook-pretool`, without the PostToolUse entries, records actions that can never close. The old `ar hook-pretool` keeps working as an advisory (row below), but it records nothing and never guards.
+
+**Windows: keep the 3.6.1 hook block (resume is macOS/Linux only).** On Windows every hook keeps its 3.6.1 behaviour and the resume hooks would do nothing, so `ar hook-settings` prints this block there (with that note on stderr):
+
+<!-- ar-hook-settings-windows:start -->
 ```json
 {
   "hooks": {
@@ -153,18 +158,191 @@ Optional. Locally, Claude Code hooks fire memory without agent discipline. Insta
   }
 }
 ```
+<!-- ar-hook-settings-windows:end -->
+
+On macOS and Linux, the block below is the `ar hook-settings` output, where `<node>` is your absolute node binary and `<ar>` is the CLI's `dist` directory (an automated test keeps the two identical):
+
+<!-- ar-hook-settings:start -->
+<details><summary>The full hook block</summary>
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/index.js hook-start"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/index.js hook-ambient"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|TaskStop|KillShell|KillBash|WebFetch|SendMessage|Cron[A-Za-z]*|[A-Za-z]*Worktree|Workflow|mcp__(?!(?!(?:.*[-_])?(?:create|update|delete|set|send|post|put|patch|remove|add|write|replace|reset|mark|move|merge|close|apply|execute|exec|run|insert|upsert|drop|publish|store|save|edit|rename|archive|assign|approve|comment|push|deploy|submit|invite|upload|import|sync|enable|disable|start|stop|cancel|kill|trigger|revoke|grant|lock|unlock|append|clear|purge|restore|transfer|fork|reply|schedule|commit|install|uninstall|register|destroy|modify|change|toggle|charge|pay|refund|order|purchase|notify|email|sms|message|tweet|invoice)(?:[-_]|$))(?!.*__(?:fetch|https?|request)|.*__.*[-_](?<!pull[-_])(?<!merge[-_])request(?:[-_]|$))(?:.*__)?(?:get|list|search|read|fetch|recall|check|view|describe|find|lookup|status|show|count|inspect|stats|info)(?:[-_][A-Za-z0-9]+)*$).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-pretool"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|TaskStop|KillShell|KillBash|WebFetch|SendMessage|Cron[A-Za-z]*|[A-Za-z]*Worktree|Workflow|mcp__(?!(?!(?:.*[-_])?(?:create|update|delete|set|send|post|put|patch|remove|add|write|replace|reset|mark|move|merge|close|apply|execute|exec|run|insert|upsert|drop|publish|store|save|edit|rename|archive|assign|approve|comment|push|deploy|submit|invite|upload|import|sync|enable|disable|start|stop|cancel|kill|trigger|revoke|grant|lock|unlock|append|clear|purge|restore|transfer|fork|reply|schedule|commit|install|uninstall|register|destroy|modify|change|toggle|charge|pay|refund|order|purchase|notify|email|sms|message|tweet|invoice)(?:[-_]|$))(?!.*__(?:fetch|https?|request)|.*__.*[-_](?<!pull[-_])(?<!merge[-_])request(?:[-_]|$))(?:.*__)?(?:get|list|search|read|fetch|recall|check|view|describe|find|lookup|status|show|count|inspect|stats|info)(?:[-_][A-Za-z0-9]+)*$).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action"
+          }
+        ]
+      },
+      {
+        "matcher": "^(?!mcp__(?:agent-recall|agent-recall-hosted|plugin_(?:[A-Za-z0-9-]|_(?!_))*agent-recall(?:[A-Za-z0-9-]|_(?!_))*)__session_(?:start|end)$)(?!(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|TaskStop|KillShell|KillBash|WebFetch|SendMessage|Cron[A-Za-z]*|[A-Za-z]*Worktree|Workflow|mcp__(?!(?!(?:.*[-_])?(?:create|update|delete|set|send|post|put|patch|remove|add|write|replace|reset|mark|move|merge|close|apply|execute|exec|run|insert|upsert|drop|publish|store|save|edit|rename|archive|assign|approve|comment|push|deploy|submit|invite|upload|import|sync|enable|disable|start|stop|cancel|kill|trigger|revoke|grant|lock|unlock|append|clear|purge|restore|transfer|fork|reply|schedule|commit|install|uninstall|register|destroy|modify|change|toggle|charge|pay|refund|order|purchase|notify|email|sms|message|tweet|invoice)(?:[-_]|$))(?!.*__(?:fetch|https?|request)|.*__.*[-_](?<!pull[-_])(?<!merge[-_])request(?:[-_]|$))(?:.*__)?(?:get|list|search|read|fetch|recall|check|view|describe|find|lookup|status|show|count|inspect|stats|info)(?:[-_][A-Za-z0-9]+)*$).*)$).*$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action",
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "^(?!(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|TaskStop|KillShell|KillBash|WebFetch|SendMessage|Cron[A-Za-z]*|[A-Za-z]*Worktree|Workflow|mcp__(?!(?!(?:.*[-_])?(?:create|update|delete|set|send|post|put|patch|remove|add|write|replace|reset|mark|move|merge|close|apply|execute|exec|run|insert|upsert|drop|publish|store|save|edit|rename|archive|assign|approve|comment|push|deploy|submit|invite|upload|import|sync|enable|disable|start|stop|cancel|kill|trigger|revoke|grant|lock|unlock|append|clear|purge|restore|transfer|fork|reply|schedule|commit|install|uninstall|register|destroy|modify|change|toggle|charge|pay|refund|order|purchase|notify|email|sms|message|tweet|invoice)(?:[-_]|$))(?!.*__(?:fetch|https?|request)|.*__.*[-_](?<!pull[-_])(?<!merge[-_])request(?:[-_]|$))(?:.*__)?(?:get|list|search|read|fetch|recall|check|view|describe|find|lookup|status|show|count|inspect|stats|info)(?:[-_][A-Za-z0-9]+)*$).*)$)mcp__(?:agent-recall|agent-recall-hosted|plugin_(?:[A-Za-z0-9-]|_(?!_))*agent-recall(?:[A-Za-z0-9-]|_(?!_))*)__session_(?:start|end)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|TaskStop|KillShell|KillBash|WebFetch|SendMessage|Cron[A-Za-z]*|[A-Za-z]*Worktree|Workflow|mcp__(?!(?!(?:.*[-_])?(?:create|update|delete|set|send|post|put|patch|remove|add|write|replace|reset|mark|move|merge|close|apply|execute|exec|run|insert|upsert|drop|publish|store|save|edit|rename|archive|assign|approve|comment|push|deploy|submit|invite|upload|import|sync|enable|disable|start|stop|cancel|kill|trigger|revoke|grant|lock|unlock|append|clear|purge|restore|transfer|fork|reply|schedule|commit|install|uninstall|register|destroy|modify|change|toggle|charge|pay|refund|order|purchase|notify|email|sms|message|tweet|invoice)(?:[-_]|$))(?!.*__(?:fetch|https?|request)|.*__.*[-_](?<!pull[-_])(?<!merge[-_])request(?:[-_]|$))(?:.*__)?(?:get|list|search|read|fetch|recall|check|view|describe|find|lookup|status|show|count|inspect|stats|info)(?:[-_][A-Za-z0-9]+)*$).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action"
+          }
+        ]
+      },
+      {
+        "matcher": "^(?!mcp__(?:agent-recall|agent-recall-hosted|plugin_(?:[A-Za-z0-9-]|_(?!_))*agent-recall(?:[A-Za-z0-9-]|_(?!_))*)__session_(?:start|end)$)(?!(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Task|Agent|TaskStop|KillShell|KillBash|WebFetch|SendMessage|Cron[A-Za-z]*|[A-Za-z]*Worktree|Workflow|mcp__(?!(?!(?:.*[-_])?(?:create|update|delete|set|send|post|put|patch|remove|add|write|replace|reset|mark|move|merge|close|apply|execute|exec|run|insert|upsert|drop|publish|store|save|edit|rename|archive|assign|approve|comment|push|deploy|submit|invite|upload|import|sync|enable|disable|start|stop|cancel|kill|trigger|revoke|grant|lock|unlock|append|clear|purge|restore|transfer|fork|reply|schedule|commit|install|uninstall|register|destroy|modify|change|toggle|charge|pay|refund|order|purchase|notify|email|sms|message|tweet|invoice)(?:[-_]|$))(?!.*__(?:fetch|https?|request)|.*__.*[-_](?<!pull[-_])(?<!merge[-_])request(?:[-_]|$))(?:.*__)?(?:get|list|search|read|fetch|recall|check|view|describe|find|lookup|status|show|count|inspect|stats|info)(?:[-_][A-Za-z0-9]+)*$).*)$).*$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-action",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/index.js hook-end"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<node> <ar>/hook-fast.js hook-session-end"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
+<!-- ar-hook-settings:end -->
+
+It uses the absolute node binary (a `#!/usr/bin/env node` version-manager shim adds 50–300 ms to every tool call), registers PreToolUse and a synchronous PostToolUse only for side-effect tools (read-only MCP tools such as `…__list_*` / `…__get_*` are left out), and makes every other PostToolUse async. Claude Code kills async hooks when `-p` ends, so result-bearing hooks for side-effect tools stay synchronous. `ar hook-correction` and `ar hook-save` are optional extra `UserPromptSubmit` hooks. Every record is secret-scrubbed at write; see [the action log](#session-end-and-the-action-log).
+
+**Renamed MCP server:** if AgentRecall's MCP server is registered under another name than `agent-recall` / `agent-recall-hosted`, set `AGENT_RECALL_MCP_SERVERS=<name>[,<name>…]` in the environment the **hooks** run in (the `env` block of `~/.claude/settings.json`), not only in the MCP server's own config. The hooks use it to recognise AgentRecall's own tools: claim binding and the read-equivalent lifecycle class.
 
 
 | Command | Claude Code hook | What it does |
 |---|---|---|
 | `ar hook-start` | SessionStart | Injects the cards (owner, hard rules, state). `AGENT_RECALL_SESSION_START_MODE=full` for every section |
 | `ar hook-correction` | UserPromptSubmit | Captures corrections silently |
-| `ar hook-ambient` | UserPromptSubmit | Injects relevant memories (≥2-word overlap floor) |
+| `ar hook-ambient` | UserPromptSubmit | Injects relevant memories (≥2-word overlap floor); records the prompt (working memory + action log) |
 | `ar hook-save` | UserPromptSubmit | "save" / "retain" → prompts `session_end` |
-| `ar hook-pretool` | PreToolUse | Warns on npm publish, git push, rm -rf, deploy, DROP TABLE |
-| `ar hook-end` | Stop | Auto-saves the journal if not saved today |
+| `ar-hook hook-pretool` | PreToolUse | Records the intended action before it runs, runs the redo guard; warns on npm publish, git push, rm -rf, deploy, DROP TABLE |
+| `ar hook-pretool` | PreToolUse (legacy 3.6.1 block) | Advisory only: warns before a command in the danger table. That table is narrower than 3.6.1's (e.g. `rm -rf node_modules` no longer warns; Windows keeps the 3.6.1 trigger). Records nothing, no redo guard |
+| `ar-hook hook-action` | PostToolUse, PostToolUseFailure, PostToolBatch, StopFailure, PreCompact, SubagentStop | Records results, failures and API errors in the action log |
+| `ar hook-end` | Stop | Marks the end of the turn (no archive here any more); saves the journal summary once per session if captures exist |
+| `ar-hook hook-session-end` | SessionEnd | Records the end and starts `ar finalize` in the background: raw archive, session card with its end reason |
+| `ar finalize <sid>` / `--all` | — | Finalize a session by hand. Sessions killed without SessionEnd are finalized by the next `hook-start` |
 | `ar health` | — | Recent hook failures (fail-loud) |
 | `ar identity set <file>` | — | Owner identity card, loaded first by every session |
+
+#### Session end and the action log
+
+Stop fires after every turn, so it no longer saves anything: the archive and session card are written once the session has really ended (SessionEnd, or the next `hook-start` when the session was killed). Each session keeps a local, secret-scrubbed action log in `~/.agent-recall/action-log/` (deleted 30 days after the session is finalized; `AGENT_RECALL_ACTION_LOG_RETENTION_DAYS`). The end reason (normal, interrupted, rate limit, killed mid-tool …) is inferred from it.
 
 ### Skill: Claude Code
 

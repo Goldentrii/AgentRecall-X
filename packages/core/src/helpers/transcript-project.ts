@@ -34,6 +34,9 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { slugForDetectedName } from "../storage/project.js";
 import { projectsRootDir } from "../storage/paths.js";
+import { execFileSync } from "node:child_process";
+import { gitRootsOf } from "../storage/workspace-fingerprint.js";
+import { resumeSupported } from "../storage/action-log.js";
 
 // ---------------------------------------------------------------------------
 // Message extraction (also used by transcript-audit.ts's own full-file scan)
@@ -118,15 +121,84 @@ function bumpCount(counts: Map<string, number>, slug: string, by = 1): void {
 /** Signal 1: cwd field frequency, restricted to paths under ~/Projects/<name>. */
 const CWD_PROJECT_RE = /^\/Users\/[^/]+\/(?:[Pp]rojects?)\/([^/]+)/;
 
-function cwdSignal(lines: unknown[]): Map<string, number> {
+/**
+ * F4 (agent-resume §1.7): a cwd outside `/Users/<u>/Projects/<name>` (Linux `/home/…`, any other layout) is
+ * resolved through git → main-repo identity (worktrees map back via the common dir; remote basename first,
+ * toplevel basename second) → a non-git dir under $HOME (≠ $HOME) by basename → nothing (stays _unclaimed).
+ * Memoised per cwd; each git call is capped at 300 ms. Never throws.
+ */
+/** Directories that are never a project identity of their own (fix round 1 M8; owner decision pending). */
+const ZONE_ROOTS = ["Projects", "Downloads", "Desktop", "Documents"];
+
+function excludedDir(dir: string, home: string): boolean {
+  const abs = path.resolve(dir);
+  if (home && abs === path.resolve(home)) return true;
+  if (home && ZONE_ROOTS.some((z) => abs === path.join(home, z))) return true;
+  const rel = home ? path.relative(home, abs) : "";
+  if (rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(path.sep).some((seg) => seg.startsWith("."))) return true; // ~/.claude, ~/.config/…
+  return false;
+}
+
+export interface CwdIdentity { name: string; /** may create a NEW project slug (git identity only) */ mint: boolean }
+const cwdIdMemo = new Map<string, CwdIdentity | null>();
+
+/**
+ * F4 (agent-resume §1.7, narrowed in fix round 1 M8): a cwd outside `/Users/<u>/Projects/<name>` resolves through
+ * git → main-repo identity (worktrees map back via the common dir; remote basename, else toplevel basename) —
+ * and only a git identity may MINT a new slug. Excluded entirely: $HOME itself, the zone roots
+ * (~/Projects, ~/Downloads, ~/Desktop, ~/Documents) and anything inside a dot-dir (~/.claude, ~/.config …).
+ * Non-git dirs under $HOME are a candidate by basename on Linux only, and never mint (they must match an
+ * existing project). Memoised per (HOME, cwd); repo roots come from the filesystem (gitRootsOf), the remote lookup
+ * is a git call capped at 300 ms. Never throws.
+ */
+export function cwdProjectIdentity(cwd: string): CwdIdentity | null {
+  if (!resumeSupported()) return null; // decision #80: Windows keeps the 3.6.1 cwd signal (no F4)
+  const home = os.homedir();
+  const key = `${home}\0${cwd}`;
+  if (cwdIdMemo.has(key)) return cwdIdMemo.get(key) ?? null;
+  let id: CwdIdentity | null = null;
+  try {
+    const roots = gitRootsOf(cwd); // filesystem parse; a git spawn only when it cannot decide
+    if (roots) {
+      const mainRoot = path.basename(roots.commonDir) === ".git" ? path.dirname(roots.commonDir) : roots.toplevel;
+      // The MAIN repo root decides (SPEC §1.7: a worktree maps to its main repo) — a worktree checked out under
+      // <repo>/.claude/worktrees/<lane> is NOT a dot-dir identity of its own (fix round 3 N3).
+      if (!excludedDir(mainRoot, home)) {
+        let remote = "";
+        try {
+          remote = execFileSync("git", ["config", "--get", "remote.origin.url"], { cwd: mainRoot, timeout: 300, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        } catch { /* no remote */ }
+        const name = (remote && path.basename(remote, ".git")) || path.basename(mainRoot);
+        if (name) id = { name, mint: true };
+      }
+    } else if (process.platform === "linux" && home) {
+      const rel = path.relative(home, cwd);
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel) && !excludedDir(cwd, home) && fs.existsSync(cwd)) {
+        id = { name: path.basename(cwd), mint: false };
+      }
+    }
+  } catch { id = null; }
+  cwdIdMemo.set(key, id);
+  return id;
+}
+
+/** Name-only view (transcript-reader's projectGuess fallback). */
+export function cwdProjectName(cwd: string): string | null {
+  return cwdProjectIdentity(cwd)?.name ?? null;
+}
+
+function cwdSignal(lines: unknown[], verified?: Set<string>): Map<string, number> {
   const counts = new Map<string, number>();
   for (const d of lines) {
     if (!d || typeof d !== "object") continue;
     const cwd = (d as Record<string, unknown>).cwd;
     if (typeof cwd !== "string") continue;
     const m = CWD_PROJECT_RE.exec(cwd);
-    if (!m) continue;
-    bumpCount(counts, m[1].replace(/[`'".,;)>]+$/, ""));
+    if (m) { bumpCount(counts, m[1].replace(/[`'".,;)>]+$/, "")); continue; }
+    const id = path.isAbsolute(cwd) ? cwdProjectIdentity(cwd) : null;
+    if (!id) continue;
+    bumpCount(counts, id.name);
+    if (id.mint) verified?.add(id.name);
   }
   return counts;
 }
@@ -201,7 +273,8 @@ function listExistingProjectSlugs(): Set<string> {
 export function resolveSessionProject(headText: string, tailText: string): ResolvedSessionProject {
   const lines = [...parseLines(headText), ...parseLines(tailText)];
 
-  const cwdCounts = cwdSignal(lines);
+  const verifiedCwd = new Set<string>();
+  const cwdCounts = cwdSignal(lines, verifiedCwd);
   const contentCounts = contentSignal(lines);
 
   const merged = new Map<string, number>();
@@ -239,7 +312,8 @@ export function resolveSessionProject(headText: string, tailText: string): Resol
   if (top) {
     const contentOnlyCount = contentCounts.get(top.slug) ?? 0;
     const projectsHomeDir = path.join(os.homedir(), "Projects", top.slug); // the folder's real name
-    if (contentOnlyCount >= 3 && fs.existsSync(projectsHomeDir)) {
+    // F4 / M8: only a cwd that resolved through git (outside $HOME, zone roots and dot-dirs) may mint.
+    if ((contentOnlyCount >= 3 && fs.existsSync(projectsHomeDir)) || verifiedCwd.has(top.slug)) {
       return { slug: slugForDetectedName(top.slug) as string, confidence: confidenceOf(top.count), candidates: ranked };
     }
   }

@@ -100,6 +100,8 @@ describe("continuity wave — hook-end round-trip (unified naming + card + recen
     // own resolution end-to-end, not the explicit-override path.
     const { code, stderr } = await runCli(["hook-end"], { stdin: payload, env: { HOME: home, USERPROFILE: home } });
     assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
+    // agent-resume §1.6 (F1): Stop only appends turn_end; the archive/card come from the finalizer (SessionEnd → `ar finalize`).
+    await runCli(["finalize", sid, "--force"], { env: { HOME: home, USERPROFILE: home } });
 
     const today = new Date().toISOString().slice(0, 10);
 
@@ -145,6 +147,8 @@ describe("continuity wave — hook-end round-trip (unified naming + card + recen
     const home = isolatedHome();
     const { code, stderr } = await runCli(["--project", overrideSlug, "hook-end"], { stdin: payload, env: { HOME: home, USERPROFILE: home } });
     assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
+    // agent-resume §1.6 (F1): Stop only appends turn_end; the archive/card come from the finalizer (SessionEnd → `ar finalize`).
+    await runCli(["--project", overrideSlug, "finalize", sid, "--force"], { env: { HOME: home, USERPROFILE: home } });
 
     const rawDir = path.join(TEST_ROOT, "projects", overrideSlug, "journal", "archive", "raw");
     assert.ok(fs.existsSync(rawDir), "raw archive should land under the EXPLICIT --project override");

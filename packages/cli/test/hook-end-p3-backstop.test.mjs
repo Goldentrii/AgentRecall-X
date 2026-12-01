@@ -177,6 +177,11 @@ describe("P3 backstop — (a) CONTRACT: Stop stdin field name is transcript_path
     // We pass ONLY this field — no aliases. Hook-end must read and act on it.
     const payload = { transcript_path: filePath, session_id: sid };
     const { code, stderr } = await runHookEnd("p3-contract", payload);
+    // agent-resume §1.6 (F1): Stop only appends turn_end; the archive/card come from the finalizer (SessionEnd → `ar finalize`).
+    await new Promise((resolve) => {
+      const c = spawn("node", [CLI, "--root", TEST_ROOT, "--project", "p3-contract", "finalize", sid, "--force"], { stdio: "ignore", env: { ...process.env, HOME: ISOLATED_HOME } });
+      c.on("close", resolve);
+    });
 
     assert.equal(code, 0, `exit code must be 0, stderr=${stderr}`);
     assert.ok(!/TypeError|ReferenceError|is not a function/.test(stderr), `no crash: ${stderr}`);

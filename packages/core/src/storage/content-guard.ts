@@ -258,6 +258,40 @@ function isProsePasswordValue(value: string): boolean {
   return true;
 }
 
+function argvValueDecide(_m: string, groups: Array<string | undefined>): string | null {
+  const value = groups[2] ?? "";
+  // "$VAR" = a reference; "//" = a URL, not user:pass; "-…" = the next flag (`--password -h db` prompts) — fix round 3 N5
+  if (!value || value.startsWith("$") || value.startsWith("[REDACTED") || value.startsWith("//") || value.startsWith("-")) return null;
+  return `${groups[0] ?? ""}${groups[1] ?? ""}[REDACTED:secret-value]`;
+}
+const ARGV_VALUE = String.raw`([^\s'"\\]{1,256})`;
+const ARGV_CREDENTIAL_ROWS: ReadonlyArray<ContentPattern> = [
+  // mysql / mariadb / mysqldump / mysqladmin -pSECRET (attached; `-p` alone prompts and is not matched).
+  // The command-name context is a LOOKBEHIND placed after the cheap `\s-p` anchor, so it is only evaluated where
+  // `-p` occurs — a long run of "mysql mysql …" never pays a 200-char scan per word (linearity test).
+  { re: new RegExp(String.raw`(\s-p)(?<=\b(?:mysql(?:dump|admin)?|mariadb)\b[^\n]{0,200}\s-p)()` + ARGV_VALUE, "g"), label: "argv password (-pX)", decide: argvValueDecide },
+  // --password=SECRET / --password SECRET (not --password-stdin)
+  { re: new RegExp(String.raw`(--password(?:=|[ \t]{1,8}))(['"]?)` + ARGV_VALUE, "g"), label: "argv password (--password)", decide: argvValueDecide },
+  // PGPASSWORD=… / MYSQL_PWD=… / REDISCLI_AUTH=… env prefixes (no digit filter, unlike the KV rule)
+  { re: new RegExp(String.raw`(\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH)=)(['"]?)` + ARGV_VALUE, "g"), label: "argv password (env prefix)", decide: argvValueDecide },
+  // redis-cli … -a SECRET
+  { re: new RegExp(String.raw`(\s-a[ \t]{1,8})(?<=\bredis-cli\b[^\n]{0,200}\s-a[ \t]{1,8})(['"]?)` + ARGV_VALUE, "g"), label: "argv password (redis-cli -a)", decide: argvValueDecide },
+  // docker login … -p SECRET
+  { re: new RegExp(String.raw`(\s-p[ \t]{1,8})(?<=\bdocker[ \t]{1,8}login\b[^\n]{0,200}\s-p[ \t]{1,8})(['"]?)` + ARGV_VALUE, "g"), label: "argv password (docker login -p)", decide: argvValueDecide },
+  // curl -u user:SECRET / --user user:SECRET (user kept). A numeric value is a uid:gid (`docker run -u 1000:1000`), kept.
+  { re: new RegExp(String.raw`((?:^|\s)(?:-u|--user)(?:=|[ \t]{1,8})['"]?[^\s:'"\\/]{1,128}:)()` + ARGV_VALUE, "g"), label: "argv credential (-u user:pass)",
+    decide: (m, g) => (/^\d+$/.test(g[2] ?? "") ? null : argvValueDecide(m, g)) },
+  // sshpass -p SECRET
+  { re: new RegExp(String.raw`(\bsshpass[ \t]{1,8}-p[ \t]{0,8})(['"]?)` + ARGV_VALUE, "g"), label: "argv password (sshpass -p)", decide: argvValueDecide },
+  // kubectl create secret … --from-literal=password=SECRET (any key naming a secret)
+  { re: new RegExp(String.raw`(--from-literal=[\w.-]{0,64}(?:password|passwd|secret|token|key)[\w.-]{0,64}=)(['"]?)` + ARGV_VALUE, "gi"), label: "argv secret (--from-literal)", decide: argvValueDecide },
+  // az login … -p SECRET
+  { re: new RegExp(String.raw`(\s-p[ \t]{1,8})(?<=\baz[ \t]{1,8}login\b[^\n]{0,200}\s-p[ \t]{1,8})(['"]?)` + ARGV_VALUE, "g"), label: "argv password (az login -p)", decide: argvValueDecide },
+  // htpasswd -b[…] FILE USER SECRET (batch mode takes the password as the last argument)
+  { re: new RegExp(String.raw`(\bhtpasswd(?:[ \t]{1,8}-[a-zA-Z]{1,8}){1,4}[ \t]{1,8}[^\s-]\S{0,255}[ \t]{1,8}[^\s-]\S{0,127}[ \t]{1,8})()` + ARGV_VALUE, "g"), label: "argv password (htpasswd -b)",
+    decide: (m, g) => (/\s-[a-zA-Z]*b/.test(g[0] ?? "") ? argvValueDecide(m, g) : null) },
+];
+
 const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
   {
     // URL-embedded credentials: scheme://user:pass@host — the WHOLE userinfo
@@ -388,6 +422,10 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<ContentPattern> = [
     label: "Slack webhook URL",
     decide: (_m, groups) => `${groups[0] ?? ""}[REDACTED:secret-value]`,
   },
+  // ── argv credentials (agent-resume fix round 1 M9): passwords typed on a command line. Class rows — extend by
+  // adding a row. Shape: (prefix)(optional quote)(value); a `$VAR` reference or an already-redacted value is kept.
+  // Values exclude quotes/backslashes so a JSONL-escaped command stays inside its string. Bounded quantifiers.
+  ...ARGV_CREDENTIAL_ROWS,
 ];
 
 /**

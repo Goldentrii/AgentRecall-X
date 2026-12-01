@@ -53,6 +53,7 @@ import {
   type CrystallizationCandidate,
 } from "../palace/awareness.js";
 import { archiveRawDir } from "../storage/paths.js";
+import { pruneActionLogs } from "../storage/action-log.js";
 import { readJsonSafe, writeJsonAtomic } from "../storage/fs-utils.js";
 import { readSupabaseConfig } from "../supabase/config.js";
 import {
@@ -348,6 +349,11 @@ export async function runSafetyConsolidation(
     pruned.ran = true;
   } catch (err) {
     pruned.error = err instanceof Error ? err.message : String(err);
+  }
+
+  // ── (b2) agent-resume §1.10: action logs, 30 days after finalize (global, not per project; manifest first) ──
+  if (!dryRun) {
+    try { pruneActionLogs(); } catch { /* never throws by contract — defensive */ }
   }
 
   // ── (c) graduate crystallization candidates (deterministic threshold) ───

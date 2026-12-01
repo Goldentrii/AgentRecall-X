@@ -51,6 +51,8 @@ npm test -w packages/core       # core only
 
 Tests are in `packages/core/test/*.test.mjs`. They use `node:test` and `node:assert/strict` — no Vitest or Jest.
 
+**Windows paths (decision #80):** the agent-resume features are macOS/Linux only; on Windows the default paths keep the 3.6.1 behaviour. `AGENT_RECALL_TEST_PLATFORM=win32` is a **test-only** switch that makes a POSIX run take the Windows code paths (`resumeSupported()` in `packages/core/src/storage/action-log.ts`); never set it outside tests. Resume-only tests import `describe` / `it` from `scripts/test-helpers/posix-only.mjs` and skip on Windows with the reason; a test of the Windows path sets the switch and keeps its POSIX mirror in a separate test that skips on a real Windows host.
+
 **Key rule:** tests that touch the filesystem must use `process.env.AGENT_RECALL_ROOT` pointing to a `tmpdir()` — never write to `~/.agent-recall` in tests. See `corrections-e2e.test.mjs` for the pattern.
 
 ## What to Contribute

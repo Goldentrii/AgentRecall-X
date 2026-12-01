@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { fileURLToPath } from "node:url";
 import { VERSION, setRoot } from "agent-recall-core";
 import type { Importance, WalkDepth } from "agent-recall-core";
 import { detectCorrection, scopeToTriggerSentences } from "./utils/correction-detector.js";
@@ -33,6 +34,9 @@ if (projectIdx >= 0 && args[projectIdx + 1]) {
 
 const command = args[0];
 const rest = args.slice(1);
+
+/** agent-resume P2: control-flow marker — hook-start printed the resume briefing instead of the cards render. */
+class ResumeBriefingPrinted extends Error {}
 
 function getFlag(flag: string, flagArgs: string[]): string | undefined {
   const idx = flagArgs.indexOf(flag);
@@ -1665,6 +1669,8 @@ async function main(): Promise<void> {
     // ── Hook commands — fired automatically by Claude Code hooks ──────────────
 
     case "hook-start": {
+      // decision #80: resume is POSIX-only; Windows runs the exact 3.6.1 hook-start
+      if (!core.resumeSupported()) { const { hookStart361 } = await import("./legacy-hooks-361.js"); await hookStart361(core, project); break; }
       // Fires once per session via SessionStart hook.
       // Loads context and surfaces watch_for warnings for the agent.
       // Uses a per-session lock file to avoid double-firing.
@@ -1673,21 +1679,34 @@ async function main(): Promise<void> {
       // (2026-07-31). core.getRoot() honors AGENT_RECALL_ROOT/setRoot()/--root
       // and falls back to the identical os.homedir()/.agent-recall default, so
       // this is a pure superset fix.
-      const lockDir = core.getRoot();
-      const lockFile = path.join(lockDir, ".hook-start-lock");
       // Cards v1 (G1): stdin session_id → CLAUDE_CODE_SESSION_ID → CLAUDE_SESSION_ID → SESSION_ID.
       const startPayload = await core.readHookStdin();
       const sessionId = core.resolveHookSessionId(startPayload);
       const lockKey = core.hookLockKey(sessionId); // nosid-<UTC hour> only without any id
-      // Claude Code re-fires SessionStart with the SAME session_id after compaction/clear
-      // (source "compact"/"clear"): the context window was emptied, so re-inject (the lock is still rewritten).
+      // agent-resume §1.6-4: per-sid marker <root>/.locks/<sid>.start replaces the global single-slot
+      // .hook-start-lock (interleaved sessions used to overwrite each other's key).
+      const lockFile = path.join(core.getRoot(), ".locks", `${lockKey.replace(/[^A-Za-z0-9._-]/g, "_")}.start`);
+      // Session ids (R2 §1.2 I1 + lane E, CC 2.1.332, P1-14): /clear → NEW id (source "clear");
+      // --resume / --continue → SAME id (source "resume"); --fork-session → new id (source "fork");
+      // compaction → same id (source "compact"). The old comment ("same id after clear") was wrong.
+      // Re-inject on compact/clear: the context window was emptied.
       const reinject = startPayload["source"] === "compact" || startPayload["source"] === "clear";
 
+      // agent-resume §1.3: session_start record + meta (host pid; refreshed on source:resume).
+      if (sessionId) {
+        try { core.ingestHookEvent({ hook_event_name: "SessionStart", ...startPayload, session_id: sessionId }); } catch (e) { core.recordHookFailure("hook-start-action", e); }
+      }
+
+      // agent-resume P2 (§2.1): `claude --resume` keeps the sid, so the per-sid dedupe below used to swallow it (R1 F8).
+      // A resumed sid with unfinished work gets the resume briefing instead; anything else still exits silently.
+      const startSource = typeof startPayload["source"] === "string" ? (startPayload["source"] as string) : "startup";
+      const dedupe = !reinject && fs.existsSync(lockFile);
       try {
-        if (!reinject && fs.existsSync(lockFile) && fs.readFileSync(lockFile, "utf-8").trim() === lockKey) {
-          // Already ran this session — silent exit
+        if (dedupe && startSource !== "resume") {
+          // Already ran this session — silent exit (the scan below still runs on the first start only)
           process.exit(0);
         }
+        fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
         fs.writeFileSync(lockFile, lockKey, "utf-8");
       } catch { /* non-blocking */ }
 
@@ -1703,13 +1722,16 @@ async function main(): Promise<void> {
         // AGENT_RECALL_SESSION_START_MODE=full restores every section. Anything else falls back to cards, loudly.
         const modeEnv = (process.env["AGENT_RECALL_SESSION_START_MODE"] ?? "").trim().toLowerCase() || "cards"; // blank = default, no warning
         const mode: "cards" | "full" = modeEnv === "full" ? "full" : "cards";
-        if (modeEnv !== "cards" && modeEnv !== "full") process.stderr.write(`[AgentRecall hook-start] AGENT_RECALL_SESSION_START_MODE=${modeEnv} is not cards|full — using cards\n`);
+        if (modeEnv !== "cards" && modeEnv !== "full" && modeEnv !== "resume") process.stderr.write(`[AgentRecall hook-start] AGENT_RECALL_SESSION_START_MODE=${modeEnv} is not cards|full|resume — using cards\n`);
+        // agent-resume P2: finalize dead sessions first (≤ 3, ≤ 1 s) so a SIGKILLed session is already a candidate — and
+        // before sessionStart, so a throwing render cannot skip the scan.
+        if (sessionId && !dedupe) {
+          try { const { scanAndFinalize } = await import("./utils/finalize.js"); scanAndFinalize({ max: 3, budgetMs: 1000, exceptSid: sessionId }); }
+          catch (e) { core.recordHookFailure("hook-start-finalize-scan", e); }
+        }
         const result = await core.sessionStart({ project, sid: sessionId, mode });
-        // Cards v2 (G6): the text is the shared core renderer — the same sections, cap, fence and order as the
-        // MCP terse payload and the SDK's fencedText, so the three surfaces cannot drift again. The F5 hook-health
-        // banner is a COMPUTED diagnostic, not memory: it is the renderer's `preamble`, printed before the fence
-        // (its pre-existing contract: literal FIRST line of stdout, continuity-wave.test.mjs). The semantic-prefetch
-        // block is this host's own extra and rides inside the fence as `extraLines` (full mode only).
+        // agent-resume P2: the resume entry — the briefing replaces cards, or ≤ 3 RESUMABLE lines follow them.
+        // F5 hook-health line: built BEFORE the resume entry so the resume briefing carries it too (review LOW).
         const preamble: string[] = [];
         try {
           const health = core.readHookHealth();
@@ -1717,6 +1739,21 @@ async function main(): Promise<void> {
             preamble.push(`⚠️ AgentRecall: ${health.failures_24h} hook failure${health.failures_24h === 1 ? "" : "s"} (24h) — memory may not be persisted → run 'ar health'`);
           }
         } catch { /* non-blocking — health line is best-effort */ }
+        let resumeOut: { briefing?: string; pointer?: string[] } = {};
+        if (sessionId) {
+          const { resumeAtHookStart } = await import("./utils/resume-hook.js");
+          resumeOut = await resumeAtHookStart({ source: startSource, sid: sessionId, slug: result.project ?? null, cwd: typeof startPayload["cwd"] === "string" ? (startPayload["cwd"] as string) : process.cwd(), forceResumeMode: modeEnv === "resume", cards: result });
+        }
+        if (dedupe && !resumeOut.briefing) process.exit(0);
+        if (resumeOut.briefing) {
+          process.stdout.write([...preamble, resumeOut.briefing].join("\n") + "\n\n");
+          throw new ResumeBriefingPrinted();
+        }
+        // Cards v2 (G6): the text is the shared core renderer — the same sections, cap, fence and order as the
+        // MCP terse payload and the SDK's fencedText, so the three surfaces cannot drift again. The F5 hook-health
+        // banner is a COMPUTED diagnostic, not memory: it is the renderer's `preamble`, printed before the fence
+        // (its pre-existing contract: literal FIRST line of stdout, continuity-wave.test.mjs). The semantic-prefetch
+        // block is this host's own extra and rides inside the fence as `extraLines` (full mode only).
 
         const extraLines: string[] = [];
         if (mode === "full") try { // the renderer shows extras in full mode only — skip the read in cards mode
@@ -1742,11 +1779,15 @@ async function main(): Promise<void> {
         // P1 fence (TOW2-388): everything retrieved/stored (cards, corrections, insights, journal excerpts, room
         // topics, cross-project titles, prefetch titles) is fenced as ONE block by the renderer; `preamble`
         // stays outside and first.
-        process.stdout.write(core.renderSessionStart(result, { preamble, extraLines, abTag: false }) + "\n\n"); // abTag: hook-start never printed the A/B arm
+        // RESUMABLE pointer (≤ 3 lines) right after the preamble, before the fence: inside Claude Code's 2,000-char preview
+        // even when the cards text is long (review LOW). No candidate → no lines → output unchanged.
+        process.stdout.write(core.renderSessionStart(result, { preamble: [...preamble, ...(resumeOut.pointer ?? [])], extraLines, abTag: false }) + "\n\n"); // abTag: hook-start never printed the A/B arm
       } catch (e) {
+        if (e instanceof ResumeBriefingPrinted) { /* resume briefing replaced the cards output (§2.1 L1) */ } else {
         // Never block the session — fail silently
         core.recordHookFailure("hook-start", e);
         process.stderr.write(`[AgentRecall hook-start] ${String(e)}\n`);
+        }
       }
 
       // ---- Working-memory orphan rescue (v3.4.42 working-memory wave) ----
@@ -1764,6 +1805,17 @@ async function main(): Promise<void> {
       // Defensive try/catch kept here even though the callee's own contract
       // is never-throw, matching this file's established convention for
       // best-effort core calls (see the hook-ambient `wmAppend` call site).
+      // ---- agent-resume §1.6-3b: finalize dead sessions (SIGKILL / crash: no SessionEnd ever fired) ----
+      // ≤ 3 per run, ≤ 1 s. Runs BEFORE the WM rescue so a sid with an action log is finalized (card with an
+      // end reason) instead of being rescued as an untrusted WM card.
+      // (agent-resume P2: with a session id the scan already ran before the render; without one it runs here.)
+      if (!sessionId) try {
+        const { scanAndFinalize } = await import("./utils/finalize.js");
+        scanAndFinalize({ max: 3, budgetMs: 1000, exceptSid: sessionId });
+      } catch (e) {
+        core.recordHookFailure("hook-start-finalize-scan", e);
+      }
+
       try {
         core.rescueOrphanedWorkingMemory();
       } catch (e) {
@@ -1775,6 +1827,8 @@ async function main(): Promise<void> {
     }
 
     case "hook-end": {
+      // decision #80: resume is POSIX-only; Windows runs the exact 3.6.1 hook-end (archive at the first Stop)
+      if (!core.resumeSupported()) { const { hookEnd361 } = await import("./legacy-hooks-361.js"); await hookEnd361(core, project); break; }
       // Fires at session Stop via Stop hook.
       //
       // Wave 2 (two-tier memory): FIRST do a mechanical, lossless, judgment-free
@@ -1796,206 +1850,88 @@ async function main(): Promise<void> {
       // → SESSION_ID; Cards v1 G1), else date (last resort — may collide same-day).
       const sid = (transcriptPath ? path.basename(transcriptPath, ".jsonl") : "") || resolvedSid || endToday;
 
-      const endLockKey = `${sid}-end`;
-      // Root-fix (2026-08-12, followups wave): flagged by review as the same
-      // bypass class as logSyncError (2026-07-31) — see hook-start's lockDir
-      // above for the full rationale.
-      const endLockFile = path.join(core.getRoot(), ".hook-end-lock");
+      // agent-resume §1.6 (F1 fix): Stop fires after EVERY turn. It now only appends a `turn_end` record
+      // (with the workspace fingerprint, 800 ms cap) — archive / card / recency / WM delete moved to the
+      // finalizer (`ar finalize`, SessionEnd hook, hook-start scan). The old global first-Stop lock is gone.
+      const alSid = core.safeSid(resolvedSid ?? (transcriptPath ? path.basename(transcriptPath, ".jsonl") : undefined));
+      // Summary-path marker (once per session, as before): <root>/.locks/<sid>.end
+      const endLockFile = path.join(core.getRoot(), ".locks", `${sid.replace(/[^A-Za-z0-9._-]/g, "_")}.end`);
 
-      // Continuity wave (2026-07-31) — F1 unified naming: ONE resolution shared
-      // by BOTH the raw-archive path (below) and the journal-summary path
-      // further down. Set inside the archive try-block once resolveSessionProject
-      // runs; the journal-summary path falls back to `project ?? "auto"` when
-      // this is still undefined (e.g. the archive block bailed out early —
-      // ambiguous multi-session skip, unreadable transcript, etc.) so that
-      // path never silently uses a DIFFERENT guess than the archive did.
+      // Continuity wave (2026-07-31) — F1 unified naming, shared with the journal-summary path below.
       let unifiedProjectSlug: string | undefined;
 
-      try {
-        if (fs.existsSync(endLockFile) && fs.readFileSync(endLockFile, "utf-8").trim() === endLockKey) {
-          process.exit(0);
+      if (alSid) {
+        try {
+          const cwd = typeof stop.cwd === "string" && stop.cwd ? stop.cwd : process.cwd();
+          const ws = core.captureWorkspaceFingerprint(cwd);
+          core.leaseBeforeIngest("Stop", { ...stop, session_id: alSid }); // MED-1: a still-pending claim of this host binds here too
+          core.ingestHookEvent({ ...stop, hook_event_name: "Stop", session_id: alSid }, { event: "Stop", extra: { ws } });
+        } catch (e) {
+          core.recordHookFailure("hook-end-turn", e);
         }
-        fs.writeFileSync(endLockFile, endLockKey, "utf-8");
-      } catch { /* non-blocking */ }
+      }
 
-      // ---- MECHANICAL ARCHIVE — unconditional, zero dependence on captures ----
+      // ---- P3: agent-intent backstop, now per turn: save intent → checkpoint archive right away ----
       try {
-        const { readTranscriptByPath, readTodaySessions, resolveSessionProject } = await import("./utils/transcript-reader.js");
-        // Resolve the transcript for THIS session. Prefer the explicit path.
-        // Without it, identify the session by id — NEVER blindly take the newest:
-        // with multiple windows open that would archive another session's bytes
-        // under this key and corrupt the archive. Only use "newest" when it is
-        // unambiguous (exactly one session today); otherwise skip + log.
+        const { readTranscriptByPath, readTodaySessions } = await import("./utils/transcript-reader.js");
+        // Resolve the transcript for THIS session. Prefer the explicit path; never blindly take the newest.
         let resolvedPath: string | undefined = transcriptPath;
-        let skippedAmbiguous = false;
         if (!resolvedPath) {
           const today = readTodaySessions();
           const wantId = resolvedSid ?? "";
           const byId = wantId ? today.find((s) => s.sessionId === wantId) : undefined;
-          if (byId) {
-            resolvedPath = byId.file;
-          } else if (today.length === 1) {
-            resolvedPath = today[0].file; // unambiguous
-          } else if (today.length > 1) {
+          if (byId) resolvedPath = byId.file;
+          else if (today.length === 1) resolvedPath = today[0].file; // unambiguous
+          else if (today.length > 1) {
             process.stderr.write(
               `[AgentRecall hook-end] no transcript_path and ${today.length} sessions today with no id match — skipping archive to avoid archiving the wrong session\n`,
             );
-            skippedAmbiguous = true;
           }
         }
-
-        // ---- P3: agent-intent backstop scan ----
-        // Best-effort, bounded, try/catch — MUST NOT throw into the Stop hook.
-        // If the agent's last few assistant messages express a durable save intent
-        // (saveTriggerKind === 'explicit-save'), force the archive even when the
-        // normal resolution would skip (ambiguous multi-session, no explicit path).
-        // Uses the stdin transcript_path as a last-resort fallback in the skip case.
-        try {
-          const scanPath = resolvedPath ?? (skippedAmbiguous ? transcriptPath : undefined);
-          if (scanPath) {
-            const { saveTriggerKind } = await import("agent-recall-core");
-            const scanSrc = readTranscriptByPath(scanPath);
-            if (scanSrc && typeof scanSrc.rawTail === "string") {
-              // Extract the last 3 assistant messages from the tail (bounded).
-              const SCAN_LIMIT = 3;
-              const tailLines: unknown[] = [];
-              for (const line of scanSrc.rawTail.split("\n").filter(Boolean)) {
-                try { tailLines.push(JSON.parse(line)); } catch { /* skip malformed */ }
-              }
-              const assistantTexts: string[] = [];
-              for (let i = tailLines.length - 1; i >= 0 && assistantTexts.length < SCAN_LIMIT; i--) {
-                const rec = tailLines[i] as Record<string, unknown> | null;
-                if (!rec || rec.type !== "assistant") continue;
-                const msg = rec.message as Record<string, unknown> | undefined;
-                const content = msg?.content;
-                if (!Array.isArray(content)) continue;
-                const prose = content
-                  .filter((c) => (c as Record<string, unknown>).type === "text")
-                  .map((c) => String((c as Record<string, unknown>).text ?? ""))
-                  .join(" ")
-                  .trim();
-                if (prose) assistantTexts.push(prose);
-              }
-              const agentIntentDetected = assistantTexts.some(
-                (t) => saveTriggerKind(t) === "explicit-save",
-              );
-              if (agentIntentDetected) {
-                process.stderr.write("[AgentRecall hook-end] agent save-intent detected — ensuring archive fires\n");
-                // Force the resolved path when we were in the skip-due-to-ambiguity case.
-                if (!resolvedPath && scanPath) {
-                  resolvedPath = scanPath;
-                }
-              }
+        if (resolvedPath && alSid) {
+          const rp = resolvedPath;
+          core.updateActionMeta(alSid, (cur) => (cur && !cur.transcript_path ? { ...cur, transcript_path: rp } : null));
+          const { saveTriggerKind } = await import("agent-recall-core");
+          const scanSrc = readTranscriptByPath(resolvedPath);
+          if (scanSrc && typeof scanSrc.rawTail === "string") {
+            const SCAN_LIMIT = 3;
+            const tailLines: unknown[] = [];
+            for (const line of scanSrc.rawTail.split("\n").filter(Boolean)) {
+              try { tailLines.push(JSON.parse(line)); } catch { /* skip malformed */ }
             }
-          }
-        } catch { /* intent scan is best-effort — never surface into Stop turn */ }
-
-        // Read the actual transcript file (gives a verbatim rawTail). Key the
-        // archive on the file's own UUID so content and key always agree.
-        const src = resolvedPath ? readTranscriptByPath(resolvedPath) : null;
-        if (src && resolvedPath && typeof src.rawTail === "string") {
-          // resolvedPath is narrowed to string here; its basename IS the session UUID.
-          const archiveSid = path.basename(resolvedPath, ".jsonl");
-
-          // ---- Continuity wave (2026-07-31): ONE unified project resolution ----
-          // F1's resolveSessionProject() replaces the old split-brain guess
-          // (raw-archive path used src.projectGuess; the journal-summary path
-          // below used to re-derive its own value from `project ?? "auto"`
-          // independently — the exact split-brain bug this wave fixes). Computed
-          // ONCE here and reused by archiveSession, enqueueConsolidation, the
-          // session card, the recency-index append, AND the journal-summary
-          // path further down (`resolvedProj`) — a single source of truth for
-          // "what project does this session belong to". An explicit `--project`
-          // override always wins over the guess (never overridden by it).
-          const resolved = resolveSessionProject(src.headText ?? "", src.tailText ?? "");
-          const proj = project ?? resolved.slug;
-          // Confidence is only meaningful for a GUESS — an explicit --project
-          // override is maximal certainty (human-specified), not a guess.
-          const projConfidence = project ? 1 : resolved.confidence;
-          // Shared with the journal-summary path below — the single-namer fix.
-          unifiedProjectSlug = proj;
-
-          core.archiveSession({
-            // fix5 (2026-09-11): archiveSession self-gates — an invalid slug
-            // (F1 guess failed at confidence 0 ⇒ the literal "auto", now
-            // deny-listed) routes the verbatim dump to _unclaimed/<sid>/
-            // instead of materializing projects/auto/journal/archive/raw.
-            project: proj,
-            sessionId: archiveSid,
-            transcriptPath: resolvedPath,
-            rawTranscript: src.rawTail,
-            summary: src.firstUserMessage ?? undefined,
-          });
-          // fix5: never enqueue a consolidation job for an unresolved slug —
-          // the drain step (consolidate-async below) scaffolds a palace for
-          // job.project, which for "auto"-class slugs re-materializes exactly
-          // the junk dir the archive gate above just refused to create.
-          // (consolidate-async also skips invalid slugs defensively, for
-          // jobs enqueued before this fix.)
-          if (core.isValidProjectSlug(proj)) {
-            await core.enqueueConsolidation({ project: proj, sessionId: archiveSid, reason: "hook-end archive" });
-          }
-
-          // ---- F3 unconditional session card + F2 recency append ----
-          // The raw archive above has ALREADY succeeded by this point — it is
-          // the last-resort, must-never-be-lost layer. Everything below is an
-          // additive, best-effort distillation on top of it: any failure here
-          // must never look like the archive itself failed, and must never
-          // throw into the outer catch/Stop turn (own try/catch + fail-loud
-          // recording via recordHookFailure, F5).
-          try {
-            const card = core.buildSessionCard({
-              rawHead: src.headText ?? "",
-              // Use the F1b-fixed, tail-biased dump (not the narrower default
-              // tail sample) — this is exactly the sample engineered to
-              // preserve the session's true ending, where decisions/next-steps
-              // live, so the card's "last exchange"/decisions/nextStep
-              // extraction gets the highest-fidelity tail available.
-              rawTail: src.rawTail,
-              meta: {
-                sid: archiveSid,
-                slug: proj,
-                slugConfidence: projConfidence,
-                slugCandidates: resolved.candidates,
-                date: endToday,
-              },
-            });
-            // fix5 (2026-09-11): writeSessionCard self-gates — an invalid
-            // slug or a zero-confidence resolution stages the card into
-            // _unclaimed/<sid>/ and returns slug "_unclaimed". The recency
-            // ledger must record where the card ACTUALLY lives (the same
-            // ledger-vs-disk parity rule Train C fixed for the rescue path),
-            // so the append below keys off the write result, falling back to
-            // `proj` only when the write failed outright (empty slug).
-            const written = core.writeSessionCard(card);
-            core.appendRecentSession({
-              ts: new Date().toISOString(),
-              sid: archiveSid,
-              slug: written.slug || proj,
-              slug_confidence: projConfidence,
-              title: card.title,
-              next_step: card.nextStep[0],
-              artifact_count: card.artifacts.length,
-            });
-            // v3.4.42 working-memory wave — "sleep consolidation": the session
-            // reached a normal, successful hook-end (card + recency both
-            // written above), so its minutes-level working-memory file is no
-            // longer needed — natural forgetting by design, not an archive.
-            // Deliberately INSIDE this try block: if the card/recency write
-            // above threw, we must NOT delete the only remaining record of
-            // this session — leaving WM intact lets orphan rescue recover it
-            // later instead.
-            core.wmDelete(archiveSid);
-          } catch (e) {
-            core.recordHookFailure("hook-end-card", e);
-            process.stderr.write(`[AgentRecall hook-end card] ${String(e)}\n`);
+            const assistantTexts: string[] = [];
+            for (let i = tailLines.length - 1; i >= 0 && assistantTexts.length < SCAN_LIMIT; i--) {
+              const rec = tailLines[i] as Record<string, unknown> | null;
+              if (!rec || rec.type !== "assistant") continue;
+              const msg = rec.message as Record<string, unknown> | undefined;
+              const content = msg?.content;
+              if (!Array.isArray(content)) continue;
+              const prose = content
+                .filter((c) => (c as Record<string, unknown>).type === "text")
+                .map((c) => String((c as Record<string, unknown>).text ?? ""))
+                .join(" ")
+                .trim();
+              if (prose) assistantTexts.push(prose);
+            }
+            if (assistantTexts.some((t) => saveTriggerKind(t) === "explicit-save")) {
+              process.stderr.write("[AgentRecall hook-end] agent save-intent detected — ensuring archive fires\n");
+              const { finalizeSession } = await import("./utils/finalize.js");
+              const r = finalizeSession(alSid, { checkpoint: true, project });
+              if (r.slug) unifiedProjectSlug = r.slug;
+            }
           }
         }
       } catch (e) {
-        // Archive must never break the Stop turn.
+        // Must never break the Stop turn.
         core.recordHookFailure("hook-end-archive", e);
         process.stderr.write(`[AgentRecall hook-end archive] ${String(e)}\n`);
       }
+
+      try {
+        if (fs.existsSync(endLockFile)) process.exit(0); // summary path already ran for this session
+        fs.mkdirSync(path.dirname(endLockFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(endLockFile, `${sid}-end`, "utf-8");
+      } catch { /* non-blocking */ }
 
       // ---- existing capture→summary path (now deferred + stub dropped) ----
       try {
@@ -2369,6 +2305,19 @@ async function main(): Promise<void> {
         // Non-semantic harness artifact early-exit (FIX 1): task-notifications,
         // agent-message wrappers, system-reminders, etc. carry no human intent.
         // Exit before ANY recall/injection work — no output, no store writes.
+        // agent-resume §1.3: `prompt` record — BEFORE the harness-artifact exit, because a background job's
+        // completion arrives as a <task-notification> "prompt" (lane E) and must close its bg_open record
+        // (the mapper turns it into a `result`, not a `prompt`). Esc / Ctrl-C during a tool fires no hook at all
+        // (R2 §1.2 I2/I3): close such intents now from the transcript's "doesn't want to proceed" marker.
+        if (hasRealSessionId && parsedPayload && typeof parsedPayload === "object") {
+          try {
+            const pl = parsedPayload as Record<string, unknown>;
+            if (!isHarnessArtifact(prompt)) core.recordInterruptsFromTranscript(sessionId, typeof pl["transcript_path"] === "string" ? (pl["transcript_path"] as string) : undefined);
+            core.leaseBeforeIngest("UserPromptSubmit", { ...pl, session_id: sessionId }); // MED-1: bind a pending claim of this host
+            core.ingestHookEvent({ ...pl, hook_event_name: "UserPromptSubmit", session_id: sessionId, prompt });
+          } catch (e) { core.recordHookFailure("hook-ambient-action", e); }
+        }
+
         if (isHarnessArtifact(prompt)) process.exit(0);
 
         // ---- Working-memory capture (v3.4.42 working-memory wave) ----
@@ -2704,26 +2653,25 @@ async function main(): Promise<void> {
       // If the command string matches a risky pattern, runs checkAction() and prints
       // a compact warning (≤6 lines). Otherwise prints nothing.
       // ALWAYS exits 0 — advisory only, never blocking. Any error → silent exit 0.
+      // Seam review 1 HIGH (orchestrator decision): this legacy entry is the 3.6.1 hook (registered as Bash PreToolUse
+      // + hook-start + hook-end, with NO PostToolUse). It writes no intent, runs no redo guard and touches no lease —
+      // intents it wrote could never close, so successors got false G3/G4 stops. Intents, guard and lease run only
+      // from `ar-hook` (hook-fast.ts) under the `ar hook-settings` registration. `--no-action` is accepted (no-op).
       //
-      // Trigger regex: /\b(npm publish|git push|rm -rf|--force|DROP TABLE|deploy)\b/i
+      // Trigger: core isDangerousCommand (danger table, fix round 2).
       // Defensive parse: handles empty stdin, malformed JSON, missing fields gracefully.
-      const PRETOOL_DANGER_RE = /\b(npm\s+publish|git\s+push|rm\s+-rf|--force|DROP\s+TABLE|deploy)\b/i;
 
       try {
-        const ptChunks: Buffer[] = [];
-        for await (const chunk of process.stdin) ptChunks.push(chunk as Buffer);
-        const ptRaw = Buffer.concat(ptChunks).toString("utf-8").trim();
+        // agent-resume P1-8: bounded stdin read (2 s) — a host that never closes stdin must not hang the tool call.
+        // Empty / malformed / non-object stdin → {} → silent exit, as before.
+        const ptInput: unknown = await core.readHookStdin();
+        if (Object.keys(ptInput as Record<string, unknown>).length === 0) process.exit(0);
 
-        // Empty stdin → silent exit (e.g. echo '{}' test case)
-        if (!ptRaw) process.exit(0);
-
-        // Defensive JSON parse — malformed input exits silently
-        let ptInput: unknown;
-        try {
-          ptInput = JSON.parse(ptRaw);
-        } catch {
+        const emitAndExit = (advisory = ""): never => {
+          const out = core.renderPreToolUseStdout({ decision: null, hits: [], output: null }, advisory); // advisory text only
+          if (out) process.stdout.write(out);
           process.exit(0);
-        }
+        };
 
         // Extract command string defensively — may live in various shapes:
         // { tool_input: { command: "..." } }  — Bash tool
@@ -2751,71 +2699,80 @@ async function main(): Promise<void> {
           }
         }
 
-        // If no command string could be extracted, or it doesn't match, exit silently
-        if (!commandStr || !PRETOOL_DANGER_RE.test(commandStr)) {
-          process.exit(0);
+        // Fix round 2: the narrowed danger TABLE (core isDangerousCommand) replaces PRETOOL_DANGER_RE, which fired on
+        // `cat deploy.log`, `rm -rf node_modules`, `npm install --force`. Same advisory code as the light ar-hook.
+        if (!commandStr || !core.pretoolTriggers(commandStr)) { // decision #80: the 3.6.1 regex on Windows
+          emitAndExit();
         }
-
-        // Matched — run checkAction() to find relevant rules/corrections
-        let warningLines: string[] = [];
-        try {
-          const result = await core.checkAction({
-            action_description: commandStr.slice(0, 300),
-            project: project ?? "auto",
-          });
-
-          if (result.warning) {
-            // Compact format: header + top matches, max 6 lines total.
-            // Wave 5: a `blocked` verdict (authoritative P0 override, not noise)
-            // leads with the CONFLICT banner so the agent sees it first.
-            if (result.verdict === "blocked") {
-              warningLines.push(`[AgentRecall] ⛔ CONFLICT — a human correction OVERRIDES this plan. Reconcile first.`);
-            }
-            warningLines.push(`[AgentRecall] ⚠️  Pre-action check: ${commandStr.slice(0, 80)}`);
-
-            // Top correction (P0 first)
-            const topCorrections = result.matching_corrections
-              .sort((a, b) => (a.severity === "p0" ? -1 : b.severity === "p0" ? 1 : 0))
-              .slice(0, 2);
-            for (const c of topCorrections) {
-              // Whole rule (check-action derives and bounds it; 3.5.4: no 100-character cut).
-              warningLines.push(`  [${c.severity.toUpperCase()}] ${c.rule}`);
-            }
-
-            // Top rule
-            const topRule = result.matching_rules[0];
-            if (topRule) {
-              warningLines.push(`  [rule] ${topRule.name}: ${topRule.do.slice(0, 80)}`);
-            }
-
-            // Top insight
-            const topInsight = result.matching_insights[0];
-            if (topInsight) {
-              warningLines.push(`  [insight×${topInsight.confirmations}] ${topInsight.title.slice(0, 80)}`);
-            }
-
-            // Ensure we never exceed 6 lines
-            warningLines = warningLines.slice(0, 6);
-            // P1 fence (TOW2-388): quotes correction/rule/insight text
-            // (result.matching_corrections[].rule, matching_rules[].do,
-            // matching_insights[].title) injected mid-conversation via
-            // PreToolUse — fence it. Residual tradeoff (documented in the
-            // P1 fence report): a genuine "blocked" verdict's own CONFLICT
-            // banner is commingled in this same block and is therefore also
-            // marked "treat as information" — this is intentional (an
-            // injected FAKE correction must not auto-execute either) but is
-            // worth knowing about if the blocked-verdict banner's real-world
-            // compliance rate is ever measured.
-            process.stdout.write(core.fenceMemory(warningLines.join("\n")) + "\n");
-          }
-          // If result.warning is null (no matches), print nothing
-        } catch {
-          // checkAction error → silent exit (best-effort, never blocking)
-        }
+        emitAndExit((await core.pretoolAdvisory(commandStr, project ?? "auto")) ?? "");
       } catch {
         // Any outer error → silent exit
       }
       process.exit(0);
+    }
+
+    case "hook-action": {
+      // agent-resume §1.3: one handler for PostToolUse / PostToolUseFailure / PostToolBatch / StopFailure /
+      // PreCompact / SubagentStop (and any other mapped event) — dispatched on stdin `hook_event_name`.
+      // `--event <Name>` overrides when a host omits it. Always exit 0, never output.
+      try {
+        const payload = await core.readHookStdin();
+        const ev = getFlag("--event", rest);
+        const res = core.ingestHookEvent(payload, ev ? { event: ev } : {});
+        // agent-resume MED-4: the same lease step as ar-hook (bind a session tool's claim, answer bound / REFUSED).
+        const evName = ev ?? (typeof payload["hook_event_name"] === "string" ? (payload["hook_event_name"] as string) : "");
+        const o = core.leaseAfterIngest(evName, payload, res);
+        if (o.context) process.stdout.write(core.hookContextJson(evName, o.context) + "\n");
+      } catch (e) {
+        core.recordHookFailure("hook-action", e);
+      }
+      process.exit(0);
+    }
+
+    case "hook-session-end": {
+      // agent-resume §1.3: SessionEnd (shared 1.5 s budget). Append `session_end {reason}`, start a DETACHED
+      // `ar finalize <sid>` and exit at once. If the detached child dies with the host, the next hook-start
+      // scan finalizes this sid anyway (session_end is its last lifecycle event → dead, row 0).
+      try {
+        const payload = await core.readHookStdin(undefined, 1000);
+        const r = core.ingestHookEvent(payload, { event: "SessionEnd" });
+        if (r.sid) {
+          const { spawn } = await import("node:child_process");
+          const cliArgs = [process.argv[1], "--root", core.getRoot(), ...(project ? ["--project", project] : []), "finalize", r.sid];
+          spawn(process.execPath, cliArgs, { detached: true, stdio: "ignore" }).unref();
+        }
+      } catch (e) {
+        core.recordHookFailure("hook-session-end", e);
+      }
+      process.exit(0);
+    }
+
+    case "hook-settings": {
+      // agent-resume fix round 2: PRINT the proposed Claude Code hook registration (absolute node path, side-effect
+      // matcher, sync/async split). Never writes any settings file — wiring is an owner-gated meta change.
+      const { proposedHookSettings, HOOK_SETTINGS_361, WINDOWS_HOOK_NOTE } = await import("./utils/hook-settings.js");
+      if (!core.resumeSupported()) { process.stderr.write(WINDOWS_HOOK_NOTE + "\n"); output(HOOK_SETTINGS_361); break; } // decision #80
+      const distDir = path.dirname(fileURLToPath(import.meta.url));
+      output(proposedHookSettings({ node: process.execPath, cli: path.join(distDir, "index.js"), fast: path.join(distDir, "hook-fast.js") }));
+      break;
+    }
+
+    case "finalize": {
+      // agent-resume §1.6: `ar finalize <sid>` | `ar finalize --all` [--force] [--json]
+      const { finalizeSession, scanAndFinalize } = await import("./utils/finalize.js");
+      const force = hasFlag("--force", rest);
+      if (hasFlag("--all", rest)) {
+        const sids = core.listActionLogSids();
+        const results = force
+          ? sids.map((sid) => finalizeSession(sid, { force, project }))
+          : scanAndFinalize({ max: Number.MAX_SAFE_INTEGER, budgetMs: Number.MAX_SAFE_INTEGER }).finalized;
+        output(results);
+        break;
+      }
+      const target = rest.find((a) => !a.startsWith("--"));
+      if (!target) { process.stderr.write("usage: ar finalize <sid> | --all [--force]\n"); process.exit(1); }
+      output(finalizeSession(target, { force, project }));
+      break;
     }
 
     case "hook-save": {

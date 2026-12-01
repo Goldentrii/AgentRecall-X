@@ -23,6 +23,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { ON_WINDOWS } from "../../../scripts/test-helpers/posix-only.mjs"; // decision #80: Windows keeps the 3.6.1 hooks
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -71,7 +72,7 @@ describe("root-resolution bypass fix — hook-start", () => {
       env: { HOME: home, USERPROFILE: home, CLAUDE_SESSION_ID: "rootfix-hs-lock-test" },
     });
     assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
-    assert.ok(fs.existsSync(path.join(root, ".hook-start-lock")), "expected .hook-start-lock under --root");
+    assert.ok(fs.existsSync(ON_WINDOWS ? path.join(root, ".hook-start-lock") : path.join(root, ".locks", "rootfix-hs-lock-test.start")), "expected the start lock under --root (agent-resume §1.6-4: per-sid; Windows: 3.6.1)");
     assert.ok(!fs.existsSync(path.join(home, ".agent-recall")), "must NOT have created anything under the isolated home");
   });
 
@@ -124,7 +125,7 @@ describe("root-resolution bypass fix — hook-end", () => {
     });
     assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
 
-    assert.ok(fs.existsSync(path.join(root, ".hook-end-lock")), "expected .hook-end-lock under --root");
+    assert.ok(fs.existsSync(ON_WINDOWS ? path.join(root, ".hook-end-lock") : path.join(root, ".locks", `${sid}.end`)), "expected the end lock under --root (agent-resume §1.6-4: per-sid; Windows: 3.6.1)");
     const summaryPath = path.join(root, ".last-session-summary.txt");
     assert.ok(fs.existsSync(summaryPath), "expected .last-session-summary.txt under --root");
     assert.match(

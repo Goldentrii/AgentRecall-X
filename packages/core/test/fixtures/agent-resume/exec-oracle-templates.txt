@@ -1,0 +1,481 @@
+bash -c '{P}'
+%%
+sh -c '{P}'
+%%
+bash -o pipefail -c '{P}'
+%%
+bash --norc -c '{P}'
+%%
+sh -euc '{P}'
+%%
+echo '{P}' | bash
+%%
+echo '{P}' | bash -s
+%%
+echo '{P}' | bash -o pipefail
+%%
+echo '{P}' | bash --norc
+%%
+bash <<< '{P}'
+%%
+bash <<'X'
+{P}
+X
+%%
+sh <<X
+{P}
+X
+%%
+bash <(echo '{P}')
+%%
+sh <(echo '{P}')
+%%
+source <(echo '{P}')
+%%
+. <(echo '{P}')
+%%
+echo '{P}' | bash /dev/stdin
+%%
+echo '{P}' | sh -
+%%
+echo '{P}' | source /dev/stdin
+%%
+eval '{P}'
+%%
+eval "{P}"
+%%
+trap '{P}' EXIT
+%%
+trap -- '{P}' EXIT
+%%
+trap '{P}' 0
+%%
+trap "{P}" EXIT
+%%
+echo $({P})
+%%
+echo "$({P})"
+%%
+echo `{P}`
+%%
+x=$({P})
+%%
+cat <({P})
+%%
+echo hi > >({P})
+%%
+diff <({P}) /dev/null
+%%
+[[ -n "$({P})" ]] && true
+%%
+[[ -n $({P}) ]]
+%%
+[[ -n `{P}` ]]
+%%
+if [[ -n "$({P})" ]]; then :; fi
+%%
+while [[ -n "$({P})" ]]; do break; done
+%%
+until [[ -z "$({P})" ]]; do break; done
+%%
+[[ $({P}) == x ]]
+%%
+[[ x =~ $({P}) ]]
+%%
+! [[ -n "$({P})" ]]
+%%
+time [[ -n "$({P})" ]]
+%%
+[[ -n "$( [[ -n "$({P})" ]] )" ]]
+%%
+[[ -n "$({P})" &&
+  -z x ]]
+%%
+(( $({P}) + 1 ))
+%%
+echo $(( $({P}) + 1 ))
+%%
+v=${x:-$({P})}
+%%
+echo "${x:-$({P})}"
+%%
+[[ -n "${x:-$({P})}" ]]
+%%
+cat <<X
+$({P})
+X
+%%
+cat <<-X
+	$({P})
+	X
+%%
+cat <<< "$({P})"
+%%
+read v <<< "$({P})"
+%%
+for i in $({P}); do :; done
+%%
+echo hi > "$({P})out.txt"
+%%
+x=$(cat <<X
+$({P})
+X
+)
+%%
+cat <<A; cat <<B
+$({P})
+A
+x
+B
+%%
+a=($({P}))
+%%
+declare x=$({P})
+%%
+export X=$({P})
+%%
+echo $[ $({P}) ]
+%%
+echo ${a[$({P})]}
+%%
+mapfile -t a < <({P})
+%%
+{P} |& cat
+%%
+( {P} )
+%%
+{ {P}; }
+%%
+for i in 1; do {P}; done
+%%
+while true; do {P}; break; done
+%%
+until false; do {P}; break; done
+%%
+if true; then {P}; fi
+%%
+if {P}; then :; fi
+%%
+if false; then :; else {P}; fi
+%%
+for i in 1; do ({P}); done
+%%
+if true; then ({P}); fi
+%%
+if false; then :; else ({P}); fi
+%%
+time ({P})
+%%
+time -p ({P})
+%%
+! ({P})
+%%
+{ ({P}); }
+%%
+if ({P}); then :; fi
+%%
+while ({P}); do break; done
+%%
+if (( 1 )); then {P}; fi
+%%
+true && {P}
+%%
+false || {P}
+%%
+{P} & wait
+%%
+echo hi | {P}
+%%
+! {P}
+%%
+sudo {P}
+%%
+sudo -u bob {P}
+%%
+sudo -E -H {P}
+%%
+sudo -n -- {P}
+%%
+sudo sh -c '{P}'
+%%
+sudo -s <<'X'
+{P}
+X
+%%
+env X=1 {P}
+%%
+env -S '{P}'
+%%
+nice -n 5 {P}
+%%
+timeout 5 {P}
+%%
+nohup {P}
+%%
+command {P}
+%%
+exec {P}
+%%
+stdbuf -oL {P}
+%%
+ionice -c 3 {P}
+%%
+time {P}
+%%
+X=1 {P}
+%%
+npx -c '{P}'
+%%
+ssh prod '{P}'
+%%
+ssh prod {P}
+%%
+ssh prod <<'X'
+{P}
+X
+%%
+echo '{P}' | ssh prod
+%%
+ssh -o BatchMode=yes prod 'bash -s' <<'X'
+{P}
+X
+%%
+docker exec app {P}
+%%
+docker exec -i app sh <<'X'
+{P}
+X
+%%
+docker exec app sh -c '{P}'
+%%
+kubectl exec pod -- {P}
+%%
+kubectl exec pod -- sh -c '{P}'
+%%
+su -c '{P}' deploy
+%%
+su - deploy <<X
+{P}
+X
+%%
+runuser -u deploy -- {P}
+%%
+runuser deploy -c '{P}'
+%%
+script -q -c '{P}' /dev/null
+%%
+echo '{P}' | xargs -I{} sh -c '{}'
+%%
+printf '{P}\n' | xargs -0 bash -c
+%%
+echo '{P}' | xargs sh -c
+%%
+echo x | xargs {P}
+%%
+echo '{P}' | xargs -I % sh -c '%'
+%%
+printf '{P}\n' | xargs -L1 env
+%%
+printf '{P}\n' | xargs -L1 sudo -n
+%%
+printf '{P}\n' | xargs -L1 nohup
+%%
+printf '{P}\n' | xargs -L1 command
+%%
+printf '{P}\n' | xargs -L1 timeout 5
+%%
+printf '{P}\n' | xargs -L1 docker exec app
+%%
+printf '{P}\n' | xargs -L1 ssh prod
+%%
+echo '{P}' | xargs -I{} {}
+%%
+echo '{P}' | xargs -I{} ssh prod {}
+%%
+find . -maxdepth 0 -exec {P} \;
+%%
+find . -maxdepth 0 -exec sh -c '{P}' \;
+%%
+printf '{P}\n' | parallel
+%%
+parallel ::: '{P}'
+%%
+echo '{P}' | parallel sh -c '{}'
+%%
+printf 'a\n' | parallel {P}
+%%
+printf '{P}\n' | parallel ssh prod
+%%
+parallel {} ::: '{P}'
+%%
+echo '{P}' | (true; sh)
+%%
+(cd sub && bash) <<'X'
+{P}
+X
+%%
+{ cd sub; bash; } <<'X'
+{P}
+X
+%%
+echo '{P}' | { true; sh; }
+%%
+(true; sh) <<< '{P}'
+%%
+{ true; bash; } <<< '{P}'
+%%
+echo '{P}' | (cd sub && bash)
+%%
+echo '{P}' | tee >(sh) > /dev/null
+%%
+echo x | sed '1e {P}'
+%%
+echo x | sed 's/x/{P}/e'
+%%
+awk 'BEGIN{system("{P}")}'
+%%
+echo x | awk '{print | "{P}"}'
+%%
+echo '{P}'
+%%
+echo "{P} is data"
+%%
+cat <<'X'
+$({P})
+X
+%%
+cat <<\X
+$({P})
+X
+%%
+cat <<X"Y"
+$({P})
+XY
+%%
+echo \$({P})
+%%
+echo hi # $({P})
+%%
+x='$({P})'
+%%
+[[ "$x" == *"{P}"* ]]
+%%
+printf '%s\n' '{P}' | grep x
+%%
+echo $'{P}'
+%%
+git_msg="{P}"; echo "$git_msg"
+%%
+printf 'x\n{P}\n' | while read -r l; do bash; done
+%%
+while read -r l; do bash; done <<'X'
+x
+{P}
+X
+%%
+if true; then sh; fi <<'X'
+{P}
+X
+%%
+printf '{P}\n' > c.txt; for i in 1; do bash; done < c.txt
+%%
+printf 'h\n{P}\n' | while read -r h; do ssh "$h"; done
+%%
+printf 'x\n{P}\n' | while read -r l; do sudo -s; done
+%%
+printf 'x\n{P}\n' | while read -r l; do su deploy; done
+%%
+printf 'x\n{P}\n' | while read -r l; do docker exec -i app sh; done
+%%
+printf 'h\n' | while read -r h; do ssh "$h" {P}; done
+%%
+printf 'x\n{P}\n' | while read -r l; do echo "$l"; done
+%%
+(true; sh) < <(echo '{P}')
+%%
+{ true; sh; } < <(echo '{P}')
+%%
+exec 0< <(echo '{P}'); bash
+%%
+printf '{P}\n' > c.txt; exec < c.txt; sh
+%%
+cat > s.sh <<'X'
+{P}
+X
+bash s.sh
+%%
+echo '{P}' > s.sh; sh s.sh
+%%
+printf '{P}\n' > cmds; sh < cmds
+%%
+printf '{P}\n' > cmds; source cmds
+%%
+printf '{P}\n' > cmds; . ./cmds
+%%
+echo '{P}' > s.sh; chmod +x s.sh; ./s.sh
+%%
+cat <<'X' | tee run.sh > /dev/null
+{P}
+X
+bash run.sh
+%%
+a=($({P}) y)
+%%
+echo '{P}' | (cd sub && sh)
+%%
+echo 'echo hi' > s; echo {P} >> "$PWD/s"; bash s
+%%
+printf '\120\n' > s; sh s
+%%
+echo {P} > s; bash "$PWD/s"
+%%
+echo {P} > s2; sh "$(pwd)/s2"
+%%
+echo {P} > s; ln -s s t; bash t
+%%
+echo {P} > s; cp s t; bash t
+%%
+echo {P} > s; mv s t; sh t
+%%
+{ echo '# s'; echo {P}; } > s; bash s
+%%
+(echo {P}) > s; sh s
+%%
+exec 3> s; echo {P} >&3; exec 3>&-; sh s
+%%
+mkdir d; echo {P} > d/s; cd d && sh s
+%%
+mkdir d; cd d; echo {P} > s; cd - > /dev/null; sh d/s
+%%
+for f in a; do echo {P}; done > s; bash s
+%%
+printf 'x\n{P}\n' | while read -r l; do eval sh; done
+%%
+printf 'x\n{P}\n' | while read -r l; do sh -c sh; done
+%%
+printf 'x\n{P}\n' | while read -r l; do bash -c 'exec sh'; done
+%%
+printf 'x\n{P}\n' | while read -r l; do env -S 'sh'; done
+%%
+printf 'x\n{P}\n' | while read -r l; do su -c sh; done
+%%
+printf 'x\n{P}\n' | while read -r l; do ssh prod sh; done
+%%
+echo 'echo hi' > s; bash s
+%%
+echo {P} > log.txt; bash s.sh
+%%
+# opaque: the script was not written in this line
+bash sub/run.sh
+%%
+# opaque: cd and an unrelated log write; the script comes from elsewhere
+cd sub && echo hi > log.txt 2>&1 && ./run.sh
+%%
+# opaque: cp of an unrelated file
+cp sub/a.conf b.conf && bash sub/run.sh
+%%
+# opaque: sed -i edits another file
+sed -i 's/a/b/' sub/x.txt && ./sub/run.sh
+%%
+# opaque: tar extracts unknown names
+tar xzf pre.tgz && ./install.sh

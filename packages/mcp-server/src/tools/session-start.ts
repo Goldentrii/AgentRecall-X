@@ -14,6 +14,14 @@ import {
   imperativeLine,
   scopeMarker,
   sessionStartMaxBytes,
+  sessionStartSections,
+  sessionStartResume,
+  hooksSeenForHost,
+  TASK_ID_RE,
+  RESUME_SID_RE,
+  resolveOwnHost,
+  isTenantScoped,
+  resumeSupported,
   getRoot,
   type SessionStartMode,
   type SessionStartResult,
@@ -250,17 +258,54 @@ export function register(server: McpServer): void {
     title: "Start Session",
     // Read-only, except under the operator's A/B experiment (AR_AB_ENABLED=1), which assigns an arm by writing a ledger row.
     annotations: isExperimentEnabled() ? ADD : READ,
-    description: "[ENTRY — call FIRST, before acting] Use when the user asks to start, load, continue, resume, or open memory for a project. Default mode='cards' loads the owner card, the HARD RULES and the project state card and nothing else; mode='full' adds continuity, insights, rooms, captures and the rest (and is the default when verbose=true, which promises the full JSON context); mode='lite' is a ≤500-token sketch (pull memory on demand via recall()). Read-only: the call leaves the memory store byte-identical (disclosed exceptions: AR_AB_ENABLED=1 writes an A/B arm row, and the hosted server's per-credential activity record). Usage counters and telemetry are queued and recorded before the next write tool (waits at most ~1.5 s), by a 30 s background flush, or when the stdio server's stdin closes or it receives SIGTERM/SIGINT; a crash (kill -9, power loss) before then loses them. format='hook' is for Claude Code hooks only.",
+    description: "[ENTRY — call FIRST, before acting] Use when the user asks to start, load, continue, resume, or open memory for a project. Default mode='cards' loads the owner card, the HARD RULES and the project state card and nothing else; mode='full' adds continuity, insights, rooms, captures and the rest (and is the default when verbose=true, which promises the full JSON context); mode='lite' is a ≤500-token sketch (pull memory on demand via recall()). mode='resume' (macOS/Linux) continues an interrupted task: it returns the handoff protocol, the VERIFY list and the task's last state (or a candidate list; task_id / sid pick one); claim:true takes the task, release:true drops it. Task titles quote the user's first prompt. Read-only: the call leaves the memory store byte-identical (disclosed exceptions: AR_AB_ENABLED=1 writes an A/B arm row, the hosted server's per-credential activity record, and mode='resume' with claim/release writes one pending claim file that your next hook event binds). Usage counters and telemetry are queued and recorded before the next write tool (waits at most ~1.5 s), by a 30 s background flush, or when the stdio server's stdin closes or it receives SIGTERM/SIGINT; a crash (kill -9, power loss) before then loses them. format='hook' is for Claude Code hooks only.",
     inputSchema: {
       project: projectArg().default("auto").describe(PROJECT_SLUG_DESCRIPTION),
       context: z.string().optional().describe("Optional context for matching cross-project insights"),
       verbose: z.boolean().default(false).describe("Set true to get full JSON context instead of terse summary"),
-      mode: z.enum(["cards", "full", "lite"]).optional().describe("Default 'cards' = owner card + HARD RULES (P0s and behaviour policies) + state card + pending-review count, nothing else; 'full' = every section (continuity, insights, rooms, captures, …) and the default when verbose=true; 'lite' = ≤500-token sketch, pull on demand."),
+      mode: z.enum(["cards", "full", "lite", "resume"]).optional().describe("Default 'cards' = owner card + HARD RULES (P0s and behaviour policies) + state card + pending-review count, nothing else; 'full' = every section (continuity, insights, rooms, captures, …) and the default when verbose=true; 'lite' = ≤500-token sketch, pull on demand; 'resume' (macOS/Linux) = continue an interrupted task (handoff protocol + VERIFY list + last state)."),
+      task_id: z.string().regex(TASK_ID_RE, { error: "invalid task_id. agent_instruction: pass a task id like t_20261130_abcdef from the resume candidate list, or omit task_id." }).optional().describe("mode='resume' only: the task to resume (from the candidate list)."),
+      sid: z.string().regex(RESUME_SID_RE, { error: "invalid sid. agent_instruction: pass the interrupted session id (letters, digits, '-', '_'), or omit sid." }).optional().describe("mode='resume' only: resume the task of this interrupted session id."),
+      claim: z.boolean().optional().describe("mode='resume' only: take the task (bound to your session by your next hook event)."),
+      release: z.boolean().optional().describe("mode='resume' only: drop the task you claimed (or that was tentatively claimed for you)."),
+      force: z.boolean().optional().describe("mode='resume' + claim only: take a task a LIVE agent holds; requires reason. Never use it without the human's say-so."),
+      reason: z.string().max(200).optional().describe("Why you force the claim (recorded in the lease history)."),
       format: z.enum(["text", "hook"], { error: enumError("format", ["text", "hook"]) }).optional().describe("'hook' = Claude Code hook JSON for a type:'mcp_tool' hook (docs/hosted-server.md). Agents never set it."),
       hookEvent: z.enum(HOOK_EVENTS, { error: enumError("hookEvent", HOOK_EVENTS) }).optional().describe("format='hook' only: pass '${hook_event_name}'. Default UserPromptSubmit."),
       hookSession: z.string().regex(HOOK_SESSION_RE, { error: "invalid hookSession. agent_instruction: pass '${session_id}' (Claude Code substitutes the session id), or omit hookSession." }).optional().describe("format='hook' only: pass '${session_id}'; later calls in that session return {}."),
     },
-  }, async ({ project, context, verbose, mode, format, hookEvent, hookSession }) => {
+  }, async ({ project, context, verbose, mode, format, hookEvent, hookSession, task_id, sid, claim, release, force, reason }, extra?: { _meta?: Record<string, unknown> }) => {
+    const resumeArgs = { task_id, sid, claim, release, force, reason };
+    const resumeArgNames = Object.entries(resumeArgs).filter(([, v]) => v !== undefined).map(([k]) => k);
+    if (mode !== "resume" && resumeArgNames.length > 0) {
+      return refuse(`${resumeArgNames.join(", ")} only appl${resumeArgNames.length === 1 ? "ies" : "y"} with mode: "resume"`, "add mode: \"resume\" to resume or claim a task, or drop those parameters.");
+    }
+    if (mode === "resume") {
+      // decision #80: resume is POSIX-only in this release (Windows keeps the exact 3.6.1 behaviour)
+      if (!resumeSupported()) return refuse("mode \"resume\" is not yet supported on Windows", "resume is not yet supported on Windows (macOS and Linux only in this release): call session_start() for the normal briefing.");
+      // MED-5: resume reads the local action log, runs git in the server's cwd and writes claim files — a hosted tenant has
+      // none of that (and a shared event loop). Hosted resume is P6 (SPEC §4.5).
+      if (isTenantScoped()) return refuse("mode \"resume\" is not available on the hosted server", "resume is local-only until P6: call session_start({mode:\"resume\"}) on the local AgentRecall MCP server of the machine where the work ran, or use session_start() here for the normal briefing.");
+      if (verbose) return refuse("verbose is not available with mode: \"resume\"", "drop verbose; the resume briefing is text.");
+      if (format === "hook" && (claim || release)) return refuse("claim/release are not available with format: \"hook\"", "call session_start({mode:\"resume\", claim:true}) yourself, without format.");
+      if (format !== "hook" && (hookEvent !== undefined || hookSession !== undefined)) return refuse(`${hookEvent !== undefined ? "hookEvent" : "hookSession"} only applies with format: "hook"`, "add format: \"hook\", or drop hookEvent/hookSession.");
+      const key = format === "hook" && hookSession !== undefined ? hookServedKey(project, hookSession) : undefined;
+      if (key !== undefined && hookServed.has(getRoot(), key)) return { content: [{ type: "text" as const, text: HOOK_NOOP }] };
+      const cards = await sessionStart({ project, context, mode: "cards" });
+      const hardRuleLines = sessionStartSections(cards).filter((x) => x.id === "behavior_rules" || x.id === "hard_rules").flatMap((x) => x.lines);
+      const toolUseId = typeof extra?._meta?.["claudecode/toolUseId"] === "string" ? (extra._meta["claudecode/toolUseId"] as string) : undefined;
+      // HIGH-1: this server's parent is the host (Claude Code); a lease whose holder has that pid + start time is ours.
+      // HIGH-1 / review 2 N-HIGH-1: our host is found by the SAME parent-chain walk the hooks use (≤ 8 levels, claude /
+      // codex signatures) — `npx -y agent-recall-mcp` puts npm/sh between Claude Code and this server, so ppid is not it.
+      // No host found → unknown (null / undefined), never "no hooks".
+      const ownHost = resolveOwnHost(); // cached per server process (review 3 LOW)
+      const hooksActive = (claim || release) && ownHost ? hooksSeenForHost(ownHost) : undefined;
+      const out = sessionStartResume({ slug: cards.project, task_id, sid, claim, release, force, reason, format: format === "hook" ? "hook" : "text", cwd: process.cwd(), live: false, toolUseId, hardRuleLines, ownHost, hooksActive });
+      if (out.kind === "error") return { content: [{ type: "text" as const, text: out.text }], isError: true };
+      if (format !== "hook") return { content: [{ type: "text" as const, text: out.text }] };
+      if (key !== undefined) hookServed.add(getRoot(), key);
+      return { content: [{ type: "text" as const, text: formatHook(out.text, hookEvent ?? "UserPromptSubmit") }] };
+    }
     if (format !== "hook") {
       // Refused, not ignored: a hook that forgot format:"hook" would get plain text, which Claude Code silently drops.
       if (hookEvent !== undefined || hookSession !== undefined) {

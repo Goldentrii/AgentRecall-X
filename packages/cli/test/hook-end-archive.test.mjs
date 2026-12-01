@@ -63,6 +63,8 @@ describe("hook-end archive (Wave 2)", () => {
     const payload = JSON.stringify({ transcript_path: transcriptPath, session_id: sid });
     const { code, stderr } = await runHook(["--project", "hookend-archive", "hook-end"], payload);
     assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
+    // agent-resume §1.6 (F1): Stop only appends turn_end; the archive/card come from the finalizer (SessionEnd → `ar finalize`).
+    await runHook(["--project", "hookend-archive", "finalize", sid, "--force"], "");
 
     const rawDir = path.join(TEST_ROOT, "projects", "hookend-archive", "journal", "archive", "raw");
     assert.ok(fs.existsSync(rawDir), `raw archive dir should exist; stderr=${stderr}`);
@@ -89,6 +91,8 @@ describe("hook-end archive (Wave 2)", () => {
     const payload = JSON.stringify({ transcript_path: transcriptPath, session_id: sid });
     const { code, stderr } = await runHook(["--project", "hookend-b2", "hook-end"], payload);
     assert.equal(code, 0, `expected clean exit, stderr=${stderr}`);
+    // agent-resume §1.6 (F1): Stop only appends turn_end; the archive/card come from the finalizer (SessionEnd → `ar finalize`).
+    await runHook(["--project", "hookend-b2", "finalize", sid, "--force"], "");
 
     const rawDir = path.join(TEST_ROOT, "projects", "hookend-b2", "journal", "archive", "raw");
     const files = fs.readdirSync(rawDir).filter((f) => f.endsWith(".md"));

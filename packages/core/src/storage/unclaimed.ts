@@ -273,7 +273,7 @@ export function stageUnclaimedCard(card: SessionCardResult): WriteSessionCardRes
   // fix5 review MEDIUM-2 (2026-09-11): `card.date` can arrive from hook
   // stdin (`meta.date`) — validate the shape before it enters the filename,
   // same shared rule as writeSessionCard's normal path (class fix).
-  const dest = path.join(dir, `${safeIsoDateOrToday(card.date)}--card--${sid}.md`);
+  const dest = path.join(dir, `${safeIsoDateOrToday(card.date)}--card--${sid}${typeof card.fileSuffix === "string" && /^--r\d{1,6}$/.test(card.fileSuffix) ? card.fileSuffix : ""}.md`);
   if (fs.existsSync(dest)) {
     return { path: dest, bytes: 0, slug: UNCLAIMED_PROJECT };
   }

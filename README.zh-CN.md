@@ -178,13 +178,18 @@ flowchart LR
 > ```text
 > ar hook-start        SessionStart      inject the cards (owner, hard rules, state); AGENT_RECALL_SESSION_START_MODE=full for every section
 > ar hook-correction   UserPromptSubmit  capture corrections silently
-> ar hook-ambient      UserPromptSubmit  inject relevant memories (≥2-word overlap floor)
+> ar hook-ambient      UserPromptSubmit  inject relevant memories (≥2-word overlap floor); record the prompt
 > ar hook-save         UserPromptSubmit  "save"/"retain" → prompt session_end
-> ar hook-pretool      PreToolUse        warn on npm publish, git push, rm -rf, deploy, DROP TABLE
-> ar hook-end          SessionEnd        auto-save journal if not saved today
+> ar-hook hook-pretool PreToolUse        record the intended action, run the redo guard; warn on npm publish, git push, rm -rf, deploy, DROP TABLE
+> ar hook-pretool      PreToolUse        legacy 3.6.1 entry: advisory only (narrower danger table; Windows: the 3.6.1 trigger), records nothing, no guard
+> ar-hook hook-action  PostToolUse/…     record results, failures, API errors (keep synchronous)
+> ar hook-end          Stop              mark the turn end only (no archive); journal summary once per session
+> ar-hook hook-session-end SessionEnd    record the end + background `ar finalize` (archive, card, end reason)
 > ar health            —                 recent hook failures (fail-loud)
 > ar identity set <f>  —                 owner identity card, loaded first by every session
 > ```
+>
+> Stop 每轮都会触发，所以不再在 Stop 里归档：原始归档和会话卡在会话真正结束时写入（SessionEnd，或者会话被杀后由下一次 `hook-start` 补做），并带上结束原因。每个会话在本机保留一份已脱敏的动作日志（`~/.agent-recall/action-log/`，finalize 后 30 天删除）。逐工具调用的 hook 用轻量入口 `ar-hook`；运行 `ar hook-settings` 打印本机的完整 hook 配置（用 node 绝对路径，只给有副作用的工具挂同步 PreToolUse/PostToolUse，其余 PostToolUse 异步；只打印，不改设置）。从 3.6.1 的 hooks 升级时（macOS / Linux），请用 `ar hook-settings` 的输出整体替换原来的 AgentRecall hook 配置：只把 PreToolUse 改成 `ar-hook hook-pretool` 而不加 PostToolUse，记录下来的动作永远不会闭合。Windows：保留 3.6.1 的 hook 配置（续做功能只支持 macOS / Linux）；Windows 上各个 hook 保持 3.6.1 的行为，`ar hook-settings` 在那里打印的就是 3.6.1 的配置。MCP server 改过名字时，`AGENT_RECALL_MCP_SERVERS=<名字>` 要设在 hooks 运行的环境里（`~/.claude/settings.json` 的 `env`），不能只设在 MCP server 的配置里。
 
 ## 记忆的本质 —— 五层记忆
 

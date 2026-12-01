@@ -41,6 +41,7 @@ import { scrubForCloud } from "./content-guard.js";
 import { generateFrontmatter } from "../palace/obsidian.js";
 import { writeSessionCard } from "./session-card.js";
 import { appendRecentSession, readRecentSessions } from "./recency-index.js";
+import { readActionMeta, resumeSupported } from "./action-log.js";
 
 const WM_DIRNAME = "working-memory";
 const JSONL_EXT = ".jsonl";
@@ -460,6 +461,10 @@ export function rescueOrphanedWorkingMemory(): void {
       // hadn't been reached yet.
       try {
         if (now - wmFile.mtimeMs <= WM_ORPHAN_WINDOW_MS) continue; // still fresh — not orphaned yet
+        // agent-resume §1.6-5: a sid with an UNFINALIZED action log belongs to the finalizer (it may simply be a
+        // live session idle > 1 h, since Stop no longer writes a card) — never rescue it into _unclaimed.
+        const alMeta = readActionMeta(wmFile.sid);
+        if (alMeta && !alMeta.finalized_at) continue;
         distillOneSession(wmFile, recentSids);
       } catch (e) {
         recordHookFailure("wm-orphan-rescue", e);
@@ -554,6 +559,7 @@ function distillOneSession(wmFile: WorkingMemoryFileInfo, recentSids: Set<string
       slug_confidence: 0,
       slug_candidates: [],
       source: RESCUE_SOURCE_TAG,
+      ...(resumeSupported() ? { end_reason: "no-hook-end" } : {}), // agent-resume §1.6-5 (decision #80: POSIX only)
     });
     const body = [
       `# ${title}`,
@@ -626,6 +632,7 @@ function distillOneSession(wmFile: WorkingMemoryFileInfo, recentSids: Set<string
       // to keep this entry out of the trusted ranking tier even when the
       // card itself already existed (the `hasCard && !hasRecency` branch).
       source: RESCUE_SOURCE_TAG,
+      ...(resumeSupported() ? { end_reason: "no-hook-end" } : {}), // decision #80
     });
     const confirmedRecency = readRecentSessions(1000).some((e) => e.sid === wmFile.sid);
     if (!confirmedRecency) {

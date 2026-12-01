@@ -80,6 +80,8 @@ export interface RecentSessionEntry {
    * treated as trusted by an `=== "working-memory-rescue"` check.
    */
   source?: string;
+  /** agent-resume §1.8: inferred end reason ("no-hook-end" on WM rescue). */
+  end_reason?: string;
 }
 
 function recencyIndexPath(): string {
