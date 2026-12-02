@@ -357,7 +357,8 @@ describe("selection + read-only (§2.1, P2-2)", () => {
       last_event: new Date().toISOString(), finalized_at: null, end_reason: null, end_signals: [], revision: 0 }));
     appendActionRecord("live-holder", { ev: "prompt", in: "working" });
     claimLease(SLUG, id, { host: "claude-code", host_session_id: "live-holder", hostname: os.hostname(), host_pid: null, host_pid_start: null }, { record: false });
-    const r = sessionStartResume({ slug: SLUG, task_id: id, claim: true });
+    // decision #96 review: the MCP side found its host (another process); with no host and no sid the hook decides instead
+    const r = sessionStartResume({ slug: SLUG, task_id: id, claim: true, ownHost: { pid: 777003, start: "boot:Z" } });
     assert.equal(r.kind, "error");
     assert.match(r.text, /held by live claude-code live-hol/);
     assert.ok(!fs.existsSync(claimsDir()) || fs.readdirSync(claimsDir()).length === 0);

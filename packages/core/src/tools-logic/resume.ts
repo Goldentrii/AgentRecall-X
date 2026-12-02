@@ -24,9 +24,10 @@ import { fileSha, privatizePath } from "../storage/action-class.js";
 import { captureWorkspaceFingerprint, gitRootsOf } from "../storage/workspace-fingerprint.js";
 import { findHostProcess, type LivenessDeps } from "../storage/liveness.js";
 import {
-  TASK_ID_RE, taskIdForSid, readTaskRecord, readLease, leaseHolderVerdict, readWorktreeMarker, writeClaimNonce, taskDir,
+  TASK_ID_RE, taskIdForSid, readTaskRecord, readLease, leaseHolderVerdict, readWorktreeMarker, writeClaimNonce, taskDir, hasSideEffectSince,
   type Lease, type TaskRecord,
 } from "../storage/task-lease.js";
+import { claimDecision, isOwnClaimant, type ClaimantIdentity, type HolderVerdict } from "../storage/lease-core.js";
 import { formatAgo } from "../storage/recency-index.js";
 import { getRoot } from "../types.js";
 
@@ -204,22 +205,33 @@ export function listResumableTasks(opts: ListResumableOptions = {}): ResumeCandi
 /** The caller's host process (MCP path: the server's parent = Claude Code, E-host §2) — identifies its own lease without a sid. */
 export interface OwnHost { pid: number; start: string | null }
 
-/** Is `holder` the caller? By hook sid, or by host pid + the SAME readable start time (HIGH-1). */
-export function isOwnHolder(holder: { host_session_id: string; host_pid: number | null; host_pid_start: string | null }, ownSid?: string | null, ownHost?: OwnHost | null): boolean {
-  if (ownSid && holder.host_session_id === ownSid) return true;
-  return Boolean(ownHost && ownHost.start && holder.host_pid === ownHost.pid && holder.host_pid_start === ownHost.start);
+/** The caller as the claim table sees it: the hook sid when known; a host pid only with its readable start time (HIGH-1). */
+export function claimantOf(ownSid?: string | null, ownHost?: OwnHost | null): ClaimantIdentity {
+  const own = ownHost?.start ? ownHost : null;
+  return { host_session_id: ownSid ? ownSid : null, host_pid: own?.pid ?? null, host_pid_start: own?.start ?? null };
 }
 
-/** Header label of the lease as seen by the caller (`ownSid` on the hook path, `ownHost` on the MCP path). */
+/** Is `holder` the caller? The claim table's own rows (lease-core isOwnClaimant): by hook sid, else by host pid + start. */
+export function isOwnHolder(holder: { host_session_id: string; host_pid: number | null; host_pid_start: string | null }, ownSid?: string | null, ownHost?: OwnHost | null): boolean {
+  const row = isOwnClaimant(holder, claimantOf(ownSid, ownHost));
+  return row === "sid" || row === "process";
+}
+
+/**
+ * Header label of the lease as seen by the caller (`ownSid` on the hook path, `ownHost` on the MCP path). Decision #96
+ * review: "yours" / "tentative" / "clear pending — yours" are claimDecision's own outcomes (self / clear-handover), so
+ * the label can never say "yours" where the claim would be refused, or the reverse.
+ */
 export function claimLabel(c: ResumeCandidate, ownSid?: string | null, deps?: LivenessDeps, ownHost?: OwnHost | null): string {
   const l = c.lease;
   if (!l || !l.holder || l.state === "free") return "none";
-  if (isOwnHolder(l.holder, ownSid, ownHost)) {
-    // review 2 LOW: same process, but the lease still names the pre-/clear sid (the hand-over did not happen).
-    if (!(ownSid && l.holder.host_session_id === ownSid) && leaseHolderVerdict(l, { deps }).clearPending) return "clear pending — yours: claim:true to inherit";
-    return l.state === "tentative" ? "tentative" : "held by you";
-  }
-  const v = leaseHolderVerdict(l, { deps });
+  let memo: HolderVerdict | null = null;
+  const verdict = (): HolderVerdict => (memo ??= leaseHolderVerdict(l, { deps }));
+  const d = claimDecision({ lease: l, claimant: claimantOf(ownSid, ownHost), now: Date.now(), forced: false, verdict, holderActedSince: hasSideEffectSince });
+  // review 2 LOW: same process, but the lease still names the pre-/clear sid (the hand-over did not happen).
+  if (d.kind === "granted" && d.outcome === "clear-handover") return "clear pending — yours: claim:true to inherit";
+  if (d.kind === "granted" && d.outcome === "self") return l.state === "tentative" ? "tentative" : "held by you";
+  const v = verdict();
   if (v.clearPending) return `clear pending (${l.holder.host} ${l.holder.host_session_id.slice(0, 8)})`;
   if (!v.alive) return `held by dead ${l.holder.host} ${l.holder.host_session_id.slice(0, 8)} (claimable)`;
   return `${l.state === "yieldable" ? "yieldable by" : "held by live"} ${l.holder.host} ${l.holder.host_session_id.slice(0, 8)}`;
@@ -586,12 +598,22 @@ export function sessionStartResume(input: ResumeInput): ResumeOutput {
   }
   const data = buildResumeData(c, { ownSid: input.ownSid, ownHost: input.ownHost, live: input.live, cwd: input.cwd, now, deps: input.deps });
   let nonce: string | undefined;
-  if (input.claim && !input.force && c.lease?.holder && c.lease.state !== "free" && !isOwnHolder(c.lease.holder, input.ownSid, input.ownHost)) {
-    // MED-1: pre-refuse a claim the binding hook would refuse anyway (the hook stays authoritative).
-    const v = leaseHolderVerdict(c.lease, { deps: input.deps });
-    const h = c.lease.holder;
-    if (v.alive || v.clearPending) {
-      return err(`task ${c.task_id} is ${v.clearPending ? "being handed over by /clear in" : "held by live"} ${h.host} ${h.host_session_id.slice(0, 8)}`,
+  if (input.claim && c.lease?.holder && c.lease.state !== "free") {
+    // MED-1: pre-refuse a claim the binding hook would refuse anyway (the hook stays authoritative). Decision #96: with
+    // the SAME claim table (claimDecision) the hook's claimLease runs — refused only when that table says "needs force".
+    // Review MED: with neither a sid nor a host (no host found / start unreadable) the caller may BE the holder — the
+    // table says "undecided", and the nonce is written so the hook (with the real sid) decides, loudly.
+    const lease = c.lease;
+    const d = claimDecision({
+      lease, now,
+      claimant: claimantOf(input.ownSid, input.ownHost),
+      forced: input.force === true && (input.reason ?? "").trim().length > 0,
+      verdict: () => leaseHolderVerdict(lease, { deps: input.deps, now: () => now }),
+      holderActedSince: hasSideEffectSince,
+    });
+    if (d.kind === "needs-force") {
+      const h = lease.holder!;
+      return err(`task ${c.task_id} is ${d.reason === "clear-pending" ? "being handed over by /clear in" : "held by live"} ${h.host} ${h.host_session_id.slice(0, 8)}`,
         "STOP and report to the human; do not work on this task. Only if the human agrees, call session_start({mode:\"resume\", task_id, claim:true, force:true, reason:\"…\"}).");
     }
   }

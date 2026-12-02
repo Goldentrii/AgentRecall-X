@@ -180,6 +180,77 @@ export function holderProvablyDead(lease: Pick<Lease, "holder" | "heartbeat" | "
   } catch { return false; }
 }
 
+/** The claimant as the claim decision sees it. `null` fields = unknown (MCP path: no sid; no host found / start unreadable). */
+export interface ClaimantIdentity { host_session_id: string | null; host_pid: number | null; host_pid_start: string | null }
+
+/**
+ * The own-rows of the claim table (decision #96 review): whose lease is it, as far as the claimant's identity tells?
+ *   "sid"     — the same host session id (the hook path; claimLease always knows the sid);
+ *   "process" — sid unknown, and the holder is the claimant's host process: pid + the SAME readable start (MCP path, HIGH-1);
+ *   "unknown" — neither a sid nor a host process is known: it MAY be the claimant's own lease (only the hook can tell);
+ *   null      — not the claimant's.
+ * claimDecision, claimLabel and isOwnHolder all read ownership from here, so a label cannot drift from the decision.
+ */
+export type OwnRow = "sid" | "process" | "unknown" | null;
+type HolderId = Pick<LeaseHolder, "host_session_id" | "host_pid" | "host_pid_start">;
+/** Same host process: pid + a readable, equal start time (review 2 LOW: `/clear` keeps the process). */
+export function sameHostProcess(h: HolderId, c: ClaimantIdentity): boolean {
+  return h.host_pid != null && h.host_pid_start != null && c.host_pid === h.host_pid && c.host_pid_start === h.host_pid_start;
+}
+export function isOwnClaimant(h: HolderId, c: ClaimantIdentity): OwnRow {
+  if (c.host_session_id !== null) return h.host_session_id === c.host_session_id ? "sid" : null;
+  if (c.host_pid === null || c.host_pid_start === null) return "unknown";
+  return sameHostProcess(h, c) ? "process" : null;
+}
+
+export type ClaimGrant = "claimed" | "self" | "took-over-dead" | "yielded" | "tentative-expired" | "clear-handover" | "stolen";
+export type ClaimDecision =
+  | { kind: "granted"; outcome: ClaimGrant }
+  /** Refused unless forced (force:true with a reason): the holder is live, or a `/clear` hand-over to another process is pending. */
+  | { kind: "needs-force"; reason: "clear-pending" | "held-by-live" }
+  /** Would need force — unless the claimant IS the holder (own row "unknown"): only the hook, with the real sid, can decide. */
+  | { kind: "undecided"; reason: "clear-pending" | "held-by-live" };
+export interface ClaimDecisionInput {
+  lease: Pick<Lease, "state" | "holder" | "acquired"> | null;
+  claimant: ClaimantIdentity;
+  now: number;
+  /** force:true WITH a non-empty reason (a force without a reason is no force). */
+  forced: boolean;
+  /** The ONE holder verdict (holderVerdictAt); asked only when the lease names another holder. */
+  verdict: () => Pick<HolderVerdict, "alive" | "clearPending">;
+  /** Did the holder act (lane A's acted rule) since `sinceMs`? Asked only for a live tentative holder past TENTATIVE_WEAK_MS. */
+  holderActedSince: (sid: string, sinceMs: number) => boolean;
+}
+
+/**
+ * The claim table of §2.5 as ONE pure function (decision #96). `claimLease` (authoritative, under the lease lock) and
+ * the MCP pre-check of `session_start({mode:"resume", claim:true})` both decide with it, so the pre-check refuses
+ * exactly when the binding hook would. They had diverged: the pre-check refused every live holder, so a rate-limited
+ * (`yieldable`) or weak tentative holder's task could not be taken over without force. Rows in precedence order:
+ * free → claimed · own row "sid" → self · /clear pending → same host process inherits (clear-handover), else forced →
+ * stolen, else needs force · own row "process" → self · holder dead → took-over-dead · yieldable → yielded · tentative
+ * ≥ TENTATIVE_WEAK_MS without a side effect → tentative-expired · otherwise forced → stolen, else needs force. Where
+ * force would be needed but the claimant's identity is unknown (own row "unknown"), the answer is `undecided`: the
+ * pre-check is never stricter than the hook. Pure: the two lookups are injected and asked lazily.
+ */
+export function claimDecision(i: ClaimDecisionInput): ClaimDecision {
+  const granted = (outcome: ClaimGrant): ClaimDecision => ({ kind: "granted", outcome });
+  const l = i.lease;
+  if (!l || !l.holder || l.state === "free") return granted("claimed");
+  const h = l.holder, c = i.claimant;
+  const own = isOwnClaimant(h, c);
+  const refuse = (reason: "clear-pending" | "held-by-live"): ClaimDecision => (own === "unknown" ? { kind: "undecided", reason } : { kind: "needs-force", reason });
+  if (own === "sid") return granted("self");
+  const v = i.verdict();
+  if (v.clearPending) return sameHostProcess(h, c) ? granted("clear-handover") : i.forced ? granted("stolen") : refuse("clear-pending");
+  if (own === "process") return granted("self");
+  if (!v.alive) return granted("took-over-dead");
+  if (l.state === "yieldable") return granted("yielded");
+  const acquiredMs = Date.parse(l.acquired);
+  if (l.state === "tentative" && Number.isFinite(acquiredMs) && i.now - acquiredMs >= LEASE_TIMING.TENTATIVE_WEAK_MS && !i.holderActedSince(h.host_session_id, acquiredMs)) return granted("tentative-expired");
+  return i.forced ? granted("stolen") : refuse("held-by-live");
+}
+
 /** Classes whose result is no side effect (a read never confirms a claim). */
 const NON_EFFECT_CLS: ReadonlySet<string> = new Set(["read", "plan", "lifecycle"]);
 

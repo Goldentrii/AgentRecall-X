@@ -42,7 +42,7 @@ import { lastLifecycleRecord, sidHasEnded, type RenewOutcome } from "./action-in
 import { actedIntents, hasActed } from "./end-reason.js";
 import {
   LEASE_TIMING, HISTORY_MAX, writeJsonAtomic, readJson, readLeaseAt, mutateLeaseAt, renewLeaseForEvent, setTaskDirResolver, recordLeaseLost, TASK_ID_RE,
-  LINEAGE_TRANSITIONS, readLineageAt, holderVerdictAt,
+  LINEAGE_TRANSITIONS, readLineageAt, holderVerdictAt, claimDecision,
   type Lease, type LeaseHolder, type LeaseState, type LeaseHistoryEntry, type HolderVerdict,
 } from "./lease-core.js";
 
@@ -196,7 +196,8 @@ function actedWhileBound(sid: string, taskId: string): boolean {
   return hasActed(recs.slice(from));
 }
 
-function hasSideEffectSince(sid: string, sinceMs: number): boolean {
+/** Did `sid` act since `sinceMs` (the claim table's weak-tentative row; the MCP pre-check passes it to claimDecision too). */
+export function hasSideEffectSince(sid: string, sinceMs: number): boolean {
   // seam review 1 MED-3: lane A's ONE acted rule (an intent closed by a guard deny / `denied` never ran)
   return actedIntents(readActionLog(sid).records).some((r) => Date.parse(r.ts) >= sinceMs);
 }
@@ -213,23 +214,15 @@ export function claimLease(slug: string, taskId: string, claimant: LeaseHolder, 
     const t = iso(now);
     const cur = readLease(slug, taskId);
     const me = claimant.host_session_id;
-    let outcome: ClaimOutcome;
     let why = "";
-    if (!cur || !cur.holder || cur.state === "free") outcome = "claimed";
-    else if (cur.holder.host_session_id === me) outcome = "self";
-    else {
-      const v = leaseHolderVerdict(cur, opts);
-      why = v.why;
-      const forced = opts.force === true && typeof opts.reason === "string" && opts.reason.trim().length > 0;
-      const acquiredMs = Date.parse(cur.acquired);
-      // review 2 LOW: during clear-pending the SAME host process (pid + start; `/clear` keeps the process) inherits.
-      const sameProcess = cur.holder.host_pid != null && cur.holder.host_pid_start != null && claimant.host_pid === cur.holder.host_pid && claimant.host_pid_start === cur.holder.host_pid_start;
-      if (v.clearPending) outcome = sameProcess ? "clear-handover" : forced ? "stolen" : "refused";
-      else if (!v.alive) outcome = "took-over-dead";
-      else if (cur.state === "yieldable") outcome = "yielded";
-      else if (cur.state === "tentative" && Number.isFinite(acquiredMs) && now - acquiredMs >= LEASE_TIMING.TENTATIVE_WEAK_MS && !hasSideEffectSince(cur.holder.host_session_id, acquiredMs)) outcome = "tentative-expired";
-      else outcome = forced ? "stolen" : "refused";
-    }
+    // decision #96: the ONE claim table (lease-core claimDecision), shared with the MCP pre-check of session_start.
+    const d = claimDecision({
+      lease: cur, claimant, now,
+      forced: opts.force === true && typeof opts.reason === "string" && opts.reason.trim().length > 0,
+      verdict: () => { const v = leaseHolderVerdict(cur!, opts); why = v.why; return v; },
+      holderActedSince: hasSideEffectSince,
+    });
+    const outcome: ClaimOutcome = d.kind === "granted" ? d.outcome : "refused";
     if (outcome === "refused") {
       const h = cur!.holder!;
       res = { ok: false, outcome, lease: cur, holder: { host: h.host, sid8: h.host_session_id.slice(0, 8), last: cur!.heartbeat }, why };

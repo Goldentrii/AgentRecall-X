@@ -1251,7 +1251,7 @@ export type {
 export {
   RESUME_MAX_CHARS, RESUME_SECTION_CAPS, RESUME_PROTOCOL_TEXT, resumeProtocolText, RESUMABLE_MAX_AGE_MS, NOT_RESUMABLE_END_REASONS, CONDITIONAL_END_REASONS, RESUME_SID_RE,
   listResumableTasks, buildResumeData, renderResumeBriefing, verifyLines, pathOfWriteSummary, selectResumeTask, sessionStartResume,
-  resumablePointerLines, candidateLine, claimLabel, sidIsResumable, isOwnHolder, hooksSeenForHost, candidateForInterruptedSid, resolveOwnHost, _resetOwnHostCacheForTests,
+  resumablePointerLines, candidateLine, claimLabel, claimantOf, sidIsResumable, isOwnHolder, hooksSeenForHost, candidateForInterruptedSid, resolveOwnHost, _resetOwnHostCacheForTests,
 } from "./tools-logic/resume.js";
 export type { ResumeCandidate, ResumeData, ResumeInput, ResumeOutput, RenderedResume, ResumeStep, ResumeWrite, OwnHost } from "./tools-logic/resume.js";
 export {
@@ -1261,4 +1261,5 @@ export type { GuardHit, GuardRuleId, GuardDecision, RedoGuardDeps, RedoGuardResu
 export { effectKey, readHeadSha, strengthOf, EFFECT_ROWS, EFFECT_STRENGTH } from "./storage/effect-key.js";
 export type { EffectKey, EffectKeyOptions, EffectRow, EffectStrength } from "./storage/effect-key.js";
 export { shellWords } from "./storage/shell-words.js";
-export { readLineageAt, leaseDirForGuard, confirmTentativeClaim } from "./storage/lease-core.js";
+export { readLineageAt, leaseDirForGuard, confirmTentativeClaim, claimDecision, isOwnClaimant, sameHostProcess } from "./storage/lease-core.js";
+export type { ClaimDecision, ClaimDecisionInput, ClaimantIdentity, ClaimGrant, OwnRow } from "./storage/lease-core.js";
