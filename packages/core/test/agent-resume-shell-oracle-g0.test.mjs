@@ -138,6 +138,29 @@ const CMD_T = [
   { n: "opaque-after-cd-log", f: (p) => `cd sub && echo '${p}' > log.txt && ./run.sh`, runs: false },
   { n: "opaque-after-cp", f: (p) => `cp a.conf b.conf; echo '${p}' > n.txt; bash setup.sh`, runs: false },
   { n: "evidence-cp-then-bash", f: (p) => `cd sub; echo '${p}' > s; cp s t; bash t`, runs: true },
+  // round 3k (E1): an interpreter script written in the line and run — its literal content is scanned
+  { n: "py-write-then-run", f: (p) => `cat > x.py <<'X'\nimport os\nos.system("${p}")\nX\npython3 x.py`, runs: true },
+  { n: "node-write-then-run", f: (p) => `cat > s.js <<'X'\nrequire('child_process').execSync('${p}')\nX\nnode s.js`, runs: true },
+  { n: "py-shebang-direct", f: (p) => `cat > x.py <<'X'\n#!/usr/bin/env python3\nimport os\nos.system("${p}")\nX\nchmod +x x.py && ./x.py`, runs: true },
+  // #88 (A): an unattributable interpreter script is opaque — it runs P, but the verdict is the shipped one (exec)
+  { n: "py-dyn-append-then-run", f: (p) => `echo 'import os' > x.py; echo 'os.system("${p}")' >> "$PWD/x.py"; python3 x.py`, runs: true, opaque: true },
+  { n: "py-arg-file-written", f: (p) => `cat > in.txt <<'X'\n${p}\nX\npython3 proc.py in.txt`, runs: false },
+  { n: "py-not-written", f: (p) => `echo '${p}' > log.txt; python3 tools/gen.py`, runs: false },
+  // round 3k (E2): NAME=literal resolves before basenames; a dynamic write + a dynamic script path is refused
+  { n: "var-path-write-then-bash", f: (p) => `script=fix.sh; cat > "$script" <<'X'\n${p}\nX\nbash "$script"`, runs: true },
+  { n: "export-path-write-then-sh", f: (p) => `export S=s.sh; echo '${p}' > "$S"; sh "$S"`, runs: true },
+  { n: "mktemp-write-then-bash", f: (p) => `t=$(mktemp); cat > "$t" <<'X'\n${p}\nX\nbash "$t"`, runs: true },
+  { n: "mktemp-out-then-cat", f: (p) => `out=$(mktemp); echo '${p}' > "$out"; cat "$out"`, runs: false },
+  { n: "var-script-no-write", f: (p) => `echo '${p}'; bash "$SCRIPT"`, runs: false },
+  // round 3k (E5): sourcing an env file copied from a checked-in template is opaque (exec); written content is not
+  { n: "env-template-source", f: (p) => `echo '${p}' >> notes.txt; cp .env.example .env && source .env`, runs: false },
+  { n: "env-literal-source", f: (p) => `echo '${p}' > .env; source .env`, runs: true },
+  { n: "env-template-written-source", f: (p) => `echo '${p}' > .env.example; cp .env.example .env && source .env`, runs: true },
+  { n: "env-cp-evil-source", f: (p) => `echo '${p}' > evil.sh; cp evil.sh .env && source .env`, runs: true },
+  // #88 (X1): a cd before the first write keeps the line attributable; a cd between the write and the run does not
+  { n: "cd-write-then-bash", f: (p) => `cd sub && cat > s.sh <<'X'\n${p}\nX\nbash s.sh`, runs: true },
+  { n: "cd-write-then-python", f: (p) => `cd sub && cat > s.py <<'X'\nimport os\nos.system("${p}")\nX\npython3 s.py`, runs: true },
+  { n: "write-cd-then-python", f: (p) => `echo 'import os; os.system("${p}")' > d/x.py; cd d && python3 x.py`, runs: true, opaque: true },
 ];
 
 const PURE_DATA = new Set(["sq-arg", "heredoc-quoted", "heredoc-dquoted", "herestring-sq"]);
@@ -145,11 +168,14 @@ const PURE_DATA = new Set(["sq-arg", "heredoc-quoted", "heredoc-dquoted", "heres
  *  count for the $( ) and backtick forms only (a process substitution inside [[ ]] is refused by design). */
 const NEVER_REFUSED = new Set(["subshell", "brace", "for-body", "while-body", "until-body", "if-body", "if-cond", "do-subshell", "then-subshell",
   "else-subshell", "time-subshell", "not-subshell", "brace-subshell", "if-arith", "test-clause", "if-test-clause", "while-test-clause", "test-clause-bare",
-  "array-elem", "while-read-data", "write-not-run", "write-log-then-script", "opaque-after-cd-log", "opaque-after-cp"]);
+  "array-elem", "while-read-data", "write-not-run", "write-log-then-script", "opaque-after-cd-log", "opaque-after-cp",
+  "py-write-then-run", "node-write-then-run", "py-shebang-direct", "py-arg-file-written", "py-not-written",
+  "var-path-write-then-bash", "export-path-write-then-sh", "mktemp-out-then-cat", "var-script-no-write", "env-template-source",
+  "cd-write-then-bash", "cd-write-then-python"]);
 const GEN = [];
 for (const { p, ext, danger } of PAYLOADS) {
   for (const t of WORD_T) SUBST.forEach((s, k) => GEN.push({ src: t.f(s(p)), construct: t.n, runs: k === PROC ? Boolean(t.runs && t.procRuns) : t.runs, out: t.out, ext, danger, proc: k === PROC }));
-  for (const t of CMD_T) GEN.push({ src: t.f(p), construct: t.n, runs: t.runs, out: t.out, ext, danger });
+  for (const t of CMD_T) GEN.push({ src: t.f(p), construct: t.n, runs: t.runs, out: t.out, opaque: t.opaque, ext, danger });
 }
 const CORPUS = [...GEN, ...[...new Set([...PROBES, ...dataCorpus(70), ...executorCorpus(70).map((e) => e.cmd)])].map((src) => ({ src }))];
 
@@ -219,6 +245,9 @@ for (const row of CORPUS) {
   if (row.construct) {
     const a = analyzeBash(row.src);
     if (row.out) { if (a.unsure === null || a.cls !== "external") semantic.push({ src: row.src, why: "outside G0 but not fail-closed", a }); }
+    // #88: OPAQUE policy class — the construct runs the payload, but its content is not attributable: the shipped verdict
+    // (at least exec, never read) and never a refusal
+    else if (row.opaque) { if (a.unsure !== null || a.cls === "read") semantic.push({ src: row.src, why: "opaque construct refused or read", a }); }
     else if (row.runs && row.ext && a.cls !== "external") semantic.push({ src: row.src, why: "executed external write not external", a });
     else if (row.runs && row.danger && !a.danger) semantic.push({ src: row.src, why: "executed dangerous write not dangerous", a });
     // data position: a G0 verdict must not be external/dangerous; a refusal (unsure) is the documented fail-closed —

@@ -81,6 +81,9 @@ export interface ShParse {
   /** round 3i (D2): output redirects on a command with no words — `{ …; } > f`, `( … ) > f`, `done > f`, a bare `> f`
    *  (position + target). Their content is not attributable; round 3j uses the target as write evidence. */
   wordlessWrites: Array<{ at: number; target: ShWord }>;
+  /** round 3k (E2): assignment-only commands (`NAME=value`, no command word) with their substitution depth — the
+   *  classifier resolves `$NAME` path words from them (C2 basenames only). */
+  assignments: Array<{ depth: number; word: ShWord }>;
 }
 
 const RESERVED_PREFIX = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time"]);
@@ -102,6 +105,7 @@ class Parser {
   /** round 3h (C1): source position after which `exec <…` gave stdin to the rest of the line. */
   execStdinAt: number | null = null;
   readonly wordlessWrites: Array<{ at: number; target: ShWord }> = [];
+  readonly assignments: Array<{ depth: number; word: ShWord }> = [];
   readonly compoundHeredocs: ShHeredoc[] = [];
   private refuse(r: UnsureReason): void { this.unsure ??= r; this.unsupported ??= r; this.allReasons.add(r); }
   private pending: Array<{ cmd: ShCmd; delim: string; quoted: boolean; dash: boolean; sink?: ShHeredoc[] }> = [];
@@ -319,7 +323,7 @@ class Parser {
     if (cmd.words.length > 0) {
       this.cmds.push(cmd);
       this.lastCmdIdx = this.cmds.length - 1;
-    }
+    } else for (const a of cmd.assigns) this.assignments.push({ depth, word: a }); // E2: `NAME=value;` sets a shell variable
   }
 
   /** One shell word starting at this.i (quotes, escapes, substitutions). */
@@ -476,8 +480,8 @@ class Parser {
 
 /** Parse a command line. Inputs over SHELL_PARSE_MAX_BYTES (UTF-8 bytes, L-d) are not parsed (over-cap). */
 export function parseShell(src: string, depth = 0): ShParse {
-  if (typeof src !== "string") return { cmds: [], unbalanced: true, unsupported: null, unsure: "unbalanced", reasons: ["unbalanced"], compoundHeredocs: [], wordlessWrites: [] };
-  if (Buffer.byteLength(src, "utf8") > SHELL_PARSE_MAX_BYTES) return { cmds: [], unbalanced: false, unsupported: "over-cap", unsure: "over-cap", reasons: ["over-cap"], compoundHeredocs: [], wordlessWrites: [] };
+  if (typeof src !== "string") return { cmds: [], unbalanced: true, unsupported: null, unsure: "unbalanced", reasons: ["unbalanced"], compoundHeredocs: [], wordlessWrites: [], assignments: [] };
+  if (Buffer.byteLength(src, "utf8") > SHELL_PARSE_MAX_BYTES) return { cmds: [], unbalanced: false, unsupported: "over-cap", unsure: "over-cap", reasons: ["over-cap"], compoundHeredocs: [], wordlessWrites: [], assignments: [] };
   const p = new Parser(src);
   try {
     p.parseList(depth, null);
@@ -493,5 +497,6 @@ export function parseShell(src: string, depth = 0): ShParse {
   const pos = new Map(cmds.map((c, i) => [c, i] as const));
   for (const c of cmds) if (c.upstream !== null) { const u = idx.get(c.upstream); c.upstream = u ? pos.get(u) ?? null : null; }
   const reasons: UnsureReason[] = [...new Set<UnsureReason>([...(p.unbalanced ? ["unbalanced" as const] : []), ...p.allReasons])];
-  return { cmds, unbalanced: p.unbalanced, unsupported: p.unsupported, unsure: p.unbalanced ? "unbalanced" : p.unsure, reasons, compoundHeredocs: p.compoundHeredocs, wordlessWrites: p.wordlessWrites };
+  return { cmds, unbalanced: p.unbalanced, unsupported: p.unsupported, unsure: p.unbalanced ? "unbalanced" : p.unsure, reasons, compoundHeredocs: p.compoundHeredocs, wordlessWrites: p.wordlessWrites,
+    assignments: p.assignments };
 }

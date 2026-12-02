@@ -747,6 +747,31 @@ const INTERPRETERS: ReadonlyArray<readonly [RegExp, ReadonlySet<string>]> = [
   [/^(clickhouse-client)$/, new Set(["-q", "--query"])],
 ];
 
+/**
+ * round 3k (E1): interpreters that run a script FILE — `python3 [opts] FILE [args]`, `node [opts] FILE`, `deno run FILE`.
+ * Row: head → how to find FILE: `arg` options take a separate argument (skipped), `noFile` options mean there is no script
+ * file (python -m MODULE), `file` options' argument IS the file (php -f), `sub` a leading subcommand to skip (deno/bun run).
+ * A code option of INTERPRETERS (`-c`, `-e`, …) means no script file either; `-` / /dev/stdin is stdin (executesStdin).
+ * Extend = add a row; a misread FILE only loses evidence (opaque exec, the pre-3k verdict).
+ */
+interface ScriptFileSpec { arg: ReadonlySet<string>; noFile?: ReadonlySet<string>; file?: ReadonlySet<string>; sub?: ReadonlySet<string> }
+const SCRIPT_RUNNERS: ReadonlyArray<readonly [RegExp, ScriptFileSpec]> = [
+  [/^python[\d.]*$|^pypy3?$/, { arg: new Set(["-W", "-X", "-Q"]), noFile: new Set(["-m"]) }],
+  [/^(node|nodejs)$/, { arg: new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type", "--title"]) }],
+  [/^bun$/, { arg: new Set(["-r", "--preload", "--cwd", "--config", "--env-file"]), sub: new Set(["run"]) }],
+  [/^deno$/, { arg: new Set(["--config", "--import-map", "--location", "--seed", "--cert", "--lock"]), sub: new Set(["run"]) }],
+  [/^ruby$/, { arg: new Set(["-I", "-r", "-C", "-F"]) }],
+  [/^perl$/, { arg: new Set(["-I"]) }],
+  [/^php$/, { arg: new Set(["-c", "-d", "-z"]), file: new Set(["-f", "--file"]) }],
+];
+/** The interpreter a literal shebang names (`#!/usr/bin/env python3`, `#!/usr/bin/node`), when it is a SCRIPT_RUNNERS row. */
+function shebangRunner(content: string): boolean {
+  const m = /^#!\s*(\S+)(?:[ \t]+(?:-\S+[ \t]+)*(\S+))?/.exec(content);
+  if (!m) return false;
+  const name = path.posix.basename(m[1]) === "env" ? m[2] ?? "" : path.posix.basename(m[1]);
+  return SCRIPT_RUNNERS.some(([re]) => re.test(name));
+}
+
 /** Pagers / formatters (round 3f, A3): they display or reflow their stdin (`git diff | delta`). */
 const PAGERS = ["delta", "less", "more", "bat", "diff-so-fancy", "column", "fmt", "fold", "pr"];
 /** Digest / encoding filters (round 3h): they hash or encode their stdin. Not openssl (`s_client` reaches the network). */
@@ -861,13 +886,29 @@ function executesStdin(words: ShWord[]): boolean {
 // Content is used ONLY when the whole line is attributable: every write is a tracked literal write (`> p`, `>> p`,
 // `&> p` on a simple command, `cat > p <<'X'`, `tee [-a] p`) to a literal path, no untracked writer (cp, mv, ln,
 // install, dd, tar, unzip, patch, rsync, wget, curl -o, sed -i, …), no redirect on a compound, no `exec N>`, no cwd
-// change (cd / pushd / popd), the executed path is literal, and the content has no escape outside \n \t \r \\.
+// change between the first write and the run (#88 X1, below), the executed path is literal, and the content has no
+// escape outside \n \t \r \\.
 // Otherwise a script run (`bash`/`sh p`, `sh < p`, `source`/`. p`, `./p`) after a write is refused as
 // `unattributable-script` ONLY on positive evidence that THIS file was produced in the line (round 3j, the
 // discriminator): its literal basename (or the literal last segment of `$PWD/…`, `"$(pwd)"/…`, `~/…`) equals the
 // basename of an earlier write target — redirects (also on compounds and `exec N>`), tee, cp/mv/ln/install/rsync
 // operands, curl -o, wget, sed/perl -i and truncate operands, dd of=, gunzip. Without evidence the script is opaque
 // `exec`, like any script not written in the line (tar / unzip / patch extract unknown names). Floor: never `read`.
+// Round 3k: E1 — an interpreter running a script FILE (SCRIPT_RUNNERS rows; `./p` with an interpreter shebang) is a
+// script run too, its attributed content goes to the interpreter-body heuristics instead of the shell parser; E2 — `$NAME`
+// path words resolve to the sole earlier `NAME=…` binding (varResolver), and a write to a fully dynamic target is
+// evidence for a fully dynamic script path; E5 — a cp/install copy of a checked-in template is not evidence for
+// `source` / `.`.
+// PRINCIPLE (decision #88): a coverage improvement may add refusals only where it adds risk evidence; where it cannot
+// attribute, it falls back to the shipped verdict. So for INTERPRETER scripts (E1, new coverage) an unattributable
+// script is opaque `exec` (the pre-3k verdict), never `unattributable-script`; attributable content is still classified.
+// A tracked write whose content is not literal (`npm run gen > g.js; node g.js`, a python file written by an unquoted
+// heredoc with `$`) cannot be attributed either → opaque exec for interpreter scripts (measured: keeping 3j's
+// `stdin-to-executor` there would add 43 real-command refusals over the shipped verdict); the SHELL forms keep it
+// (`npm run gen > g.sh; bash g.sh`). Shell scripts keep the #71 evidence rule unchanged. X1 (#88): cwd changes are judged
+// per run — before the first write they are harmless; between the first write and the run they break attribution
+// unless the run path is an absolute literal write target; a basename written under two spellings is ambiguous (with
+// or without a cwd change: review-1 F1).
 const normPath = (p: string): string => path.posix.normalize(p).replace(/^\.\//, "");
 const ESC_OK = (t: string): boolean => !/\\(?![ntr\\])/.test(t.replace(/\\\\/g, ""));
 const unescape1 = (t: string): string => t.replace(/\\([ntr\\])/g, (_m, ch: string) => (ch === "n" ? "\n" : ch === "t" ? "\t" : ch === "r" ? "\r" : "\\"));
@@ -919,28 +960,74 @@ function untrackedWriter(w: ShWord[]): boolean {
   if (head === "sed" || head === "perl") return v.some((x) => /^-[A-Za-z]*i/.test(x) || x.startsWith("--in-place"));
   return false;
 }
-/** Whole-line facts: where the first write is, and whether every write is attributable. */
-function lineWrites(p: ShParse): { firstAt: number | null; attributable: boolean } {
+/**
+ * E2 (round 3k): a path word that is exactly `$NAME` / `${NAME}` (quoted or not) stands for the value of `NAME=value` /
+ * `export|declare|local|readonly|typeset NAME=value` made EARLIER in the line at top level — only when that assignment is
+ * the SOLE binding of NAME: NAME occurs nowhere else in the line except as `$NAME` / `${NAME…}` (no second assignment, no
+ * `for NAME`, `read NAME`, prefix `NAME=x cmd`, …), and the value is not empty. Otherwise the word stays as written. A
+ * value with expansions stays dynamic (`t=$(mktemp)`). Used for C2's write targets, executed paths and basenames only —
+ * never for classifying command words.
+ */
+type Resolve = (x: ShWord) => ShWord;
+const DECLARE_HEADS = new Set(["export", "declare", "typeset", "local", "readonly"]);
+function varResolver(src: string, p: ShParse): Resolve {
+  const binds = new Map<string, ShWord>();
+  /** Occurrences of NAME as a bare word in the line (every binding form), outside `$NAME` / `${NAME…}`. */
+  const bare = (name: string): number => (src.match(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)`, "g")) ?? []).length;
+  const bind = (w: ShWord): void => {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(w.raw);
+    if (!m || w.raw.length === m[0].length) return; // `NAME+=…`, `NAME[i]=…`, `NAME=` / `NAME=( … )`: not resolved
+    if (bare(m[1]) === 1) binds.set(m[1], { raw: w.raw.slice(m[0].length), value: w.value.slice(m[0].length), dynamic: w.dynamic, start: w.start, end: w.end });
+  };
+  for (const a of p.assignments ?? []) if (a.depth === 0) bind(a.word);
+  for (const c of p.cmds) {
+    if (c.depth !== 0 || !DECLARE_HEADS.has(c.words[0]?.value ?? "")) continue;
+    // review-1 F4: `declare|local|typeset -n NAME=ref` makes NAME a nameref (`$NAME` is ref's VALUE, not "ref"): no binding
+    if (c.words.slice(1).some((x) => /^-[A-Za-z]*n/.test(x.value))) continue;
+    for (const x of c.words.slice(1)) bind(x);
+  }
+  return (x) => {
+    const m = /^("?)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))\1$/.exec(x.raw);
+    if (m) {
+      const b = binds.get(m[2] ?? m[3]);
+      return b && b.start < x.start ? { ...b, start: x.start, end: x.end } : x;
+    }
+    // review-1 F3: `${NAME:-lit}` / `${NAME-lit}` — the sole earlier binding of NAME (never empty), else, when NAME is bound
+    // nowhere in the line, the literal default
+    const d = /^("?)\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^$`"'\\{}\s]+)\}\1$/.exec(x.raw);
+    if (!d) return x;
+    const b = binds.get(d[2]);
+    if (b && b.start < x.start) return { ...b, start: x.start, end: x.end };
+    return bare(d[2]) === 0 ? { raw: d[3], value: d[3], dynamic: false, start: x.start, end: x.end } : x;
+  };
+}
+/**
+ * Whole-line facts: where the first write is, whether every write is attributable, and where the cwd changes (#88 X1:
+ * a cwd change is judged per script run — see analyzeCommand — not for the whole line).
+ */
+function lineWrites(p: ShParse, R: Resolve): { firstAt: number | null; attributable: boolean; cds: number[] } {
   let firstAt: number | null = null, attributable = true;
+  const cds: number[] = [];
   const at = (pos: number): void => { firstAt = firstAt === null ? pos : Math.min(firstAt, pos); };
   for (const x of p.wordlessWrites ?? []) { at(x.at); attributable = false; } // `{ …; } > f`, `( … ) > f`, `> f`
   for (const c of p.cmds) {
     const w = stripWrappers(c.words);
     const head = path.basename(w[0]?.value ?? "");
-    if (head === "cd" || head === "pushd" || head === "popd") attributable = false;
+    if (head === "cd" || head === "pushd" || head === "popd") cds.push(c.start);
     const writes = c.redirTargets.filter(isFileWrite);
     if (writes.length) {
       at(c.start);
-      if (w.length === 0 || writes.some((r) => r.word.dynamic)) attributable = false; // `exec 3> f`, `exec > f`, `>> "$PWD/s"`
+      if (w.length === 0 || writes.some((r) => R(r.word).dynamic)) attributable = false; // `exec 3> f`, `exec > f`, `>> "$PWD/s"`
     }
     if (w.length && untrackedWriter(w)) { at(c.start); attributable = false; }
-    if (head === "tee") { at(c.start); if (w.slice(1).some((x) => !x.value.startsWith("-") && x.dynamic)) attributable = false; }
+    if (head === "tee") { at(c.start); if (w.slice(1).some((x) => !x.value.startsWith("-") && R(x).dynamic)) attributable = false; }
   }
-  return { firstAt, attributable };
+  return { firstAt, attributable, cds };
 }
 /** Record what this command writes (tracked writes only): path → literal content, or null when not literal. */
-function recordWrites(p: ShParse, c: ShCmd, w: ShWord[], written: Map<string, string | null>): void {
-  const put = (target: ShWord, content: string | null, append: boolean): void => {
+function recordWrites(p: ShParse, c: ShCmd, w: ShWord[], written: Map<string, string | null>, R: Resolve): void {
+  const put = (word: ShWord, content: string | null, append: boolean): void => {
+    const target = R(word);
     if (target.dynamic) return; // makes the line unattributable (lineWrites)
     const key = normPath(target.value), prev = written.get(key);
     written.set(key, append && prev !== undefined ? (prev === null || content === null ? null : prev + content) : content);
@@ -956,13 +1043,19 @@ function recordWrites(p: ShParse, c: ShCmd, w: ShWord[], written: Map<string, st
     for (const x of w.slice(1)) if (!x.value.startsWith("-")) put(x, content, append);
   }
 }
-/** A script execution (`bash p`, `sh < p`, `source p`, `. p`, `./p`): its path word and literal path (null = not
- *  literal), or null when the command runs no script file. */
-function scriptExecOf(w: ShWord[], c: ShCmd): { path: string | null; word: ShWord } | null {
+/**
+ * A script execution (`bash p`, `sh < p`, `source p`, `. p`, `./p`, and round 3k E1: `python3 [opts] p`, `node p`, …):
+ * its path word, literal path (null = not literal) and kind — `shell` (bash/sh/source/.: the content is shell), `direct`
+ * (`./p`: the kernel honours a shebang), `interp` (an interpreter: the content is its code) — or null when the command runs
+ * no script file.
+ */
+type ScriptKind = "shell" | "source" | "direct" | "interp"; // `source` = source / `.` (shell content, E5 template rule)
+interface ScriptExec { path: string | null; word: ShWord; kind: ScriptKind }
+function scriptExecOf(w: ShWord[], c: ShCmd, R: Resolve): ScriptExec | null {
   if (w.length === 0 || w[0].dynamic) return null;
   const v = w.map((x) => x.value), head = path.basename(v[0]);
-  const of = (x: ShWord): { path: string | null; word: ShWord } => ({ path: x.dynamic ? null : x.value, word: x });
-  const stdinFile = (): { path: string | null; word: ShWord } | null => {
+  const of = (word: ShWord, kind: ScriptKind = "shell"): ScriptExec => { const x = R(word); return { path: x.dynamic ? null : x.value, word: x, kind }; };
+  const stdinFile = (): ScriptExec | null => {
     const r = c.redirTargets.find((x) => x.op === "<" && (x.fd === "" || x.fd === "0") && !/^[<>]\(/.test(x.word.raw));
     return r ? of(r.word) : null;
   };
@@ -975,8 +1068,22 @@ function scriptExecOf(w: ShWord[], c: ShCmd): { path: string | null; word: ShWor
     }
     return stdinFile();
   }
-  if (head === "source" || head === ".") { const x = w[w[1]?.value === "--" ? 2 : 1]; return x ? of(x) : null; }
-  return v[0].includes("/") ? of(w[0]) : null;
+  if (head === "source" || head === ".") { const x = w[w[1]?.value === "--" ? 2 : 1]; return x ? of(x, "source") : null; }
+  const runner = SCRIPT_RUNNERS.find(([re]) => re.test(head))?.[1];
+  if (runner) { // E1: the first operand after the interpreter's own options is the script FILE
+    const code = INTERPRETERS.find(([re]) => re.test(head))?.[1];
+    for (let i = runner.sub?.has(v[1]) ? 2 : 1; i < v.length; i++) {
+      const t = v[i];
+      if (t === "--") return w[i + 1] && !STDIN_SCRIPT.has(v[i + 1]) ? of(w[i + 1], "interp") : null;
+      if (code?.has(t) || runner.noFile?.has(t) || STDIN_SCRIPT.has(t)) return null;
+      if (runner.file?.has(t)) return w[i + 1] ? of(w[i + 1], "interp") : null;
+      if (runner.arg.has(t)) { i++; continue; }
+      if (t.startsWith("-")) continue;
+      return of(w[i], "interp");
+    }
+    return null;
+  }
+  return v[0].includes("/") ? of(w[0], "direct") : null;
 }
 
 /** The literal basename of a path word: its value when literal, else the literal last segment of `$PWD/s`,
@@ -988,35 +1095,55 @@ function literalBase(x: ShWord): string | null {
   return seg && !/[$`\\*?[\]{}()]/.test(seg) ? seg : null;
 }
 const strBase = (t: string): string | null => (t && !/[$`]/.test(t) ? path.posix.basename(t.replace(/[?#].*$/, "")) || null : null);
-/** round 3j: every write target's basename in the line, with its position (the evidence for `unattributable-script`). */
-function writeEvidence(p: ShParse): Array<{ at: number; base: string }> {
-  const ev: Array<{ at: number; base: string }> = [];
-  const add = (at: number, b: string | null): void => { if (b) ev.push({ at, base: b }); };
-  for (const x of p.wordlessWrites ?? []) add(x.at, literalBase(x.target));
+/**
+ * round 3j: every write target's basename in the line, with its position (the evidence for `unattributable-script`).
+ * round 3k (E2): `$NAME` words are resolved first (R); a target with no literal basename at all is recorded as `base: null`
+ * (a write to a fully dynamic target — it matches only a fully dynamic script path).
+ */
+interface WriteEvidence { at: number; base: string | null; /** E5: written by cp/install from a checked-in template */ template?: boolean }
+/**
+ * E5 (round 3k): checked-in template names. `cp|install TEMPLATE DST` — TEMPLATE not itself written earlier in the line —
+ * gives DST the template's pre-existing content: sourcing DST (`source` / `.`) is an opaque script run, not evidence.
+ */
+const TEMPLATE_SRC = /\.(example|sample|template|dist|default)$/i;
+function writeEvidence(p: ShParse, R: Resolve): WriteEvidence[] {
+  const ev: WriteEvidence[] = [];
+  const add = (at: number, b: string | null, dynamic = false, template = false): void => {
+    if (b || dynamic) ev.push({ at, base: b || null, ...(template ? { template } : {}) });
+  };
+  const addW = (at: number, word: ShWord, template = false): void => { const x = R(word); add(at, literalBase(x), x.dynamic, template); };
+  const addS = (at: number, t: string): void => add(at, strBase(t), /[$`]/.test(t));
+  for (const x of p.wordlessWrites ?? []) addW(x.at, x.target);
   for (const c of p.cmds) {
-    for (const r of c.redirTargets) if (isFileWrite(r)) add(c.start, literalBase(r.word));
+    for (const r of c.redirTargets) if (isFileWrite(r)) addW(c.start, r.word);
     const w = stripWrappers(c.words);
     if (w.length === 0) continue;
     const v = w.map((x) => x.value), head = path.basename(v[0]);
     const operands = (): ShWord[] => w.slice(1).filter((x) => !x.value.startsWith("-"));
-    if (["tee", "cp", "mv", "ln", "install", "rsync", "truncate"].includes(head)) for (const x of operands()) add(c.start, literalBase(x));
-    if (head === "dd") for (const t of v) if (t.startsWith("of=")) add(c.start, strBase(t.slice(3)));
-    if (head === "gunzip") for (const x of operands()) add(c.start, strBase(x.value.replace(/\.gz$/, "")));
+    if (["tee", "cp", "mv", "ln", "install", "rsync", "truncate"].includes(head)) {
+      const template = (head === "cp" || head === "install") && operands().some((x) => {
+        const b = literalBase(R(x));
+        return b !== null && TEMPLATE_SRC.test(b) && !ev.some((e) => e.at < c.start && e.base === b);
+      });
+      for (const x of operands()) addW(c.start, x, template);
+    }
+    if (head === "dd") for (const t of v) if (t.startsWith("of=")) addS(c.start, t.slice(3));
+    if (head === "gunzip") for (const x of operands()) addS(c.start, x.value.replace(/\.gz$/, ""));
     if (head === "curl" || head === "wget") {
       let named = false;
       for (let k = 1; k < v.length; k++) {
         const t = v[k];
-        if (t === "--output" || t === "--output-document" || (head === "curl" && /^-[A-Za-z]*o$/.test(t)) || (head === "wget" && /^-[A-Za-z]*O$/.test(t))) { add(c.start, w[k + 1] ? literalBase(w[k + 1]) : null); named = true; k++; }
-        else if (/^--(output|output-document)=/.test(t)) { add(c.start, strBase(t.slice(t.indexOf("=") + 1))); named = true; }
+        if (t === "--output" || t === "--output-document" || (head === "curl" && /^-[A-Za-z]*o$/.test(t)) || (head === "wget" && /^-[A-Za-z]*O$/.test(t))) { if (w[k + 1]) addW(c.start, w[k + 1]); named = true; k++; }
+        else if (/^--(output|output-document)=/.test(t)) { addS(c.start, t.slice(t.indexOf("=") + 1)); named = true; }
       }
       const remoteName = head === "wget" ? !named : v.some((t) => /^-[A-Za-z]*O/.test(t) || t.startsWith("--remote-name"));
-      if (remoteName) for (const t of v.slice(1)) if (/^[a-z]+:\/\//i.test(t)) add(c.start, strBase(t.replace(/^[a-z]+:\/\/[^/]*/i, "")));
+      if (remoteName) for (const t of v.slice(1)) if (/^[a-z]+:\/\//i.test(t)) addS(c.start, t.replace(/^[a-z]+:\/\/[^/]*/i, ""));
     }
     if ((head === "sed" || head === "perl") && v.some((t) => /^-[A-Za-z]*i/.test(t) || t.startsWith("--in-place"))) {
       // the edited files: operands minus the code (sed: -e scripts, else only the FIRST operand; perl: -e arguments)
       const explicit = v.some((t, k) => k > 0 && (/^-[A-Za-z]*[ef]$/.test(t) || /^--(expression|file)/.test(t)));
       const code = new Set(head === "sed" ? (explicit ? sedScripts(v) : sedScripts(v).slice(0, 1)) : v.filter((_t, k) => k > 0 && /^-[A-Za-z]*e$/.test(v[k - 1])));
-      for (const x of operands()) if (!code.has(x.value)) add(c.start, literalBase(x));
+      for (const x of operands()) if (!code.has(x.value)) addW(c.start, x);
     }
   }
   return ev;
@@ -1037,8 +1164,9 @@ export function analyzeCommand(src: string, depth = 0, inherit: { shared?: boole
   for (const r of p.reasons) flag(r);
   if (inherit.shared) for (const c of p.cmds) c.sharedStdin = true; // D3: an executor's payload inherits shared stdin
   const written = new Map<string, string | null>(); // C2: paths written earlier in this line (tracked writes)
-  const facts = lineWrites(p);
-  const evidence = facts.firstAt === null ? [] : writeEvidence(p);
+  const R = varResolver(src, p); // E2: `$NAME` path words → the literal assigned earlier in the line
+  const facts = lineWrites(p, R);
+  const evidence = facts.firstAt === null ? [] : writeEvidence(p, R);
   for (const c of p.cmds) {
     const w = stripWrappers(c.words);
     const hasStdin = c.heredocs.length > 0 || c.pipeIn || c.redirs.includes("<<<") || c.compoundStdin === true;
@@ -1053,15 +1181,29 @@ export function analyzeCommand(src: string, depth = 0, inherit: { shared?: boole
     if (AWK.has(head) && v.slice(1).some((x) => AWK_EXEC_RE.test(x))) flag("awk-sed-exec");
     if (head === "sed" && sedScripts(v).some((x) => SED_EXEC_RE.test(x))) flag("awk-sed-exec");
     // C2 (fail-closed, round 3i): a script run after a write in this line
-    const se = scriptExecOf(w, c);
+    const se = scriptExecOf(w, c, R);
     if (se) {
       res.runsScript = true;
       if (facts.firstAt !== null && c.start > facts.firstAt) {
+        // round 3j: the executed basename was a write target earlier in the line; round 3k (E2): a fully dynamic script
+        // path (base null) matches a write to a fully dynamic target
         const base = literalBase(se.word);
-        const evidenced = base !== null && evidence.some((e) => e.at < c.start && e.base === base); // round 3j
-        const content = facts.attributable && se.path !== null ? written.get(normPath(se.path)) : undefined;
-        if (content === null) flag("stdin-to-executor");
-        else if (content !== undefined) {
+        // E5: a template copy is not evidence for source / `.`
+        const evidenced = evidence.some((e) => e.at < c.start && e.base === base && !(e.template && se.kind === "source"));
+        // #88 X1: a cwd change BEFORE the first write moves the write and this run together; one between the first write
+        // and this run breaks attribution, unless the run path is absolute and was itself a literal write target (cwd-
+        // independent). A run basename written under two spellings (`s` and `../s` after a subshell cd; `/tmp/x.sh` and
+        // `x.sh`; review-1 F1: `s` and `<cwd>/s` with NO cd) is ambiguous → not attributed (basename, not file identity).
+        const key = se.path !== null ? normPath(se.path) : null;
+        const cdBetween = facts.cds.some((at) => at > (facts.firstAt ?? 0) && at < c.start);
+        const absSelf = key !== null && key.startsWith("/") && written.has(key);
+        const twoSpellings = key !== null && [...written.keys()].some((k) => k !== key && path.posix.basename(k) === path.posix.basename(key));
+        const attributable = facts.attributable && (!cdBetween || absSelf) && !twoSpellings;
+        const content = attributable && key !== null ? written.get(key) : undefined;
+        if (content === null) { if (se.kind !== "interp") flag("stdin-to-executor"); } // #88 (A): interpreter → shipped exec
+        else if (content !== undefined && (se.kind === "interp" || (se.kind === "direct" && shebangRunner(content)))) {
+          res.bodies.push(content); // E1: interpreter code — scanned by the interpreter-body heuristics (bodyIsExternal, danger)
+        } else if (content !== undefined) {
           if (depth >= MAX_EXEC_DEPTH) flag("too-deep");
           else {
             const sub = analyzeCommand(content, depth + 1, c.sharedStdin ? { shared: true } : {});
@@ -1069,11 +1211,12 @@ export function analyzeCommand(src: string, depth = 0, inherit: { shared?: boole
             for (const r of sub.reasons) flag(r);
             for (const seg of naiveSegments(content)) { const [h] = headAndRest(seg); res.cmds.push({ text: seg, head: h, data: DATA_HEADS.has(h), writes: false }); }
           }
-        } else if (evidenced) flag("unattributable-script"); // produced in this line, content not attributable
-        // no evidence: an opaque script (exec), like any script not written in the line
+        } else if (evidenced && se.kind !== "interp") flag("unattributable-script"); // produced in this line, content not attributable
+        // no evidence: an opaque script (exec), like any script not written in the line. #88 (A): an INTERPRETER script
+        // that is not attributable keeps the shipped verdict (opaque exec) even with evidence — see the C2 overview.
       }
     }
-    recordWrites(p, c, w, written);
+    recordWrites(p, c, w, written, R);
     const interp = INTERPRETERS.find(([re]) => re.test(head));
     // M1; B1 (round 3g): stdin reaching a command through a compound is refused for interpreters too — their body
     // would be the compound's input, which stdinText() does not see
