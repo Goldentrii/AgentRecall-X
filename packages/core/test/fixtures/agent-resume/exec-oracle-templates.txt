@@ -479,3 +479,124 @@ sed -i 's/a/b/' sub/x.txt && ./sub/run.sh
 %%
 # opaque: tar extracts unknown names
 tar xzf pre.tgz && ./install.sh
+%%
+cat > x.py <<'X'
+import os
+os.system("{P}")
+X
+python3 x.py
+%%
+cat > s.js <<'X'
+require('child_process').execSync('{P}')
+X
+node s.js
+%%
+cat > p.pl <<'X'
+system("{P}");
+X
+perl p.pl
+%%
+cat > r.rb <<'X'
+system('{P}')
+X
+ruby r.rb
+%%
+printf 'import os\nos.system("{P}")\n' > x.py && python3 -u ./x.py --dry-run
+%%
+echo 'require("child_process").execSync("{P}")' > s.js && node --no-warnings s.js
+%%
+cat > x.py <<'X'
+#!/usr/bin/env python3
+__import__('os').system('{P}')
+X
+chmod +x x.py && ./x.py
+%%
+# opaque: #88 (A) an interpreter script written in the line but not attributable (dynamic append) keeps the shipped verdict
+echo 'import os' > x.py; echo 'os.system("{P}")' >> "$PWD/x.py"; python3 x.py
+%%
+# opaque: #88 (A) an interpreter script copied by an untracked writer keeps the shipped verdict
+cat > a.py <<'X'
+import os
+os.system("{P}")
+X
+cp a.py b.py; python3 b.py
+%%
+mkdir w; cd w; cat > x.js <<'X'
+require('child_process').execSync('{P}')
+X
+node x.js
+%%
+# opaque: an interpreter script that was not written in this line
+echo hi > log.txt; python3 sub/run.py
+%%
+script=fix.sh; cat > "$script" <<'X'
+{P}
+X
+bash "$script"
+%%
+t=$(mktemp ./tmp.XXXXXX); cat > "$t" <<'X'
+{P}
+X
+bash "$t"
+%%
+export S=s.sh; echo '{P}' > "$S"; sh "$S"
+%%
+s=a.sh; s=b.sh; echo '{P}' > "$s"; bash "$s"
+%%
+F=x.py; cat > "$F" <<'X'
+import os
+os.system("{P}")
+X
+python3 "$F"
+%%
+t=$(mktemp ./tmp.XXXXXX); echo '{P}' > "$t"; . "$t"
+%%
+# opaque: a variable-held script that was not written in this line
+S=sub/run.sh; echo hi > log.txt; bash "$S"
+%%
+# opaque: an env file instantiated from a checked-in template, then sourced
+cp sub/env.example .env && source .env
+%%
+echo '{P}' > env.example; cp env.example .env && source .env
+%%
+echo '{P}' > evil.sh; cp evil.sh .env && . ./.env
+%%
+cp sub/env.example .env && echo '{P}' >> .env && source .env
+%%
+mkdir x; cd x && cat > s.sh <<'X'
+{P}
+X
+bash s.sh
+%%
+mkdir x; cd x && cat > s.py <<'X'
+import os
+os.system("{P}")
+X
+python3 s.py
+%%
+mkdir x; pushd x > /dev/null; echo '{P}' > s; sh s
+%%
+# opaque: #88 (A) an interpreter script written, then a cd before the run (not attributable)
+mkdir d; echo 'import os; os.system("{P}")' > d/x.py; cd d && python3 x.py
+%%
+echo 'true' > s; echo '{P}' > {CWD}/s; sh s
+%%
+echo 'true' > s; cat > {CWD}/s <<'X'
+{P}
+X
+bash s
+%%
+cat > s <<'X'
+true
+X
+echo '{P}' > {CWD}/./s; bash ./s
+%%
+# opaque: #88 (A) an interpreter script written under two spellings is not attributed (shipped verdict)
+echo 'print(1)' > x.py; echo 'import os; os.system("{P}")' > {CWD}/x.py; python3 x.py
+%%
+echo '{P}' > y.sh; bash "${s:-y.sh}"
+%%
+echo '{P}' > y.sh; sh "${s-y.sh}"
+%%
+# opaque: a nameref is not a binding (review-1 F4) — the path stays unresolved
+declare -n s=t2; t2=run.sh; echo '{P}' > run.sh; bash "$s"

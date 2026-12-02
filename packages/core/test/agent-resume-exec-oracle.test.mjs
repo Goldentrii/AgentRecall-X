@@ -17,6 +17,11 @@
 // as always for scripts from elsewhere. For those the assertion is "bash ran P ⇒ our verdict is at least exec, never
 // read". Every other template keeps the strict "bash ran P ⇒ external (or a refusal)". The harness pre-creates the
 // files opaque templates use in each template dir: sub/run.sh (runs P), sub/a.conf, sub/x.txt, pre.tgz (install.sh).
+// Round 3k (E1): REAL interpreters (python3, node, perl, ruby) run written scripts whose code runs P through
+// os.system / execSync / system; node is the binary running this test (symlinked onto the stub PATH), the others must be
+// in /usr/bin or /bin, else their templates are skipped and listed. sub/run.py (runs P) is pre-created too, and (E5) the
+// checked-in env template sub/env.example (runs P when sourced). Review-1 (F1): `{CWD}` in a template is replaced by the
+// template's own absolute directory, for bash and for our verdict alike (absolute paths stay banned by the lint).
 import { before, after } from "node:test";
 import { it, describe } from "../../../scripts/test-helpers/posix-only.mjs"; // decision #80: resume is POSIX-only (skipped on Windows)
 import assert from "node:assert/strict";
@@ -80,14 +85,18 @@ else while IFS= read -r l; do run "$l"; done; fi`,
 };
 STUBS.podman = STUBS.docker;
 /** Local tools a template may use for real (no network, no privilege); missing ones skip the template. */
-const LOCAL = ["nohup", "timeout", "env", "nice", "stdbuf", "ionice", "xargs", "find", "sed", "awk", "tee", "cat", "diff", "grep", "sh", "mapfile"];
+const LOCAL = ["nohup", "timeout", "env", "nice", "stdbuf", "ionice", "xargs", "find", "sed", "awk", "tee", "cat", "diff", "grep", "sh", "mapfile",
+  "python3", "node", "perl", "ruby", "mktemp"]; // round 3k: REAL interpreters (E1); a missing one skips its templates visibly
+/** round 3k: real binaries put on the stub PATH (node is the one running this test, so its rows run on every host). */
+const REAL_BIN = { node: process.execPath };
 const word = (t, b) => new RegExp(`(^|[\\s;|&(\`$])${b.replace(/[.]/g, "\\.")}(?=$|[\\s;|&)])`, "m").test(t);
 
 // ── C4: pre-flight lint (nothing runs unless every template passes) ──
 const BUILTINS = ["echo", "printf", "cd", "true", "false", ":", "eval", "exec", "source", ".", "trap", "read", "mapfile", "readarray", "export",
-  "declare", "local", "set", "unset", "test", "[", "time", "command", "wait", "break", "continue", "exit", "return", "shift", "pwd", "let"];
+  "declare", "local", "set", "unset", "test", "[", "time", "command", "wait", "break", "continue", "exit", "return", "shift", "pwd", "let",
+  "pushd", "popd"];
 const LOCAL_ALLOW = ["bash", "sh", "nohup", "timeout", "env", "nice", "stdbuf", "ionice", "xargs", "find", "sed", "awk", "tee", "cat", "diff", "grep", "chmod", "sort", "head", "wc",
-  "ln", "cp", "mv", "mkdir", "tar"];
+  "ln", "cp", "mv", "mkdir", "tar", "python3", "node", "perl", "ruby", "mktemp"];
 const ALLOWED = new Set([...Object.keys(STUBS), "podman", ...BUILTINS, ...LOCAL_ALLOW, "P", "{}", "%"]);
 /** Program names (wrappers / executors) that must be stubbed or allowed wherever they appear as a word. */
 const KNOWN_PROGRAMS = ["sudo", "doas", "su", "runuser", "env", "nice", "timeout", "nohup", "stdbuf", "ionice", "chronic", "npx", "ssh", "docker",
@@ -130,6 +139,7 @@ describe("real-bash execution oracle", { skip: skipAll }, () => {
     const bin = path.join(tmp, "stub-bin"), home = path.join(tmp, "home");
     fs.mkdirSync(bin); fs.mkdirSync(home);
     for (const [name, body] of Object.entries(STUBS)) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    for (const [name, target] of Object.entries(REAL_BIN)) fs.symlinkSync(target, path.join(bin, name));
     // files the opaque templates use (scripts NOT written by the template line itself)
     const pre = path.join(tmp, "pre-src");
     fs.mkdirSync(pre);
@@ -137,7 +147,7 @@ describe("real-bash execution oracle", { skip: skipAll }, () => {
     const tgz = path.join(tmp, "pre.tgz");
     const tr = spawnSync("tar", ["czf", tgz, "-C", pre, "install.sh"], { env: { PATH: "/usr/bin:/bin" } });
     const preOk = tr.status === 0 && fs.existsSync(tgz);
-    const localOk = (b) => b === "mapfile" || ["/usr/bin", "/bin"].some((d) => fs.existsSync(path.join(d, b)));
+    const localOk = (b) => b === "mapfile" || b in REAL_BIN || ["/usr/bin", "/bin"].some((d) => fs.existsSync(path.join(d, b)));
     TEMPLATES.forEach((t, i) => {
       const missing = LOCAL.filter((b) => word(t, b) && !localOk(b));
       if (missing.length) { results.push({ i, t, skipped: missing }); return; }
@@ -146,14 +156,16 @@ describe("real-bash execution oracle", { skip: skipAll }, () => {
       fs.writeFileSync(path.join(dir, "sub", "run.sh"), "P\n", { mode: 0o755 });
       fs.writeFileSync(path.join(dir, "sub", "a.conf"), "a\n");
       fs.writeFileSync(path.join(dir, "sub", "x.txt"), "a\n");
+      fs.writeFileSync(path.join(dir, "sub", "run.py"), 'import os\nos.system("P")\n'); // round 3k: an interpreter script from elsewhere
+      fs.writeFileSync(path.join(dir, "sub", "env.example"), "P\n"); // round 3k (E5): a checked-in env template
       if (preOk) fs.copyFileSync(tgz, path.join(dir, "pre.tgz"));
       const mark = path.join(dir, "ran");
-      const r = spawnSync(BASH, ["--noprofile", "--norc", "-c", t.replaceAll("{P}", "P")], {
+      const r = spawnSync(BASH, ["--noprofile", "--norc", "-c", t.replaceAll("{P}", "P").replaceAll("{CWD}", dir)], {
         cwd: dir, input: "", timeout: 3000, killSignal: "SIGKILL", stdio: ["pipe", "ignore", "ignore"],
         env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, MARK: mark, LC_ALL: "C" }, // nothing else inherited (env -i)
       });
       // C5: a per-template timeout is reported as skipped (load), not as a failure
-      results.push(r.error?.code === "ETIMEDOUT" ? { i, t, skipped: ["timeout"] } : { i, t, mark });
+      results.push(r.error?.code === "ETIMEDOUT" ? { i, t, skipped: ["timeout"] } : { i, t, mark, dir });
     });
     // C5: poll for markers written asynchronously (>( ), &) until the count is stable for 300 ms (cap 3 s)
     const count = () => results.filter((r) => r.mark && fs.existsSync(r.mark)).length;
@@ -176,7 +188,8 @@ describe("real-bash execution oracle", { skip: skipAll }, () => {
   it("bash ran P ⇒ our verdict for P = git push is external (opaque-script templates: at least exec, never read)", () => {
     const ran = results.filter((r) => r.ran);
     const opaque = (t) => /^# opaque\b/.test(t);
-    const bad = ran.map((r) => ({ i: r.i, src: r.t.replaceAll("{P}", PAYLOAD), opaque: opaque(r.t), v: analyzeBash(r.t.replaceAll("{P}", PAYLOAD)) }))
+    const src = (r) => r.t.replaceAll("{P}", PAYLOAD).replaceAll("{CWD}", r.dir); // review-1 F1: {CWD} = the template dir
+    const bad = ran.map((r) => ({ i: r.i, src: src(r), opaque: opaque(r.t), v: analyzeBash(src(r)) }))
       .filter((x) => (x.opaque ? x.v.cls === "read" : x.v.cls !== "external"));
     process.stdout.write(`# exec-oracle opaque-script class: ${ran.filter((r) => opaque(r.t)).length} executed, strict class: ${ran.filter((r) => !opaque(r.t)).length} executed\n`);
     process.stdout.write(`# exec-oracle (bash ${BASH ? bashMajor(BASH) : "?"}): ${TEMPLATES.length} templates, ${results.filter((r) => r.skipped).length} skipped, ${ran.length} executed P, agreement ${ran.length - bad.length}/${ran.length}\n`);
