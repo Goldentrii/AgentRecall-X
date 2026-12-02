@@ -6,12 +6,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [3.6.2] — 2026-12-02
+
+### Added
+
+- **Agent resume (macOS / Linux): an interrupted task can be finished by another agent without redoing or skipping steps.** Requires the new hook registration printed by `ar hook-settings` (see Changed); with the old registration nothing below runs.
+  - **Action log and end reasons.** Every side-effecting tool call records its intent before it runs and its result, failure or denial after it, in a local, secret-scrubbed, locked `0600` log per session (`~/.agent-recall/action-log/`, deleted 30 days after the session is finalized). The end reason (normal, interrupted, rate limit, killed mid-tool …) is inferred from it; the archive and session card are written by a detached finalizer once the session has really ended (SessionEnd, or the next `hook-start` after a kill), no longer on every Stop. Per-tool hooks use the light `ar-hook` entry.
+  - **Redo guard.** PreToolUse blocks repeating an external effect a predecessor session already caused (e.g. the same deploy `POST`); a retry is allowed only after a verify against the same target. Commands outside the classifier's accepted Bash grammar fail closed.
+  - **Resume briefing and task lease.** `session_start({mode:"resume"})` returns the handoff protocol, the VERIFY list and the task's last state; `claim:true` takes the task under a lease bound to the hook's session id (`release:true` drops it, `force` needs a reason). `/clear` hands the task over and `--resume` re-acquires it. Hosted refuses mode `"resume"`.
+  - `session_start` without `mode:"resume"` returns output byte-identical to 3.6.1.
 
 ### Changed
 
 - **Hooks: the README block is the `ar hook-settings` output.** On macOS and Linux, users of the 3.6.1 hook block should replace the whole AgentRecall block with it (renaming only the PreToolUse command to `ar-hook hook-pretool` without the PostToolUse entries leaves recorded actions open). The legacy `ar hook-pretool` stays an advisory that records nothing; on macOS and Linux its warning now triggers on the narrowed danger table (e.g. `rm -rf node_modules` no longer warns). A renamed MCP server needs `AGENT_RECALL_MCP_SERVERS` in the hooks' environment.
 - **Windows keeps the 3.6.1 behaviour (decision #80: resume is macOS/Linux only).** Windows = 3.6.1 + stronger secret scrubbing (argv credential rows: `mysql -p…`, `--password=…`, `PGPASSWORD=…`, `curl -u user:pass`, `sshpass -p`, …) + the bounded stdin reader of `ar hook-pretool`. There, `ar hook-settings` prints the 3.6.1 hook block (keep it) and `session_start({mode:"resume"})` is refused with an `agent_instruction`.
+
+### Fixed
+
+- resume: a rate-limited agent's task can be handed over (`yielded`) without force; one claim decision shared by the pre-check, claim table and labels
+- **Resume classifier (RB-1).** Interpreter scripts (python, node, ruby, perl, php, bun, deno, or `./FILE` with an interpreter shebang) written and run in the same command line are classified by their literal content, and keep the opaque-exec verdict when the content cannot be attributed. `NAME=literal` assignments (and `${NAME:-literal}` defaults) resolve variable-held script paths; a dynamic write plus a dynamic script path in one line is refused. `cp .env.example .env && source .env` (and other template names) is no longer refused. A `cd` before the first write keeps attribution; a file written under two spellings is never attributed.
 
 ---
 

@@ -1,6 +1,6 @@
 {
   "name": "agent-recall-cli",
-  "version": "3.6.1",
+  "version": "3.6.2",
   "description": "AgentRecall CLI: corrections, rules and session context shared by all your agents",
   "type": "module",
   "bin": {
@@ -31,7 +31,7 @@
     "compounding-memory"
   ],
   "dependencies": {
-    "agent-recall-core": "3.6.1"
+    "agent-recall-core": "3.6.2"
   },
   "devDependencies": {
     "typescript": "^5.7.0",
