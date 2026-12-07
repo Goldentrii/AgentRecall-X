@@ -6,6 +6,57 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [3.6.3] — 2026-12-07
+
+Lesson promotion fixes. All four packages 3.6.3 in lockstep.
+
+### Fixed
+
+- **Insight promotion no longer inflates confirmation counts.**
+  - `promoteConfirmedInsights` runs at every `session_end`, including the hook-end save, and on every dream night.
+  - It checked "already in awareness?" with a different rule than the one `addInsight` uses to merge, and when the two disagreed it merged anyway: +1 confirmation and a fresh `lastConfirmed` with no new observation.
+  - Promotion is now add-only, and it decides inside the awareness lock. A lesson that already has a twin in the top list or the archive is skipped, even when two passes run at once. It is never merged, refreshed or resurrected.
+  - A second run with no new data changes nothing.
+- **One "same lesson?" rule on every path:** real observations, resurrection from the archive, demotion into the archive, and promotion.
+  - **Exact match first.** Titles match on a normalized key in any script. Case, spacing, emoji, curly quotes, dash variants and surrounding punctuation are ignored. Operators and signs are kept: `C++` and `C#` differ, so do `==` and `===`, and `-1` and `1`.
+  - **Titles mostly in Latin script** keep the 3.6.2 keyword rule. A title with fewer than 2 keywords matches only on the key, so one shared word no longer merges two lessons ("Check the docs first" / "Update the docs").
+  - **Titles mostly in another script** (Chinese, Japanese, Korean, …) match only on the key, or when one title's words are fully contained in the other's. Lessons that share one English word or a sentence frame are no longer merged ("MCP 工具描述必须写清楚参数含义" / "MCP 服务器重启后客户端需要重新连接").
+  - **A lesson and its negation are never merged** ("部署前运行测试" / "部署前不运行测试"; Korean 안, 못, 금지; Japanese ない). A real observation of a correction is stored as its own lesson, not folded into the lesson it corrects.
+  - **Demotion into the archive** uses the same rule, so an unrelated archived lesson no longer absorbs a demoted one.
+- **Promotion is bounded.**
+  - **Full top list:** a lesson gets in only if its insights-index count is strictly greater than the weakest top lesson's confirmations.
+  - **Order:** candidates go in descending count. Ties go to the most recently confirmed, then by title.
+  - **Settles in one call,** even with a full archive (cap 50), so promotion no longer churns lessons through the archive.
+  - **Reporting:** lessons left out are listed in `PromotionResult.held_back`. Archived lessons a promotion pushes off the archive are reported in `session_end`'s `insights_archive_dropped` and in its card.
+- **Dream admission:**
+  - A lesson that exists only in the archive is no longer reported as "present in awareness".
+  - A lesson held back by a full top list is reported as "waiting for room". It is no longer rejected, and the night is no longer classed "filtered".
+- **Shared evidence:** the text promotion writes into a lesson's evidence no longer counts as evidence two promoted lessons share.
+
+### Changed
+
+- **Promotion never brings an archived lesson back into the top list.** A new real observation of that lesson still does.
+- **A promoted lesson starts at its insights-index confirmation count**, not 1. Each real observation still adds 1.
+- **A weak archive match no longer resurrects the archived lesson on a real observation.** A weak match has a keyword ratio of 0.5–0.6 and no overlapping evidence. The observation is stored as a new lesson, as a weak top-list match already was. Strong matches still resurrect.
+- **Chinese, Japanese and Korean restatements that substitute a word** are stored as separate lessons on a real observation, as in 3.6.2.
+  - Promotion still skips them while the other lesson is in the top list, using 3.6.2's word-overlap check, which is kept for those scripts only.
+  - That check also keeps skipping some unrelated same-frame lessons in promotion, as in 3.6.2. A real observation adds them.
+- **Titles made only of emoji or symbols** are refused by the awareness quality gate, with reason `title_no_words`.
+- **One-time upgrade burst.**
+  - Index lessons that 3.6.2 had merged into an unrelated awareness lesson are no longer represented under the stricter rule.
+  - On the first `session_end` or dream night after upgrading, each is promoted once at its index count.
+- **Fresh lessons can still be displaced,** as in 3.6.2. A lesson saved at `session_end` enters the top list at 1 confirmation, and a waiting promotion candidate can move it to the archive in the same call.
+
+### Added (`agent-recall-core`)
+
+- `findAwarenessTwin(title, evidence, topInsights, archive)`: the one "same lesson?" decision, returning `{ where: "top" | "archive", idx } | null`.
+- `isRepresentedInAwareness(...)`: a boolean wrapper around it.
+- `buildAutoPromotionEvidence(indexedInsight)`: the evidence text promotion writes.
+- `addInsight(newInsight, opts?)`: a new optional parameter of type `AddInsightOptions`, with fields `ifAbsent`, `ifRoom` and `initialConfirmations`. The defaults keep the previous behaviour.
+- `PromotionResult.held_back` and `PromotionResult.archive_dropped`, each present only when non-empty.
+
+---
+
 ## [3.6.2] — 2026-12-02
 
 ### Added
