@@ -20,7 +20,7 @@ import * as path from "node:path";
 import { getRoot } from "../types.js";
 import { ensureDir, writeTextAtomic, readTextFileTolerant } from "../storage/fs-utils.js";
 import { extractKeywords } from "../helpers/auto-name.js";
-import { tokenizeWords } from "../helpers/tokenize.js";
+import { tokenizeWords, NON_ASCII_RE } from "../helpers/tokenize.js";
 import { withLock } from "../storage/filelock.js";
 import { syncToSupabase } from "../supabase/sync.js";
 import { scrubForCloud } from "../storage/content-guard.js";
@@ -284,21 +284,41 @@ interface ArchiveOutcome {
   dropped: LessonRef[];
 }
 
-/** Archive a demoted insight. If a matching insight exists in archive, strengthen it.
- * Caller MUST hold AWARENESS_STATE_LOCK. */
+/**
+ * Archive a demoted insight. If a matching insight already exists in the
+ * archive (the SAME lesson), strengthen it instead of writing a duplicate
+ * row. Caller MUST hold AWARENESS_STATE_LOCK.
+ *
+ * fix-promotion-idempotence round 3 (2026-10-19) — independent re-review of
+ * round 2 found this function still ran its OWN inline
+ * duplicate-check (3-keyword extraction, overlap >= 2, no evidence, no
+ * strength tiers) — a second, un-unified "same lesson" matcher that
+ * findAwarenessTwin's unification never reached, because it runs at
+ * ARCHIVE-WRITE time (the moment a top insight is demoted on cap-overflow),
+ * not at the read-time "already represented?" decision round 2 unified.
+ * Reproduced with the reviewer's own GPU/solar pair — two titles whose
+ * keyword ratio is EXACTLY 0.5 over 6 keywords (round 2's own
+ * findAwarenessTwin already treats this as correctly NOT a twin, since
+ * isTwinStrength requires ratio > 0.5, not >= 0.5) — yet this function's
+ * looser 3-keyword/overlap>=2 floor matched them anyway, discarding the
+ * demoted insight's own title/evidence identity and silently inflating an
+ * unrelated archived entry's confirmations with zero new real data (R7).
+ *
+ * Fixed: use bestArchiveTwin — the archive-only half of findAwarenessTwin's
+ * rule, evidence-aware, same two tiers — instead of a separate inline
+ * check. There is now exactly ONE decision point for "is this the same
+ * lesson?" against the archive, on both the read side (represented?) and
+ * this write side (should this demotion merge into an existing archive
+ * row?). A genuinely identical demoted insight (exact title, ratio 1.0)
+ * still merges exactly as before (R8, mirror) — this is strictly a
+ * narrowing of a false-positive floor, not a new false negative.
+ */
 function archiveInsight(demoted: Insight): ArchiveOutcome {
   const archive = readAwarenessArchive();
-  const demotedKeywords = extractKeywords(demoted.title, 3);
-
-  // Check for resurrection candidate (already archived, same topic)
-  const existingIdx = archive.findIndex((a) => {
-    const aKeywords = extractKeywords(a.title, 3);
-    const overlap = demotedKeywords.filter((k) => aKeywords.some((ak) => ak.includes(k) || k.includes(ak)));
-    return overlap.length >= 2;
-  });
+  const existingIdx = bestArchiveTwin(demoted.title, demoted.evidence, archive);
 
   let merged_into: string | undefined;
-  if (existingIdx >= 0) {
+  if (existingIdx !== null) {
     // Strengthen archived version
     archive[existingIdx].confirmations += demoted.confirmations;
     archive[existingIdx].lastConfirmed = demoted.lastConfirmed;
@@ -315,8 +335,447 @@ function archiveInsight(demoted: Insight): ArchiveOutcome {
   return merged_into !== undefined ? { merged_into, dropped } : { dropped };
 }
 
-/** Check archive for a matching insight to resurrect. Returns the insight if
- * found. Caller MUST hold AWARENESS_STATE_LOCK. */
+/**
+ * Keyword-overlap ratio between two already-extracted `extractKeywords`
+ * lists. Pure, symmetric-in-spirit comparison (direction doesn't matter for
+ * the >ratio tests callers run). fix-promotion-idempotence round 2
+ * (2026-10-19): this replaces the OLD archiveKeywordsOverlap/topBestMatch
+ * pair, which used two DIFFERENT keyword-extraction depths on the archive
+ * side (3 keywords for the archived title, 6 for top insights) — an
+ * inconsistency independent-review called out. Both sides now extract 6
+ * keywords, for archive AND top insights alike, via findAwarenessTwin.
+ */
+function keywordRatio(a: string[], b: string[]): number {
+  const overlap = a.filter((k) => b.some((bk) => bk.includes(k) || k.includes(bk)));
+  return overlap.length / Math.max(a.length, b.length, 1);
+}
+
+/**
+ * addInsight's two-tier merge-strength rule, as ONE predicate:
+ *   twin  IF ratio > 0.6
+ *         OR (ratio > 0.5 AND evidenceOverlapAboveThreshold(newEvidence, candidateEvidence))
+ * fix-promotion-idempotence round 2 (2026-10-19, orchestrator design):
+ * previously only the ASCII top-insights path ran this full two-tier rule;
+ * archive matches and the non-ASCII/CJK fallback used a WEAKER, evidence-
+ * blind rule (any keyword/word overlap above a bare floor, no strength
+ * tiering) — independent review found this let an archived or CJK insight
+ * sharing only generic topic vocabulary silently and PERMANENTLY swallow a
+ * genuinely new, correctly-confirmed insight forever. `candidateEvidence`
+ * may be "" (an archived entry predating the evidence field, or absent
+ * evidence) — evidenceOverlapAboveThreshold("", "") is always false, so an
+ * evidence-less candidate can only ever match at the STRONG (>0.6) tier,
+ * exactly as this round's design calls for ("If an archived entry has no
+ * evidence field, only the strong tier can match it").
+ */
+function isTwinStrength(ratio: number, newEvidence: string, candidateEvidence: string): boolean {
+  if (ratio > 0.6) return true;
+  return ratio > 0.5 && evidenceOverlapAboveThreshold(newEvidence, candidateEvidence);
+}
+
+/**
+ * The synthetic evidence promotion writes for every promoted insight
+ * (insight-promotion.ts buildAutoPromotionEvidence: "Auto-promoted from
+ * insights-index (confirmed N×, projects: …)"). It is the same text for
+ * every promoted insight, so it is not evidence: left in, any two promoted
+ * insights "shared evidence" and a moderate title match merged them.
+ * Pinned by insight-twin-edge-cases.test.mjs (L).
+ */
+const AUTO_PROMOTION_EVIDENCE_RE = /Auto-promoted from insights-index \(confirmed \d+×, projects: [^)]*\)/g;
+
+/**
+ * addInsight's moderate-tier (0.5–0.6 ratio) tie-break: does the
+ * candidate's evidence share > 0.3 keyword overlap with the matched existing
+ * insight's evidence? Promotion's boilerplate is removed from both sides
+ * first (AUTO_PROMOTION_EVIDENCE_RE), so evidence that is only that text
+ * never overlaps and only the strong tier can match it. Pure.
+ */
+function evidenceOverlapAboveThreshold(newEvidence: string, existingEvidence: string): boolean {
+  const existingEvKeywords = extractKeywords(existingEvidence.replace(AUTO_PROMOTION_EVIDENCE_RE, " "), 4);
+  const newEvKeywords = extractKeywords(newEvidence.replace(AUTO_PROMOTION_EVIDENCE_RE, " "), 4);
+  const evOverlap = newEvKeywords.filter((k) => existingEvKeywords.some((ek) => ek.includes(k) || k.includes(ek)));
+  const evRatio = evOverlap.length / Math.max(newEvKeywords.length, existingEvKeywords.length, 1);
+  return evRatio > 0.3;
+}
+
+/** Emoji, skin-tone modifiers, tag characters, variation selectors, ZWJ, keycap. */
+const TITLE_KEY_DROP_RE = /[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFE0E\uFE0F\u200D\u20E3]/gu;
+const LETTER_NUMBER_MARK_RE = /[\p{L}\p{N}\p{M}]/u;
+const NUMBER_RE = /\p{N}/u;
+const OPERATOR_CHARS = "<>=!";
+
+/**
+ * Normalized title key (3.6.3 twin matcher, rule A). Equal
+ * non-empty keys are always the same lesson, on every path and in every
+ * script, before any fuzzy comparison runs.
+ *   NFKC → lower-case → drop emoji / variation selectors / ZWJ → fold curly
+ *   quotes and dash variants → keep letters, numbers and marks, plus `+` and
+ *   `#` (C++ ≠ C#), plus `'` `-` `.` only between two letters/numbers
+ *   (don't, wi-fi, 3.6), plus operator runs of `< > = !` ("==" ≠ "===",
+ *   "<" ≠ ">"; a run of only "!" is punctuation) and a `-` right before a
+ *   digit ("-1" ≠ "1") → every other character becomes a space → collapse.
+ * So "🔥 Always run…", "Don’t…" and "…en production." key the same as their
+ * plain copies, while "C++" and "C#" stay different.
+ */
+function titleKey(title: string): string {
+  const t = String(title ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(TITLE_KEY_DROP_RE, "")
+    .replace(/[\u2018\u2019\u201B\u02BC\u2032]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u2033]/g, '"')
+    .replace(/[\u2010-\u2015\u2212]/g, "-");
+  const ch = Array.from(t);
+  let out = "";
+  for (let i = 0; i < ch.length; i++) {
+    const c = ch[i];
+    if (OPERATOR_CHARS.includes(c)) {
+      // A run of < > = ! is an operator ("==", "!==", "<=", "<") and part of
+      // the key, set off by spaces ("a==b" keys like "a == b"); a run of only
+      // "!" is punctuation.
+      let j = i;
+      while (j < ch.length && OPERATOR_CHARS.includes(ch[j])) j++;
+      const run = ch.slice(i, j).join("");
+      out += /[<>=]/.test(run) ? ` ${run} ` : " ";
+      i = j - 1;
+    } else if (LETTER_NUMBER_MARK_RE.test(c) || c === "+" || c === "#") {
+      out += c;
+    } else if (
+      (c === "'" || c === "-" || c === ".") &&
+      i > 0 && i < ch.length - 1 &&
+      LETTER_NUMBER_MARK_RE.test(ch[i - 1]) && LETTER_NUMBER_MARK_RE.test(ch[i + 1])
+    ) {
+      out += c;
+    } else if (c === "-" && i < ch.length - 1 && NUMBER_RE.test(ch[i + 1])) {
+      out += c; // a sign: "-1" is not "1"
+    } else {
+      out += " ";
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/** Index of the first entry whose normalized key equals `key` (non-empty). */
+function exactKeyIndex(key: string, list: ReadonlyArray<Pick<Insight, "title">>): number | null {
+  if (key === "") return null;
+  for (let i = 0; i < list.length; i++) {
+    if (titleKey(list[i].title) === key) return i;
+  }
+  return null;
+}
+
+const LETTER_RE = /\p{L}/u;
+const LATIN_LETTER_RE = /\p{Script=Latin}/u;
+
+/**
+ * Is the title mostly written in a script other than Latin (rule B)? Counts
+ * letters only — digits, punctuation, symbols and emoji are ignored, and
+ * accented Latin letters count as Latin — and routes by the majority, so an
+ * em dash, a curly quote, "Café" or one Greek letter ("200 µs", which NFKC
+ * turns into Greek μ) keeps an English title on the keyword rule, while
+ * "MCP 工具描述必须写清楚参数含义" is routed by its Chinese letters.
+ */
+function hasNonLatinLetter(title: string): boolean {
+  let latin = 0;
+  let other = 0;
+  for (const ch of String(title ?? "").normalize("NFKC")) {
+    if (!LETTER_RE.test(ch)) continue;
+    if (LATIN_LETTER_RE.test(ch)) latin++;
+    else other++;
+  }
+  return other > latin;
+}
+
+interface TitleFeatures {
+  nonLatin: boolean;
+  /** Latin rule: extractKeywords(title, 6) on the original title (3.6.2). */
+  keywords: string[];
+  /** Other scripts: the distinct tokens of the normalized key. */
+  tokens: string[];
+}
+
+/** The distinct tokens of a title's normalized key (Han runs segmented). */
+function keyTokens(title: string): string[] {
+  return [...new Set(tokenizeWords(titleKey(title), { minLength: 1 }))];
+}
+
+function titleFeatures(title: string): TitleFeatures {
+  const t = String(title ?? "");
+  const nonLatin = hasNonLatinLetter(t);
+  return {
+    nonLatin,
+    keywords: nonLatin ? [] : extractKeywords(t, 6),
+    tokens: nonLatin ? keyTokens(t) : [],
+  };
+}
+
+/**
+ * Rule D (titles with letters from another script): one title's token set is
+ * fully contained in the other's, and the smaller set covers more than 0.6
+ * of the larger. Inserted or reordered words merge; a substituted word never
+ * does. There is no evidence tier: evidence keywords only see ASCII.
+ */
+function tokenContainment(a: string[], b: string[]): boolean {
+  const [small, large] = a.length <= b.length ? [a, b] : [b, a];
+  if (small.length === 0) return false;
+  if (!small.every((t) => large.includes(t))) return false;
+  if (small.length / Math.max(large.length, 1) <= 0.6) return false;
+  // A merge that flips the meaning is never a merge.
+  return !differsByNegation(small, large);
+}
+
+/**
+ * Negation and prohibition markers, by script (a class table: extend it with
+ * a row, not a branch). A title that differs from another only by one of
+ * these says the opposite ("部署前运行测试" / "部署前不运行测试"), so the two
+ * are never the same lesson. Matched as whole tokens of the normalized key
+ * (the segmenter splits 不 / 不要 / 禁止 / 안 out as tokens); Korean 금지 also
+ * as a prefix (금지합니다), Japanese negative endings as suffixes (しない).
+ * A false hit only keeps two titles apart, the safe direction.
+ */
+const NEGATION_TOKENS: ReadonlySet<string> = new Set([
+  // Chinese
+  "不", "没", "没有", "别", "勿", "切勿", "禁止", "不要", "不能", "不可", "无需", "不必", "避免", "非", "未",
+  // Korean
+  "안", "못", "금지",
+]);
+const NEGATION_PREFIXES: readonly string[] = ["금지"];
+const NEGATION_SUFFIXES: readonly string[] = ["ない", "ず"]; // Japanese
+
+function isNegationToken(token: string): boolean {
+  return (
+    NEGATION_TOKENS.has(token) ||
+    NEGATION_PREFIXES.some((p) => token.startsWith(p)) ||
+    NEGATION_SUFFIXES.some((s) => token.endsWith(s))
+  );
+}
+
+/** Does a token that only one of the two token lists has mark a negation? */
+function differsByNegation(a: readonly string[], b: readonly string[]): boolean {
+  const inA = new Set(a);
+  const inB = new Set(b);
+  return a.some((t) => !inB.has(t) && isNegationToken(t)) || b.some((t) => !inA.has(t) && isNegationToken(t));
+}
+
+/** Rule C applies: both titles all-Latin, each with >= 2 keywords. */
+function keywordRuleApplies(a: TitleFeatures, b: TitleFeatures): boolean {
+  return !a.nonLatin && !b.nonLatin && a.keywords.length >= 2 && b.keywords.length >= 2;
+}
+
+/**
+ * Index of the archived entry (if any) that is the SAME lesson as
+ * (title, evidence): an equal normalized key first, then the first entry
+ * that passes the routed twin rule (Latin: keyword ratio + isTwinStrength;
+ * other scripts: token containment). Pure — no file/lock access.
+ */
+function bestArchiveTwin(
+  title: string,
+  evidence: string,
+  archive: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+): number | null {
+  return exactKeyIndex(titleKey(title), archive) ?? fuzzyArchiveTwin(title, evidence, archive);
+}
+
+/** The fuzzy half of bestArchiveTwin: first entry passing the twin rule. */
+function fuzzyArchiveTwin(
+  title: string,
+  evidence: string,
+  archive: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+): number | null {
+  const q = titleFeatures(title);
+  for (let i = 0; i < archive.length; i++) {
+    const a = archive[i];
+    const c = titleFeatures(a.title);
+    if (q.nonLatin || c.nonLatin) {
+      if (tokenContainment(q.tokens, c.tokens)) return i;
+    } else if (keywordRuleApplies(q, c)) {
+      if (isTwinStrength(keywordRatio(q.keywords, c.keywords), evidence, a.evidence ?? "")) return i;
+    }
+    // A Latin side with fewer than 2 keywords: only the exact key can match.
+  }
+  return null;
+}
+
+/**
+ * Index of the top insight (if any) that is the SAME lesson as
+ * (title, evidence): an equal normalized key first; else, for Latin pairs,
+ * the highest keyword-ratio candidate above 0.5, accepted only if it passes
+ * the two-tier strength rule (3.6.2's highest-ratio-wins tie-break); else
+ * the first token-containment match for pairs with another script. Pure.
+ */
+function bestTopTwin(
+  title: string,
+  evidence: string,
+  topInsights: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+): number | null {
+  return exactKeyIndex(titleKey(title), topInsights) ?? fuzzyTopTwin(title, evidence, topInsights);
+}
+
+/** The fuzzy half of bestTopTwin (routed by script, see bestTopTwin). */
+function fuzzyTopTwin(
+  title: string,
+  evidence: string,
+  topInsights: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+): number | null {
+  const q = titleFeatures(title);
+  let best: { idx: number; ratio: number } | null = null;
+  let contained: number | null = null;
+  for (let i = 0; i < topInsights.length; i++) {
+    const c = titleFeatures(topInsights[i].title);
+    if (q.nonLatin || c.nonLatin) {
+      if (contained === null && tokenContainment(q.tokens, c.tokens)) contained = i;
+    } else if (keywordRuleApplies(q, c)) {
+      const ratio = keywordRatio(q.keywords, c.keywords);
+      if (ratio > 0.5 && (!best || ratio > best.ratio)) best = { idx: i, ratio };
+    }
+  }
+  if (best !== null && isTwinStrength(best.ratio, evidence, topInsights[best.idx].evidence ?? "")) {
+    return best.idx;
+  }
+  return contained;
+}
+
+/**
+ * THE one function that decides "is (title, evidence) the same lesson as
+ * something already in awareness?" — used by BOTH addInsight (to decide
+ * merge-into-top-twin / resurrect-archive-twin / add-new) and
+ * promoteConfirmedInsights (represented = findAwarenessTwin(...) !== null).
+ * No other function in this package re-implements this question; grep for
+ * "twin" or "represented" finds only this decision point and its two thin
+ * callers.
+ *
+ * fix-promotion-idempotence round 2 (2026-10-19, orchestrator design,
+ * following independent review's HIGH finding): round 1 gave this strength
+ * rule — ratio > 0.6 always matches; 0.5–0.6 only matches if evidence ALSO
+ * overlaps > 0.3 — to the ASCII top-insights path alone (T6). The SAME rule
+ * now applies uniformly to archive matches and the non-ASCII/CJK fallback,
+ * which previously used a weaker, evidence-blind floor (archive: >=2 shared
+ * keywords out of a 3-keyword archived-side extraction; CJK: >0.5 word
+ * overlap, no evidence check at all). Both reproduced as "a genuinely new,
+ * correctly-confirmed insight silently and permanently dropped, because an
+ * UNRELATED archived or CJK entry shares only generic topic vocabulary" —
+ * independent review's reproductions:
+ *   (a) ASCII, archive: "Budget review process catches overspend before
+ *       quarterly approval" (new, index confirmed_count 5) vs an archived
+ *       "Code review process catches regressions before merge approval"
+ *       (unrelated evidence) — old archive check said twin (shared
+ *       "review process catches ... before ... approval" keywords); a real
+ *       addInsight({title, plausible evidence}) call adds it as new.
+ *   (b) CJK, top insights: "内存泄漏导致请求超时增加" (memory leak causes
+ *       timeout increase) vs an unrelated top insight "连接池耗尽导致请求
+ *       超时增加" (connection-pool exhaustion causes timeout increase) —
+ *       old word-overlap check (ratio 0.556 on the generic "causes/
+ *       request/timeout/increase" tail, no evidence check) said twin; a
+ *       real addInsight call with real, unrelated evidence adds it as new.
+ * Both are fixed by running isTwinStrength (the SAME rule, same two tiers)
+ * for every path. Archive entries with no evidence field (evidence "")
+ * can now only match at the strong (>0.6) tier — evidenceOverlapAboveThreshold
+ * always returns false against an empty string, so this falls out of the
+ * shared rule rather than needing a special case.
+ *
+ * This deliberately changes addInsight's real-observation behavior in one
+ * way, stated in the 3.6.3 CHANGELOG entry: a WEAK archive match (0.5–0.6,
+ * evidence doesn't overlap) no longer resurrects the wrong archived
+ * insight — the observation is added as new, same as a weak top-insights
+ * match always has been. Strong archive matches (>0.6) still resurrect
+ * exactly as before.
+ *
+ * 3.6.3 twin matcher (rules A–E; insight-twin-edge-cases.test.mjs):
+ *   A. An equal normalized key (titleKey) is checked first, top list then
+ *      archive, for every title.
+ *   B. Fuzzy matching is routed by the script of the letters.
+ *   C. All-Latin pairs keep 3.6.2's keyword rule; with fewer than 2
+ *      keywords on either side only the key can match.
+ *   D. Pairs with letters from another script match only on full token
+ *      containment with coverage > 0.6 (no evidence tier).
+ * Before this, a stopword-only title never matched its own copy, two
+ * unrelated titles sharing one keyword ("MCP 工具…" / "MCP 服务器…")
+ * matched at 1.0, and unrelated same-frame CJK/JP/KR lessons merged.
+ * When unsure the merge paths fail toward "apart": a false merge discards a
+ * title and inflates an unrelated lesson; a duplicate loses nothing.
+ *
+ * Pure — no file/lock access, does not mutate its inputs. Archive is
+ * checked before top insights, matching addInsight's pre-existing primacy
+ * (resurrection was always attempted before the top-insights search).
+ */
+export function findAwarenessTwin(
+  title: string,
+  evidence: string,
+  topInsights: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+  archive: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+): { where: "top" | "archive"; idx: number } | null {
+  // 1. Exact normalized key: top list first, then the archive.
+  const key = titleKey(title);
+  const exactTop = exactKeyIndex(key, topInsights);
+  if (exactTop !== null) return { where: "top", idx: exactTop };
+  const exactArchive = exactKeyIndex(key, archive);
+  if (exactArchive !== null) return { where: "archive", idx: exactArchive };
+  // 2. Fuzzy: archive before top (resurrection was always tried first).
+  const archiveIdx = fuzzyArchiveTwin(title, evidence, archive);
+  if (archiveIdx !== null) return { where: "archive", idx: archiveIdx };
+  const topIdx = fuzzyTopTwin(title, evidence, topInsights);
+  if (topIdx !== null) return { where: "top", idx: topIdx };
+  return null;
+}
+
+/**
+ * 3.6.2's promotion dedup check: exact lower-cased title, or word overlap
+ * (words longer than 3 chars or non-ASCII) above 0.5 against any title.
+ * Byte-identical to 3.6.2 (moved here from insight-promotion.ts, which
+ * re-exports it). Not a twin rule: promotion's add-only mode uses it as an
+ * extra "skip" check for titles with non-Latin letters only (rule E), where
+ * it keeps 3.6.2's Chinese dedup; it is never used to merge.
+ *
+ * `existingTitlesLower` must be LOWERCASED awareness titles.
+ */
+export function titlePresentInAwareness(title: string, existingTitlesLower: Iterable<string>): boolean {
+  const titleLower = title.toLowerCase();
+  const words = tokenizeWords(title, { minLength: 0 });
+  for (const existing of existingTitlesLower) {
+    if (existing === titleLower) return true;
+    const existingWords = tokenizeWords(existing, { minLength: 0 });
+    if (words.length === 0 || existingWords.length === 0) continue;
+    const overlap = words.filter((w) => existingWords.includes(w) && (w.length > 3 || NON_ASCII_RE.test(w))).length;
+    if (overlap / Math.max(existingWords.length, words.length) > 0.5) return true;
+  }
+  return false;
+}
+
+/**
+ * Thin boolean wrapper over findAwarenessTwin, kept for the existing public
+ * API surface (dream-admission.ts's reporting pass, external consumers that
+ * already import it by name). NOT a second matcher — it is a one-line
+ * projection of findAwarenessTwin's result and can never disagree with it.
+ */
+export function isRepresentedInAwareness(
+  title: string,
+  topInsights: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+  archive: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
+  evidence = "",
+): boolean {
+  return findAwarenessTwin(title, evidence, topInsights, archive) !== null;
+}
+
+/** Pop `archive[idx]`, bump its confirmations by 1 (rediscovery boost), and
+ * write the archive back. Caller MUST hold AWARENESS_STATE_LOCK. Same side
+ * effects as the old resurrectFromArchiveUnlocked, just driven by an
+ * explicit index from findAwarenessTwin instead of its own internal
+ * keyword search (fix-promotion-idempotence round 2, 2026-10-19). */
+function resurrectArchiveEntryAt(archive: Insight[], idx: number): Insight {
+  const [resurrected] = archive.splice(idx, 1);
+  resurrected.confirmations += 1;
+  writeAwarenessArchiveUnlocked(archive);
+  return resurrected;
+}
+
+/**
+ * Legacy, keyword-only archive lookup. NOT used by addInsight's or
+ * promotion's "same lesson" decision anymore (that is findAwarenessTwin,
+ * above) — this answers a DIFFERENT question (does ANY archived title share
+ * >= 2 of these 3 caller-supplied keywords?) for any external caller that
+ * already imports it by name. Kept byte-identical for API compatibility;
+ * not wired into addInsight internally as of fix-promotion-idempotence
+ * round 2 (2026-10-19). Caller MUST hold AWARENESS_STATE_LOCK.
+ */
 function resurrectFromArchiveUnlocked(keywords: string[]): Insight | null {
   const archive = readAwarenessArchive();
 
@@ -391,8 +850,39 @@ function withDemotion(out: AddInsightOutcome, demoted: Insight, archived: Archiv
   };
 }
 
+/** Options for addInsight. Both default to off (a real observation). */
+export interface AddInsightOptions {
+  /**
+   * Add-only (insight promotion). If (title, evidence) already has a twin in
+   * the top insights or the archive (findAwarenessTwin), return
+   * `{ accepted: false, reason: "already_represented" }` instead of merging
+   * or resurrecting. Decided inside AWARENESS_STATE_LOCK, so two concurrent
+   * promotion passes cannot both add-then-merge the same lesson.
+   */
+  ifAbsent?: boolean;
+  /**
+   * With a full top list, refuse (`{ accepted: false, reason: "top_full" }`)
+   * unless the new insight's confirmations (see initialConfirmations) are
+   * strictly greater than the weakest top insight's. Otherwise it would
+   * displace an equal-or-stronger lesson and could itself be the next one
+   * demoted, churning real lessons through the archive (which drops its
+   * oldest entry at 50). Applies to the add path; with `ifAbsent` set, that
+   * is the only path that writes.
+   */
+  ifRoom?: boolean;
+  /**
+   * Promotion only: store a NEW insight with this many confirmations
+   * instead of 1 — its insights-index confirmed_count, the evidence it was
+   * promoted on (capacity rule b). It is not
+   * represented anywhere yet, so nothing is double counted. Ignored unless
+   * it is an integer >= 1; never applied to a merge or resurrection.
+   */
+  initialConfirmations?: number;
+}
+
 export async function addInsight(
-  newInsight: Omit<Insight, "id" | "confirmations" | "lastConfirmed"> & { source_project?: string }
+  newInsight: Omit<Insight, "id" | "confirmations" | "lastConfirmed"> & { source_project?: string },
+  opts: AddInsightOptions = {},
 ): Promise<AddInsightOutcome | { accepted: false; reason: string }> {
   // ── Quality gate — reject obviously bad insights ──────────────────────────
   const title = newInsight.title?.trim() ?? "";
@@ -404,13 +894,17 @@ export async function addInsight(
   // minLength 1 preserves the old ASCII semantics exactly (any
   // whitespace-delimited word counted, regardless of length).
   if (tokenizeWords(title, { minLength: 1 }).length < 3) return { accepted: false, reason: "title_too_short" };
+  // A title made only of emoji or symbols ("🔥 🚀 ✅", "→ ← ↑") has an empty
+  // normalized key and no keywords, so nothing could ever match it — not
+  // even its own copy, and promotion would re-add it on every run.
+  if (titleKey(title) === "") return { accepted: false, reason: "title_no_words" };
   if (/^test\s+insight/i.test(title)) return { accepted: false, reason: "test_fixture" };
   if (!newInsight.evidence || newInsight.evidence.trim().length < 5) return { accepted: false, reason: "no_evidence" };
 
   // fix6-locks: the ENTIRE read→merge→write span runs under the state lock
   // via mutateAwarenessState — the old shape (unlocked read, locked write)
   // lost concurrent sessions' insights wholesale.
-  return mutateAwarenessState<AddInsightOutcome>((current) => {
+  return mutateAwarenessState<AddInsightOutcome | { accepted: false; reason: string }>((current) => {
   let state = current;
   if (!state) {
     state = createInitialState("(unknown user)");
@@ -418,104 +912,100 @@ export async function addInsight(
 
   const now = new Date().toISOString();
 
-  // Keyword-based matching (uses auto-name extractKeywords instead of raw word split)
-  // Use limit=6 for broader matching coverage
-  const newKeywords = extractKeywords(title, 6);
+  // fix-promotion-idempotence round 2 (2026-10-19): merge-vs-resurrect-vs-add
+  // is now decided ENTIRELY by findAwarenessTwin — the same function
+  // promotion uses to answer "already represented?" — instead of a
+  // separate resurrect-by-keyword search followed by a separate
+  // top-insights bestMatch loop with its own, weaker archive rule.
+  const archive = readAwarenessArchive();
+  // ONE decision (findAwarenessTwin), the same one promotion uses: exact
+  // normalized key in the top list, then in the archive, then the fuzzy
+  // archive twin, then the fuzzy top twin.
+  const twin = findAwarenessTwin(title, newInsight.evidence, state.topInsights, archive);
 
-  // ── Resurrect from archive if this insight was previously demoted ─────────
-  // Skip if an insight with the same ID already exists in topInsights (dedup)
-  const resurrected = resurrectFromArchiveUnlocked(newKeywords);
-  if (resurrected && !state.topInsights.some((i) => i.id === resurrected.id)) {
-    // resurrectFromArchive already bumps confirmations by 1 — don't double-bump
-    resurrected.lastConfirmed = now;
-    if (!resurrected.evidence.includes(newInsight.evidence.slice(0, 40))) {
-      const merged = `${resurrected.evidence} | ${newInsight.evidence}`;
-      resurrected.evidence = merged.length > 1500 ? merged.slice(0, 1500) : merged;
+  // Add-only mode (promotion): any twin, top or archive, means "already
+  // represented" — no merge, no resurrection, no write. For titles mostly in
+  // a non-Latin script, 3.6.2's word-overlap check against the top list also
+  // counts (rule E): it keeps 3.6.2's Chinese dedup in promotion, and it can
+  // only cause a skip, never a merge. It deliberately takes NO negation
+  // exception: a skip writes nothing (the lesson stays in the index), so
+  // promotion fails toward "skip" exactly as 3.6.2 did, while the merge
+  // paths keep the exception and a real observation of a correction is
+  // stored as its own lesson.
+  if (
+    opts.ifAbsent &&
+    (twin !== null ||
+      (hasNonLatinLetter(title) &&
+        titlePresentInAwareness(title, state.topInsights.map((i) => String(i.title ?? "").toLowerCase()))))
+  ) {
+    return { result: { accepted: false as const, reason: "already_represented" } };
+  }
+
+  if (twin?.where === "archive") {
+    const resurrected = resurrectArchiveEntryAt(archive, twin.idx);
+    // Skip if an insight with the same ID already exists in topInsights
+    // (defensive dedup guard — the archive entry is already removed+written
+    // above regardless, matching the pre-existing behavior this preserves).
+    if (!state.topInsights.some((i) => i.id === resurrected.id)) {
+      // resurrectArchiveEntryAt already bumps confirmations by 1 — don't double-bump
+      resurrected.lastConfirmed = now;
+      if (!resurrected.evidence.includes(newInsight.evidence.slice(0, 40))) {
+        const merged = `${resurrected.evidence} | ${newInsight.evidence}`;
+        resurrected.evidence = merged.length > 1500 ? merged.slice(0, 1500) : merged;
+      }
+      for (const aw of newInsight.appliesWhen) {
+        if (!resurrected.appliesWhen.includes(aw)) {
+          resurrected.appliesWhen.push(aw);
+        }
+      }
+      resurrected.trend = computeTrend(resurrected);
+      state.topInsights.push(resurrected);
+      const out: AddInsightOutcome = { action: "added" as const, insight: resurrected, resurrected: true };
+      // Enforce the top-insights cap — demote lowest if over limit
+      if (state.topInsights.length > AWARENESS_TOP_INSIGHTS_CAP) {
+        state.topInsights.sort((a, b) => b.confirmations - a.confirmations);
+        const demoted = state.topInsights.pop()!;
+        return { state, result: withDemotion(out, demoted, archiveInsight(demoted)) };
+      }
+      return { state, result: out };
+    }
+    // Dedup collision (pre-existing defensive edge case): fall through to a
+    // top-only twin check below, exactly as the original code did after an
+    // id-collision on resurrection.
+  }
+
+  const topIdx = twin === null ? null : twin.where === "top" ? twin.idx : bestTopTwin(title, newInsight.evidence, state.topInsights);
+
+  if (topIdx !== null) {
+    const existing = state.topInsights[topIdx];
+    // isTwinStrength already applied BOTH strength tiers (>0.6 unconditional,
+    // or >0.5 with evidence overlap > 0.3) inside bestTopTwin — no further
+    // evidence check needed here; any topIdx match IS a merge.
+    existing.confirmations++;
+    existing.lastConfirmed = now;
+    // Only append evidence if it's not already present (prevents "evidence | evidence")
+    if (!existing.evidence.includes(newInsight.evidence.slice(0, 40))) {
+      const merged = `${existing.evidence} | ${newInsight.evidence}`;
+      existing.evidence = merged.length > 1500 ? merged.slice(0, 1500) : merged;
     }
     for (const aw of newInsight.appliesWhen) {
-      if (!resurrected.appliesWhen.includes(aw)) {
-        resurrected.appliesWhen.push(aw);
+      if (!existing.appliesWhen.includes(aw)) {
+        existing.appliesWhen.push(aw);
       }
     }
-    resurrected.trend = computeTrend(resurrected);
-    state.topInsights.push(resurrected);
-    const out: AddInsightOutcome = { action: "added" as const, insight: resurrected, resurrected: true };
-    // Enforce the top-insights cap — demote lowest if over limit
-    if (state.topInsights.length > AWARENESS_TOP_INSIGHTS_CAP) {
-      state.topInsights.sort((a, b) => b.confirmations - a.confirmations);
-      const demoted = state.topInsights.pop()!;
-      return { state, result: withDemotion(out, demoted, archiveInsight(demoted)) };
-    }
-    return { state, result: out };
+    existing.trend = computeTrend(existing);
+    return { state, result: { action: "merged" as const, insight: existing } };
   }
+  // No twin anywhere (top or archive) → fall through to the "new insight" path below
 
-  let bestMatch: { idx: number; overlap: number } | null = null;
-  for (let i = 0; i < state.topInsights.length; i++) {
-    const existing = state.topInsights[i];
-    const existingKeywords = extractKeywords(existing.title, 6);
-    const overlap = newKeywords.filter((k) => existingKeywords.some((ek) => ek.includes(k) || k.includes(ek)));
-    const ratio = overlap.length / Math.max(newKeywords.length, existingKeywords.length, 1);
-    if (ratio > 0.5 && (!bestMatch || ratio > bestMatch.overlap)) {
-      bestMatch = { idx: i, overlap: ratio };
-    }
-  }
-
-  if (bestMatch) {
-    const existing = state.topInsights[bestMatch.idx];
-
-    // Two-pass merge: if topic overlap is very strong (>0.6), always merge (confirmation).
-    // If topic overlap is moderate (0.5-0.6), check evidence similarity to avoid merging
-    // distinct insights that happen to share vocabulary.
-    if (bestMatch.overlap > 0.6) {
-      // Strong topic match → merge (strengthen)
-      existing.confirmations++;
-      existing.lastConfirmed = now;
-      // Only append evidence if it's not already present (prevents "evidence | evidence")
-      if (!existing.evidence.includes(newInsight.evidence.slice(0, 40))) {
-        const merged = `${existing.evidence} | ${newInsight.evidence}`;
-        existing.evidence = merged.length > 1500 ? merged.slice(0, 1500) : merged;
-      }
-      for (const aw of newInsight.appliesWhen) {
-        if (!existing.appliesWhen.includes(aw)) {
-          existing.appliesWhen.push(aw);
-        }
-      }
-      existing.trend = computeTrend(existing);
-      return { state, result: { action: "merged" as const, insight: existing } };
-    }
-
-    // Moderate topic match → check evidence before merging
-    const existingEvKeywords = extractKeywords(existing.evidence, 4);
-    const newEvKeywords = extractKeywords(newInsight.evidence, 4);
-    const evOverlap = newEvKeywords.filter((k) => existingEvKeywords.some((ek) => ek.includes(k) || k.includes(ek)));
-    const evRatio = evOverlap.length / Math.max(newEvKeywords.length, existingEvKeywords.length, 1);
-
-    if (evRatio > 0.3) {
-      // Same topic, similar evidence → merge
-      existing.confirmations++;
-      existing.lastConfirmed = now;
-      if (!existing.evidence.includes(newInsight.evidence.slice(0, 40))) {
-        const merged = `${existing.evidence} | ${newInsight.evidence}`;
-        existing.evidence = merged.length > 1500 ? merged.slice(0, 1500) : merged;
-      }
-      for (const aw of newInsight.appliesWhen) {
-        if (!existing.appliesWhen.includes(aw)) {
-          existing.appliesWhen.push(aw);
-        }
-      }
-      existing.trend = computeTrend(existing);
-      return { state, result: { action: "merged" as const, insight: existing } };
-    }
-    // Same topic, very different evidence → add as separate insight
-    // Fall through to the "new insight" path below
-  }
 
   // New insight
+  const initial = opts.initialConfirmations;
   const insight: Insight = {
     id: `insight-${Date.now()}`,
     title: newInsight.title,
     evidence: newInsight.evidence,
-    confirmations: 1,
+    confirmations: Number.isInteger(initial) && (initial as number) >= 1 ? (initial as number) : 1,
     lastConfirmed: now,
     appliesWhen: newInsight.appliesWhen,
     source: newInsight.source,
@@ -527,6 +1017,13 @@ export async function addInsight(
   if (state.topInsights.length < AWARENESS_TOP_INSIGHTS_CAP) {
     state.topInsights.push(insight);
     return { state, result: { action: "added" as const, insight } };
+  }
+
+  if (opts.ifRoom) {
+    const weakest = Math.min(...state.topInsights.map((i) => i.confirmations ?? 0));
+    if (!(insight.confirmations > weakest)) {
+      return { result: { accepted: false as const, reason: "top_full" } };
+    }
   }
 
   // Over the cap: demote lowest-confirmation insight to archive (not deleted)

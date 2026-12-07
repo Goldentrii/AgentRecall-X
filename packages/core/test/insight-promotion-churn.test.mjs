@@ -1,22 +1,35 @@
 /**
- * promoteConfirmedInsights — saturation churn guard (fix12 hygiene, 2026-09-12).
+ * promoteConfirmedInsights — archived-twin handling.
  *
- * Pre-guard behavior (observed during the fix3 CJK backfill, flagged for the
- * #8 hygiene batch): against a SATURATED awareness (top-insights cap reached,
- * every slot outranking the candidate) each promotion run resurrected the
- * candidate from the archive (+1 confirmations), pushed it, and immediately
- * demoted it back — promote→demote→resurrect churn on EVERY session_end /
- * `ar awareness rollup`, with an artificial confirmations escalator on the
- * archived entry (no real confirmation behind the +1s).
+ * History: fix12 (2026-09-12) added a "saturation churn guard" here — against
+ * a SATURATED awareness (top-insights cap reached, every slot outranking the
+ * candidate) each promotion run resurrected the candidate from the archive
+ * (+1 confirmations), pushed it, and immediately demoted it back —
+ * promote→demote→resurrect churn on EVERY session_end / `ar awareness
+ * rollup`, with an artificial confirmations escalator on the archived entry
+ * (no real confirmation behind the +1s). That guard only patched the
+ * SATURATED half of the problem: a non-saturated awareness still let
+ * promotion resurrect-and-grow an archived twin from nothing but stale index
+ * data — the same class of unearned confirmation, just a different shape,
+ * and the thing being compared (two independently-drifting "is this already
+ * represented?" matchers) was the actual root cause.
  *
- * Guard contract pinned here:
- *   1. saturated + archived twin already >= index confirmed_count → SKIP,
- *      archive byte-untouched (no +1 inflation, no writes).
- *   2. saturated + index confirmed_count GREW past the archived count → the
- *      attempt proceeds (real new confirmations); churn is bounded — once the
- *      archived count catches up, runs go quiet again.
- *   3. non-saturated awareness → guard never fires; archived candidates
- *      resurrect and stay (organic path preserved).
+ * fix-promotion-idempotence (2026-10-19) REPLACES the whole guard with one
+ * unconditional rule, pinned below: an archived twin (found by
+ * `isRepresentedInAwareness` — the SAME matcher addInsight itself uses) is
+ * ALWAYS "already represented" and is ALWAYS skipped by promotion, full
+ * stop — independent of saturation, independent of how far the index's
+ * confirmed_count has grown past the archived count. Resurrection of an
+ * archived insight back into top insights is no longer something promotion
+ * ever does; it still happens, correctly, the moment a REAL new observation
+ * reaches awareness through the online path (session_end → awarenessUpdate
+ * → addInsight), which is untouched by this fix (see
+ * insight-promotion-idempotence.test.mjs T4).
+ *
+ * Tests 2-4 below were REWRITTEN (not silently edited) for this: they
+ * asserted the fix12 guard's resurrect-and-grow / resurrect-and-stay
+ * behavior, which this fix deliberately removes (the reasoning is in
+ * each test's comment below).
  */
 
 import { describe, it, before, after } from "node:test";
@@ -116,71 +129,78 @@ describe("promoteConfirmedInsights — saturation churn guard", () => {
     assert.equal(JSON.stringify(core.readAwarenessArchive()), archiveBefore);
   });
 
-  it("re-attempts when confirmed_count grows past the archived count, and the churn is BOUNDED (stops once the archive catches up)", async () => {
-    seedIndexCandidate(5); // archived twin sits at 3 → 5 > 3, attempt proceeds
+  // REWRITTEN for fix-promotion-idempotence (2026-10-19) — was "re-attempts
+  // when confirmed_count grows past the archived count, and the churn is
+  // BOUNDED": that title asserted the fix12 guard's resurrect-then-redemote
+  // behavior (archived.confirmations climbing 3→4→5 across three runs with
+  // the SAME index fixture — a mutation purely synthesized FROM promotion,
+  // not from a real new observation). Under the new ADD-ONLY rule, an
+  // archived twin is unconditionally "already represented" — confirmed_count
+  // growing past the archived count is no longer a reason to attempt
+  // anything. The reason this had to be an assertion rewrite, not silent
+  // editing: the OLD assertions (`arch.confirmations === 4`, then `5`) would
+  // now read as the bug this fix removes, not a guard worth re-pinning.
+  it("an archived twin is skipped unconditionally — growing confirmed_count never triggers a resurrect attempt", async () => {
+    seedIndexCandidate(5); // archived twin sits at 3; 5 > 3 used to "prove new information" — no longer consulted at all.
+    const archiveBefore = JSON.stringify(core.readAwarenessArchive());
 
-    // Attempt 1: resurrect (+1) → demoted back (cap outranks it) → archived 4.
-    await core.promoteConfirmedInsights(3);
-    let arch = archivedCandidate();
-    assert.ok(arch, "candidate must be back in the archive after the doomed attempt");
-    assert.equal(arch.confirmations, 4, "one bounded +1 per real-confirmation gap");
-
-    // Attempt 2: 5 > 4 → one more attempt → archived 5.
-    await core.promoteConfirmedInsights(3);
-    arch = archivedCandidate();
-    assert.equal(arch.confirmations, 5);
-
-    // Attempt 3: 5 >= 5 → guard re-armed, quiet forever until real growth.
-    const result = await core.promoteConfirmedInsights(3);
-    assert.ok(result.skipped.includes("Prefer streaming parser for giant ledgers"));
-    arch = archivedCandidate();
-    assert.equal(arch.confirmations, 5, "no unbounded escalator once the archive caught up");
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const result = await core.promoteConfirmedInsights(3);
+      assert.ok(result.skipped.includes("Prefer streaming parser for giant ledgers"), `attempt ${attempt}: candidate must be skipped`);
+      assert.ok(!result.promoted.includes("Prefer streaming parser for giant ledgers"));
+      assert.equal(
+        JSON.stringify(core.readAwarenessArchive()),
+        archiveBefore,
+        `attempt ${attempt}: archive must stay byte-identical — no resurrect, no +1, regardless of the index/archive count gap`,
+      );
+    }
   });
 
-  it("never guards a non-saturated awareness — archived candidates resurrect and stay", async () => {
+  // REWRITTEN for fix-promotion-idempotence (2026-10-19) — was "never guards
+  // a non-saturated awareness — archived candidates resurrect and stay":
+  // under the fix12 guard, saturation was the ONLY thing standing between an
+  // archived twin and a promotion-driven resurrection, so freeing a slot let
+  // it back in. Under the new rule there is no saturation branch left to
+  // bypass: archive representation skips unconditionally, saturated or not.
+  it("a non-saturated awareness does not change the rule — an archived twin still never resurrects via promotion", async () => {
     // Free a slot: drop one insight from the top list.
     const state = core.readAwarenessState();
     state.topInsights = state.topInsights.filter((i) => !/Consul service mesh/.test(i.title));
     await core.writeAwarenessState(state);
+    assert.ok(state.topInsights.length < core.AWARENESS_TOP_INSIGHTS_CAP, "fixture must be non-saturated for this case");
 
-    seedIndexCandidate(6); // any value ≥ threshold; guard must not even be consulted
+    seedIndexCandidate(6); // any value >= threshold; must not matter.
+    const archiveBefore = JSON.stringify(core.readAwarenessArchive());
 
     const result = await core.promoteConfirmedInsights(3);
-    assert.ok(result.promoted.includes("Prefer streaming parser for giant ledgers"), "candidate must promote into the free slot");
+    assert.ok(result.skipped.includes("Prefer streaming parser for giant ledgers"), "candidate must still be skipped — room in topInsights changes nothing");
+    assert.ok(!result.promoted.includes("Prefer streaming parser for giant ledgers"));
     const after = core.readAwarenessState();
     assert.ok(
-      after.topInsights.some((i) => /streaming parser/i.test(i.title)),
-      "resurrected candidate must STAY in topInsights (organic path preserved)"
+      !after.topInsights.some((i) => /streaming parser/i.test(i.title)),
+      "candidate must NOT appear in topInsights — promotion never resurrects",
     );
-    assert.equal(archivedCandidate(), undefined, "archive entry consumed by the resurrection");
+    assert.equal(JSON.stringify(core.readAwarenessArchive()), archiveBefore, "archive must be untouched");
   });
 
-  // fix12 review MEDIUM-1 (fix round 2026-09-13) — the reviewer's exact
-  // adversarial case: a saturated top-20 whose WEAKEST slot has 1
-  // confirmation, plus an archived twin whose count the pre-fix escalator
-  // inflated to 50, and an index candidate at confirmed_count 5. The first
-  // fix-round guard compared ONLY archived-vs-index (50 >= 5 → skip) and
-  // blocked an ORGANIC promotion: the resurrected twin (50+1=51) would have
-  // displaced the weak slot and STAYED. The guard now also requires "cannot
-  // outrank the current weakest slot" (archived+1 <= min) before skipping —
-  // a survivable promotion must always go through, at ANY index count.
-  //
-  // Runs LAST deliberately: the previous test's end state (19 slots @50 +
-  // the re-promoted streaming-parser insight = 20, archive empty) is exactly
-  // the saturated fixture this case needs; the streaming-parser slot becomes
-  // the weak 1-confirmation incumbent.
-  it("REVIEWER CASE: an inflated archived twin must NOT block an organic promotion that can displace a weak slot", async () => {
+  // REWRITTEN for fix-promotion-idempotence (2026-10-19) — was "REVIEWER
+  // CASE: an inflated archived twin must NOT block an organic promotion that
+  // can displace a weak slot": that case existed to prove the fix12 guard's
+  // cap-comparison math didn't wrongly block a resurrection that could have
+  // survived. There is no cap-comparison math left: an archived twin is
+  // ALWAYS skipped by promotion now, so an "inflated" archived count can no
+  // longer block anything it wasn't already blocking, and it can no longer
+  // let anything through either. This re-purposes the same fixture (weak
+  // displaceable slot + inflated archived twin + low index count) to pin
+  // that invariant directly instead of the now-removed resurrect-and-stay
+  // behavior.
+  it("an inflated archived twin is still skipped unconditionally — there is no cap-comparison math left to exploit", async () => {
     const title = "Prefer columnar storage for archival scans";
 
-    // Weaken one slot to 1 confirmation (the other 19 stay at 50).
     const state = core.readAwarenessState();
-    assert.equal(state.topInsights.length, core.AWARENESS_TOP_INSIGHTS_CAP, "fixture must be saturated");
-    const weak = state.topInsights.find((i) => /streaming parser/i.test(i.title));
-    assert.ok(weak, "prior test left the streaming-parser insight in topInsights");
-    weak.confirmations = 1;
+    assert.equal(state.topInsights.length, core.AWARENESS_TOP_INSIGHTS_CAP - 1, "prior test left a free slot");
     await core.writeAwarenessState(state);
 
-    // Archived twin inflated by the (pre-fix) escalator.
     await core.writeAwarenessArchive([{
       id: "insight-archived-columnar",
       title,
@@ -191,7 +211,6 @@ describe("promoteConfirmedInsights — saturation churn guard", () => {
       source: "test",
     }]);
 
-    // Index candidate at confirmed_count 5 — 50 >= 5, so the OLD guard skipped here.
     core.writeInsightsIndex({
       version: "1.0.0",
       updated: new Date().toISOString(),
@@ -205,22 +224,14 @@ describe("promoteConfirmedInsights — saturation churn guard", () => {
         last_confirmed: new Date().toISOString(),
       }],
     });
+    const archiveBefore = JSON.stringify(core.readAwarenessArchive());
 
     const result = await core.promoteConfirmedInsights(3);
 
-    assert.ok(result.promoted.includes(title), "organic promotion must NOT be blocked by the inflated archived twin");
-    assert.ok(!result.skipped.includes(title));
+    assert.ok(result.skipped.includes(title), "archived representation skips regardless of how inflated the count is or how much room exists");
+    assert.ok(!result.promoted.includes(title));
     const after = core.readAwarenessState();
-    const landed = after.topInsights.find((i) => i.title === title);
-    assert.ok(landed, "resurrected candidate must be IN topInsights (promote-and-stay, zero churn)");
-    assert.equal(landed.confirmations, 51, "resurrection carries archived count + 1");
-    assert.ok(
-      !after.topInsights.some((i) => /streaming parser/i.test(i.title)),
-      "the weak 1-confirmation slot is the one displaced"
-    );
-    assert.ok(
-      core.readAwarenessArchive().some((a) => /streaming parser/i.test(a.title)),
-      "displaced slot is archived, not deleted"
-    );
+    assert.ok(!after.topInsights.some((i) => i.title === title), "candidate must not land in topInsights");
+    assert.equal(JSON.stringify(core.readAwarenessArchive()), archiveBefore, "archive must be untouched — confirmations stay at 50, not 51");
   });
 });
