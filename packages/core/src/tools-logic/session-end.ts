@@ -142,7 +142,7 @@ export interface SessionEndResult {
   insights_resurrected?: Array<{ title: string; resurrected: string }>;
   /** Lessons moved from the top 20 to the awareness archive to make room. */
   insights_demoted?: Array<{ title: string; project: string }>;
-  /** Lessons that fell off the awareness archive (cap 50). */
+  /** Lessons that fell off the awareness archive (cap 50), by this save or by its promotion pass. */
   insights_archive_dropped?: Array<{ title: string; project: string }>;
   /** Lessons evicted from the full insights index — of any project. */
   insights_evicted?: Array<{ title: string; projects: string[]; other_project: boolean }>;
@@ -1046,8 +1046,11 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
 
   const qualityWarnings = checkInsightQuality(input.insights ?? []);
 
-  // Auto-promote confirmed cross-session insights into awareness
-  await promoteConfirmedInsights(3);
+  // Auto-promote confirmed cross-session insights into awareness. A
+  // promotion can demote a top insight into a full archive, which drops the
+  // archive's oldest lesson; report those drops like the save's own.
+  const promotion = await promoteConfirmedInsights(3);
+  const promotionDropped = promotion.archive_dropped ?? [];
 
   // Pipeline integration: caller can close the current phase and/or open a
   // new one as part of this save. No LLM, no auto-detect — explicit only.
@@ -1138,9 +1141,13 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
       habitsPending = countPendingHabits();
     }
   }
-  const cardWithHabits = habitsPending > 0
-    ? `${card}\n  ⏳ Habits        ${habitsPending} proposed habit${habitsPending === 1 ? " awaits" : "s await"} the owner's review (not active until approved)`
+  const cardWithPromotion = promotionDropped.length > 0
+    ? `${card}\n  ⚠ Promotion     ${promotionDropped.length} note(s):\n${fenceMemory(promotionDropped.map((d) => `    - Lesson '${d.title}' (project ${d.project}) dropped from the awareness archive (cap 50)`).join("\n"))}`
     : card;
+  const cardWithHabits = habitsPending > 0
+    ? `${cardWithPromotion}\n  ⏳ Habits        ${habitsPending} proposed habit${habitsPending === 1 ? " awaits" : "s await"} the owner's review (not active until approved)`
+    : cardWithPromotion;
+  const archiveDroppedAll = [...(lessonReport?.archive_dropped ?? []), ...promotionDropped];
 
   const result: SessionEndResult = {
     success: journalWritten || awarenessUpdated,
@@ -1152,7 +1159,7 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
     ...(lessonReport?.merged.length ? { insights_merged: lessonReport.merged } : {}),
     ...(lessonReport?.resurrected.length ? { insights_resurrected: lessonReport.resurrected } : {}),
     ...(lessonReport?.demoted.length ? { insights_demoted: lessonReport.demoted } : {}),
-    ...(lessonReport?.archive_dropped.length ? { insights_archive_dropped: lessonReport.archive_dropped } : {}),
+    ...(archiveDroppedAll.length ? { insights_archive_dropped: archiveDroppedAll } : {}),
     ...(lessonReport?.evicted.length ? { insights_evicted: lessonReport.evicted } : {}),
     ...(lessonReport?.not_indexed.length ? { insights_not_indexed: lessonReport.not_indexed } : {}),
     ...(lessonReport?.rejected.length ? { insights_rejected: lessonReport.rejected } : {}),

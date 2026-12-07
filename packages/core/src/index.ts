@@ -91,6 +91,8 @@ export {
   readAwarenessArchive,
   writeAwarenessArchive,
   resurrectFromArchive,
+  isRepresentedInAwareness,
+  findAwarenessTwin,
   AWARENESS_TOP_INSIGHTS_CAP,
 } from "./palace/awareness.js";
 export type {
@@ -99,6 +101,7 @@ export type {
   AwarenessState,
   CrystallizationCandidate,
   AddInsightOutcome,
+  AddInsightOptions,
   LessonRef,
 } from "./palace/awareness.js";
 
@@ -628,6 +631,7 @@ export {
 export {
   promoteConfirmedInsights,
   titlePresentInAwareness,
+  buildAutoPromotionEvidence,
   PROMOTION_CONFIRMATION_THRESHOLD,
   type PromotionResult,
 } from "./tools-logic/insight-promotion.js";

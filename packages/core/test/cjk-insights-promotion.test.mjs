@@ -299,16 +299,20 @@ describe("fix3: CJK promotion into awareness (promoteConfirmedInsights)", () => 
 
   it("promotes a zh insight at confirmed_count >= 3 into awareness end-to-end", async () => {
     const result = await promoteConfirmedInsights(3);
-    assert.ok(result.promoted.includes(ZH_A), `zh insight must be promoted, got promoted=${JSON.stringify(result.promoted)} skipped=${JSON.stringify(result.skipped)}`);
+    // ZH_A and its near-duplicate ZH_A3 tie on count and date; which one goes
+    // first is promotion's tie order (3.6.3: latest last_confirmed, then
+    // title). The contract is that exactly ONE of the pair is promoted.
+    const zhPromoted = result.promoted.filter((t) => t === ZH_A || t === ZH_A3);
+    assert.equal(zhPromoted.length, 1, `exactly one of the zh pair must be promoted, got promoted=${JSON.stringify(result.promoted)} skipped=${JSON.stringify(result.skipped)}`);
     assert.ok(result.promoted.includes("Use zzpromoteprobe golden eval before shipping retrieval changes"), "English promotion must keep working");
     assert.ok(!result.promoted.includes(ZH_B), "count-1 zh insight must not be promoted");
     const state = JSON.parse(fs.readFileSync(path.join(TEST_ROOT, "awareness-state.json"), "utf-8"));
-    assert.ok(state.topInsights.some((i) => i.title === ZH_A), "awareness topInsights must contain the promoted zh title (quality gate must not reject unspaced CJK titles as title_too_short)");
+    assert.ok(state.topInsights.some((i) => i.title === ZH_A || i.title === ZH_A3), "awareness topInsights must contain the promoted zh title (quality gate must not reject unspaced CJK titles as title_too_short)");
   });
 
   it("dedups a near-duplicate zh title via CJK-aware word overlap (not promoted twice)", () => {
     const state = JSON.parse(fs.readFileSync(path.join(TEST_ROOT, "awareness-state.json"), "utf-8"));
-    assert.ok(!state.topInsights.some((i) => i.title === ZH_A3), "near-duplicate zh title must be skipped by the word-overlap dedup");
+    assert.equal(state.topInsights.filter((i) => i.title === ZH_A || i.title === ZH_A3).length, 1, "the near-duplicate zh title must be skipped by the word-overlap dedup (exactly one of the pair in awareness)");
   });
 
   it("is idempotent — second run promotes nothing new", async () => {

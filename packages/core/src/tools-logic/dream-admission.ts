@@ -45,11 +45,11 @@
  */
 
 import { addIndexedInsight, findSimilarInsight, readInsightsIndex, normalizeTitle, tokenOverlap } from "../palace/insights-index.js";
-import { addInsight, readAwarenessState } from "../palace/awareness.js";
+import { addInsight, readAwarenessState, readAwarenessArchive, findAwarenessTwin, type Insight } from "../palace/awareness.js";
 import {
   promoteConfirmedInsights,
-  titlePresentInAwareness,
   PROMOTION_CONFIRMATION_THRESHOLD,
+  buildAutoPromotionEvidence,
   type PromotionResult,
 } from "./insight-promotion.js";
 import { withLock } from "../storage/filelock.js";
@@ -505,9 +505,31 @@ export async function runDreamAdmission(
     // otherwise the candidate is `rejected` with the real reason, and the
     // night classifies as filtered/errored — loud, not benign.
     const index = readInsightsIndex();
-    const awarenessTitlesLower = (readAwarenessState()?.topInsights ?? []).map(
-      (i: { title: string }) => (i.title ?? "").toLowerCase(),
-    );
+    // fix-promotion-idempotence (2026-10-19): verify with the SAME matcher
+    // promoteConfirmedInsights itself now uses (findAwarenessTwin —
+    // addInsight's own matcher, top insights AND archive), not the
+    // old word-overlap titlePresentInAwareness grammar that disagreed with
+    // it and (in the saturated case) only ever checked topInsights.
+    //
+    // Code-review followup (same day): the matcher's moderate-
+    // tier decision also needs REAL evidence to match addInsight's own tie-
+    // break exactly (see its doc comment in palace/awareness.ts). Below we
+    // reconstruct the EXACT evidence string promoteConfirmedInsights would
+    // have used for this index entry (buildAutoPromotionEvidence, shared —
+    // not a second, independently-drifting copy of the same text), so this
+    // verification can never disagree with what the promotion pass actually
+    // decided.
+    const awarenessTop = readAwarenessState()?.topInsights ?? [];
+    const awarenessArchive = readAwarenessArchive();
+    const weakestTopConfirmations = awarenessTop.length > 0 ? Math.min(...awarenessTop.map((i) => i.confirmations ?? 0)) : 0;
+    // Where an equivalent lesson lives, top list first (that is what
+    // "present in awareness" means), then the archive. Same matcher and
+    // evidence as the promotion pass.
+    const presence = (title: string, evidence: string): "top" | "archive" | null => {
+      if (findAwarenessTwin(title, evidence, awarenessTop, [] as Insight[]) !== null) return "top";
+      if (findAwarenessTwin(title, evidence, [] as Insight[], awarenessArchive) !== null) return "archive";
+      return null;
+    };
     // "already-counted" is verified too: a quality-gate-stuck candidate has
     // no new observations on later nights and would otherwise re-file as
     // benign already-known EVERY night after the first loud one.
@@ -524,19 +546,32 @@ export async function runDreamAdmission(
         continue;
       }
       const effectiveTitle = r.index_title ?? r.title;
+      const effectiveEvidence = indexed ? buildAutoPromotionEvidence(indexed) : "";
       const promotedMatch = promotion.promoted.some((t) => titleMatches(t, effectiveTitle));
+      const where = promotedMatch
+        ? null
+        : presence(effectiveTitle, effectiveEvidence) ??
+          (effectiveTitle !== r.title ? presence(r.title, effectiveEvidence) : null);
       if (promotedMatch) {
         r.outcome = "promoted";
         r.reason = `${r.math.reason}; promoted to awareness (confirmed ${count}× ≥ ${threshold})`;
-      } else if (
-        titlePresentInAwareness(effectiveTitle, awarenessTitlesLower) ||
-        (effectiveTitle !== r.title && titlePresentInAwareness(r.title, awarenessTitlesLower))
-      ) {
+      } else if (where !== null) {
         if (!wasAlreadyCounted) {
           r.outcome = "already-promoted";
-          r.reason = `${r.math.reason}; bar cleared (confirmed ${count}×) and an equivalent insight is VERIFIED present in awareness`;
+          // 3.6.3 review fix: an archive match is not "present in awareness"
+          // — the archive is not loaded at session start, and promotion does
+          // not bring archived lessons back (a real observation does).
+          r.reason = where === "top"
+            ? `${r.math.reason}; bar cleared (confirmed ${count}×) and an equivalent insight is VERIFIED present in awareness`
+            : `${r.math.reason}; bar cleared (confirmed ${count}×) and an equivalent insight is in the awareness ARCHIVE (not loaded at session start; promotion does not bring archived lessons back — a new real observation does)`;
         }
         // already-counted + verified present = genuinely benign; keep as-is.
+      } else if (promotion.held_back?.some((t) => titleMatches(t, effectiveTitle))) {
+        // 3.6.3 capacity rule (b): the top list is full and this lesson does
+        // not yet outrank its weakest entry. That is waiting, not filtering:
+        // keep the outcome (admitted tonight, or already-counted) so the night
+        // is not classed "filtered", and say what it needs to get in.
+        r.reason = `${r.math.reason}; bar cleared (confirmed ${count}×) — waiting for room in the full top list: needs > ${weakestTopConfirmations} confirmations (has ${count})`;
       } else {
         // Taxonomy: a quality-gate refusal is the GATE filtering the
         // candidate → rejected only (night classifies "filtered"); a thrown
