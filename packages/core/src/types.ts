@@ -11,7 +11,7 @@ import { PROJECT_SLUG_RE } from "./storage/sanitize.js";
 // Constants
 // ---------------------------------------------------------------------------
 
-export const VERSION = "3.6.2";
+export const VERSION = "3.6.3";
 
 // ---------------------------------------------------------------------------
 // Root directory (configurable at runtime for SDK usage)
