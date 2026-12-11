@@ -116,6 +116,10 @@ docker build -f Dockerfile.server -t agent-recall-server .
 docker run -d --name agent-recall -p 127.0.0.1:8787:8787 -v ar-data:/data --restart unless-stopped agent-recall-server
 ```
 
+### Deploy on Floo (managed hosting, no VM)
+
+[Floo](https://getfloo.com) runs the `Dockerfile.server` image as a managed app with TLS, secrets, and logs handled by the platform, so there is no Ubuntu box or Caddy instance to operate. The one requirement that carries over from the Compose kit is persistent storage mounted at `/data`: the hosted server's memory and token store are files, not a database. See [deploy-floo.md](deploy-floo.md) for the configuration table, token issuance, and backup notes.
+
 ### Without Docker
 
 ```bash
