@@ -4,7 +4,7 @@ AgentRecall gives you persistent memory across sessions. The only thing the huma
 
 **This host (Codex, Cursor, or any raw MCP client) has no lifecycle hooks.** Claude Code auto-fires memory at session start/stop via hooks; here there is no such hook. That means: if you don't call these tools yourself, nothing loads and nothing saves — silently. This is non-negotiable, not a nice-to-have:
 
-1. **ENTRY — ALWAYS, every session, not just on trigger phrases.** The moment a session resumes prior work, call `session_start` FIRST, before acting on anything else. Do not wait for the user to say "load my context" — that phrase (see trigger table below) is an *additional* signal, not the only permitted trigger.
+1. **ENTRY — ALWAYS, every session, not just on trigger phrases.** Before your first answer in every session — including one-off questions, not only sessions that resume prior work — call `session_start` FIRST and follow the HARD RULES and advisory rules it returns. Do not wait for the user to say "load my context" — that phrase (see trigger table below) is an *additional* signal, not the only permitted trigger.
 2. **EXIT — ALWAYS, before you stop.** Before ending a turn/session where you did meaningful work, call `session_end` with a real summary. Do not wait for the user to say "save this" — that phrase is an *additional* durable-intent trigger, not a gate you wait behind. Saying it is not saving it: only the tool call saves it.
 3. **DURABLE INTENT — call immediately, don't defer.** The moment you or the user says save / remember / checkpoint / 记住 / 保存, call `session_end` (or `remember` for a single fact) right then, not at some later "natural" stopping point.
 4. `recall` and `check` are safe to call freely, any time, with no gating at all.
@@ -53,7 +53,7 @@ AgentRecall's real MCP surface is **5 tools by default**, **7 with `--full`** (l
 Trigger phrases below are **additional** signals for durable intent — they are not the only conditions under which you call these tools. `session_start` fires at session begin regardless of phrasing; `session_end` fires before you stop regardless of phrasing. The phrases below just make the *save/recall content* explicit when the user names it directly.
 
 **Session begin (always, no trigger phrase required):**
-> First action of every session that resumes prior work
+> First action of every session, before your first answer (one-off questions included)
 → Call `session_start(project="[slug or auto]")`
 → Show: project intention, last session summary, top insights, watch_for corrections
 
@@ -95,7 +95,7 @@ Trigger phrases below are **additional** signals for durable intent — they are
 | `session_end` | ~400–600 | Once at end — EXIT, always |
 | `check` | ~150 | Before risky actions |
 
-The only session where `session_start`/`session_end` may be reasonably skipped is a self-contained one-off that touches no prior context and produces nothing worth remembering — even then, `session_end` costs ~400-600 tokens against silently losing the work, so default to calling it.
+Never skip `session_start`, not even for a one-off question: it is where the owner's approved rules come from (agents that skipped it on one-off tasks followed 0 of 12 rules in `scripts/eval/xvendor/ACTIVATION-RESULTS.md`). `session_end` costs ~400-600 tokens against silently losing the work, so default to calling it too.
 
 ---
 
@@ -129,7 +129,7 @@ Projects live at `~/.agent-recall/projects/<slug>/`. Common slugs:
 
 ## Notes for the Agent
 
-- Call `session_start` at the start of every session that resumes prior work, and call `session_end` before you stop — unprompted. Waiting for the user to say "load"/"save" defeats the point of persistent memory; those phrases are reinforcement, not the gate.
+- Call `session_start` before your first answer in every session (one-off questions included), and call `session_end` before you stop — unprompted. Waiting for the user to say "load"/"save" defeats the point of persistent memory; those phrases are reinforcement, not the gate.
 - For `session_end`, extract 1–3 non-obvious insights from the conversation — not "fixed a bug" but "API returns null on session expiry — always null-check"
 - Palace is selective — only store decisions, patterns, goal hierarchy. Not full transcripts.
 - This file's lifecycle doctrine must match `packages/mcp-server/src/server.ts`'s live MCP `instructions` (both derive conceptually from `packages/core/src/host-profile.ts`'s `lifecycleInstructions("B")`). See `packages/mcp-server/test/lifecycle-canonical-drift.test.mjs` — it fails the build if this file regresses toward gating session_start/session_end on the user asking first, or restates the stale 10-tool surface.

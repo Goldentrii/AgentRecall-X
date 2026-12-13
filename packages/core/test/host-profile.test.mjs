@@ -129,6 +129,16 @@ describe("lifecycleInstructions — canonical per-tier text", () => {
     assert.ok(text.includes("session_end"));
   });
 
+  it("Tier B entry applies to every session, not only to sessions that resume prior work", () => {
+    // scripts/eval/xvendor/ACTIVATION-RESULTS.md (2026-12-13): with the old "when a session resumes prior work"
+    // gate, Claude Code and Codex called session_start 0/12 on one-off tasks; with "before your FIRST answer in
+    // EVERY session" standing first they called it 12/12; buried mid-paragraph, Codex called it 2/6. Do not
+    // reintroduce the gate, and keep the entry sentence first.
+    const text = lifecycleInstructions("B");
+    assert.ok(text.startsWith("AgentRecall is this user's memory. Before your FIRST answer in EVERY session — including one-off questions — call session_start"));
+    assert.ok(!/resumes? prior work/i.test(text));
+  });
+
   it("Tier A text notes hooks drive entry/exit and that agent calls remain safe/idempotent", () => {
     const text = lifecycleInstructions("A");
     assert.ok(/hook/i.test(text));
