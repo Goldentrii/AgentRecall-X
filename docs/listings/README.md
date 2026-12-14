@@ -6,9 +6,9 @@ Positioning for every listing: AgentRecall closes the Intelligent Distance betwe
 
 ## Ranked by value for effort
 
-| # | Directory | State today (2026-11-14) | Method | Owner does by hand | Time | Blocking requirements we do not meet yet |
+| # | Directory | State (checked 2026-11-14; rows 1 and 22 updated 2026-12-14) | Method | Owner does by hand | Time | Blocking requirements we do not meet yet |
 |---|---|---|---|---|---|---|
-| 1 | Official MCP Registry | Listed, stale: `io.github.Goldentrii/agent-recall` v3.5.2 is latest, remote still `recall.aiakada.com/mcp` (the old host); description current | `mcp-publisher` CLI | `mcp-publisher login github`, `mcp-publisher publish` | 5 min | npm must have 3.6.4 before publishing here; `server.json` pins 3.6.4, so publishing before `npm publish` will be rejected. See `submissions/official-mcp-registry.md` | <!-- OLD-HOST -->
+| 1 | Official MCP Registry | Listed, current (updated 2026-12-14): `io.github.Goldentrii/agent-recall` v3.6.4 is latest, remote `agentrecallx.com/mcp`, description current | `mcp-publisher` CLI | `mcp-publisher login github`, `mcp-publisher publish` at each release | 5 min | None. Each release: npm first (`server.json` pins the npm version, the registry rejects it otherwise). See `submissions/official-mcp-registry.md` |
 | 2 | Claude connectors directory | Not listed (not searched in-product; no public listing URL exists) | Developer portal, `claude.ai/directory/manage`, "MCP connector" | Fill 10 portal steps, paste fields | 45 min | Public support contact; docs URL is ready. Verified review (human) needs a reviewer test account. See `submissions/claude-connectors.md`, `BLOCKERS.md` |
 | 3 | punkpeye/awesome-mcp-servers | Listed but stale: entry says `Goldentrii/AgentRecall` with the old `AgentRecall-MCP` Glama badge | PR editing one line of README.md | Fork, edit, PR (star the repo first is a rule for the remote list) | 10 min | None. Merge of our repo to main so links resolve |
 | 4 | Cline MCP marketplace | Not listed (no issue for AgentRecall in `cline/mcp-marketplace`; 53 memory-related issues seen, none ours) | GitHub issue with template | Test the install in Cline, open the issue | 20 min | The Cline test run must be done by the owner; `llms-install.md` is ready |
@@ -29,7 +29,7 @@ Positioning for every listing: AgentRecall closes the Intelligent Distance betwe
 | 19 | Zed extensions | Skip. Zed docs: it plans to deprecate MCP server extensions in favour of the official MCP registry; remote servers are added in the UI | Inherits from row 1 | Nothing | 0 | Extension needs Rust code; not worth it |
 | 20 | Continue | No hub/marketplace publishing process found in the docs (UNVERIFIED: `hub.continue.dev` does not resolve). Users paste an `mcpServers` block | Docs only | Optionally add a Continue snippet to `/connect.md` | 10 min | None |
 | 21 | Claude plugin directory | Not listed. The connectors docs say local servers can only be distributed through a plugin (`claude.com/docs/plugins/submit.md`, not fetched: UNVERIFIED) | Plugin submission | Out of scope for this pass | n/a | Needs a plugin package |
-| 22 | npm discoverability (`agent-recall-mcp`, `-cli`, `-sdk`, `-core`) | Published 3.5.2 with the old description ("Memory Palace MCP server for AI agents"); the four package descriptions already carry the positioning on main (PR #69) and ship with the next release | `description` + `keywords` in package.json (done on main), README | Change description at the next release | 5 min | Needs a release (version bump needs owner yes) |
+| 22 | npm discoverability (`agent-recall-mcp`, `-cli`, `-sdk`, `-core`) | Current (updated 2026-12-14): 3.6.4 is published with the positioning descriptions from package.json (PR #69) | `description` + `keywords` in package.json, README | Nothing | 0 | None |
 
 Rows 12 to 22 are not worth a dedicated submission: they inherit from row 1 or have no open door.
 
@@ -51,6 +51,6 @@ Run `node --test scripts/listings-drift.test.mjs` after any version or URL chang
 ## Order of work for the owner
 
 1. Merge this branch to main (links and icon URLs resolve only on main).
-2. Release 3.6.4 to npm (your yes), then `mcp-publisher publish`: row 1. Rows 14, 12, 13, 18 follow.
+2. ~~Release 3.6.4 to npm, then `mcp-publisher publish`: row 1.~~ Done 2026-12-14. Re-check rows 12, 13 and 14 (row 18 needs nothing).
 3. Rows 2, 3, 4, 5 on the same day.
 4. Row 8 then row 11. Rows 6, 7, 9 when convenient. Row 10 only after `BLOCKERS.md` is closed.
