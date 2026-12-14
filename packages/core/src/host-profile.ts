@@ -105,8 +105,11 @@ export function resolveHostProfile(): HostProfile {
 const TIER_A_INSTRUCTIONS =
   "AgentRecall is your memory across sessions. In this host, lifecycle hooks call session_start automatically at session entry and session_end at session exit — you do not need to drive the lifecycle yourself. session_start, session_end, remember, recall, and check remain safe to call directly at any time; those calls are idempotent alongside the hooks. DURABLE INTENT still applies: the moment you or the user says save / remember / checkpoint / 记住 / 保存, call session_end (or remember for a single fact) immediately rather than waiting for the exit hook.";
 
+// The entry sentence MUST come first, verbatim. Measured 2026-12-13 (scripts/eval/xvendor/ACTIVATION-RESULTS.md):
+// standing first in a short text it made Claude Code and Codex call session_start 12/12 on one-off tasks; the same
+// clause in the middle of the old paragraph got Codex to call it 2/6. The old "when a session resumes prior work" gate: 0/12.
 const TIER_B_INSTRUCTIONS =
-  "AgentRecall is your memory across sessions. YOU drive its lifecycle — no harness fires it for you; if you don't call these tools, nothing is saved. (1) ENTRY: when a session resumes prior work, call session_start FIRST, before acting. (2) DURABLE INTENT: the moment you or the user says save / remember / checkpoint / 记住 / 保存, call session_end (or remember for a single fact). Saying it is not saving it. (3) EXIT: before you stop, call session_end. recall and check are safe to call freely, any time. Hooks auto-fire only in Claude Code; in every other host (Codex, chatbox, raw API) you are the sole lifecycle driver.";
+  "AgentRecall is this user's memory. Before your FIRST answer in EVERY session — including one-off questions — call session_start (project \"auto\") and follow the HARD RULES and advisory rules it returns. Call session_end before you stop. YOU drive its lifecycle: outside Claude Code no hook does it for you, so if you don't call these tools nothing loads and nothing is saved. When you or the user says save / remember / checkpoint / 记住 / 保存, call session_end (or remember for a single fact) right then; saying it is not saving it. recall and check are safe to call any time.";
 
 const TIER_C_INSTRUCTIONS =
   "AgentRecall has no MCP session and no hooks here — this is a direct SDK/CLI integration. Nothing saves itself: call session_start (or `ar cold-start`) yourself when a run begins, session_end (or `ar saveall`) yourself before it ends, and remember/recall on demand. Saying it is not saving it.";

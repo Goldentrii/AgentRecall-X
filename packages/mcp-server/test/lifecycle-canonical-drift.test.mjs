@@ -92,6 +92,21 @@ describe("lifecycle-instructions canonical-source drift guard (C1 / TOW2-327)", 
       "AGENTS.md must not instruct the agent to skip automatic session_start"
     );
 
+    // Must NOT limit session_start to sessions that resume prior work: that gate made agents skip memory
+    // on one-off tasks (0/12 vs 12/12, scripts/eval/xvendor/ACTIVATION-RESULTS.md).
+    assert.ok(
+      !/(?<!not only )sessions? that resumes? prior work|when a session resumes prior work|moment a session resumes prior work/.test(lower),
+      "AGENTS.md must not gate session_start on the session resuming prior work — call it before the first answer in every session"
+    );
+    assert.ok(
+      lower.includes("before your first answer in every session"),
+      "AGENTS.md must tell the agent to call session_start before the first answer in every session"
+    );
+    assert.ok(
+      !/session_start[^.\n]{0,80}(may|can) (be )?(reasonably )?skip/.test(lower),
+      "AGENTS.md must not allow skipping session_start (one-off tasks included)"
+    );
+
     // Must NOT restate the stale 10-tool surface (P3b purity-census-2026-07-05
     // deleted 5 tools from the MCP surface; see tool-surface-purity.test.mjs).
     assert.ok(

@@ -6,6 +6,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Agents on hosts without hooks now load memory in every session, not only when they think they are resuming work.**
+  - The MCP server's instructions for these hosts (Tier B: Codex, Cursor, claude.ai and other MCP clients) said to call `session_start` "when a session resumes prior work". Agents read a one-off question as not resuming anything and skipped memory, so approved rules were never shown to them.
+  - The instructions now open with: before your first answer in every session, including one-off questions, call `session_start` and follow the HARD RULES and advisory rules it returns. The rest of the old text follows, shorter. `AGENTS.md` says the same, and the drift test rejects the old wording.
+  - Measured with a new cross-vendor test (`scripts/eval/xvendor/`: a local 3.6.0 server, 3 approved rules, Claude Code and Codex, memory attached but not mentioned in the prompt, 12 runs per text):
+    - old text: `session_start` called 0 of 12 times, rules followed 0 of 12;
+    - the new sentence in the middle of the old paragraph: called 8 of 12, followed 7 of 12 (Codex called it 2 of 6);
+    - the new sentence first (the shipped text): called 12 of 12, followed 12 of 12.
+  - Small sample, two hosts: not a published rate. The order matters, and a test keeps the entry sentence first.
+  - Cost: one `session_start` per session (about 90 tokens with no cards, about 1,070 with both cards at their cap).
+
 ## [3.6.3] — 2026-12-07
 
 Lesson promotion fixes. All four packages 3.6.3 in lockstep.
