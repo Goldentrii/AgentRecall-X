@@ -194,7 +194,8 @@ describe("session_end reports what happened to each lesson (P0-4a)", () => {
   it("evicting a global lesson (no projects) is not called 'another project'", async () => {
     fullIndex("proj-b", 1);
     const idx = JSON.parse(fs.readFileSync(path.join(root, "insights-index.json"), "utf-8"));
-    delete idx.insights[0].projects;
+    // Fair share: the biggest owner gives a lesson up, so make the global lessons the biggest (100 of 200).
+    for (let i = 0; i < 100; i++) delete idx.insights[i].projects;
     fs.writeFileSync(path.join(root, "insights-index.json"), JSON.stringify(idx));
     const r = await sessionEnd({ summary: "Shipped the limiter today", insights: [NEW_LESSON], project: "proj-a" });
     assert.deepEqual(r.insights_evicted, [{ title: distinctTitle(0), projects: [], other_project: false }]);

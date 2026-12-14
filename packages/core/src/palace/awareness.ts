@@ -22,6 +22,7 @@ import { ensureDir, writeTextAtomic, readTextFileTolerant } from "../storage/fs-
 import { extractKeywords } from "../helpers/auto-name.js";
 import { tokenizeWords, NON_ASCII_RE } from "../helpers/tokenize.js";
 import { withLock } from "../storage/filelock.js";
+import { pickFairShareVictim, GLOBAL_OWNER } from "./fair-share.js";
 import { syncToSupabase } from "../supabase/sync.js";
 import { scrubForCloud } from "../storage/content-guard.js";
 import { readSupabaseConfig } from "../supabase/config.js";
@@ -276,6 +277,29 @@ function lessonRef(i: Insight): LessonRef {
   return { title: i.title, project: i.source_project ?? "_global" };
 }
 
+/**
+ * Remove and return the top lesson a full list gives up: one of the lowest
+ * confirmation count, chosen by fair share (fair-share.ts) — the project with
+ * the most top lessons, the saving project on a tie, then the oldest. Before,
+ * a sort + pop took the NEWEST of the lowest tier whatever its project, so in a
+ * list full of once-confirmed lessons each new lesson of a save demoted the one
+ * saved just before it.
+ */
+function takeDemoted(top: Insight[], saving: string | undefined): Insight {
+  // A missing or non-numeric count (hand-edited or old state) counts as 0, so min is never NaN.
+  const conf = (i: Insight) => (Number.isFinite(i.confirmations) ? i.confirmations : 0);
+  const min = Math.min(...top.map(conf));
+  const found = pickFairShareVictim(top, {
+    isCandidate: (i) => conf(i) === min,
+    ownersOf: (i) => [i.source_project ?? GLOBAL_OWNER],
+    ageOf: (i) => Date.parse(i.lastConfirmed),
+    saving: saving ? [saving] : undefined,
+  });
+  // Never -1 (the lowest count always has a member); guard anyway so splice(-1) cannot pick at random.
+  const idx = found === -1 ? top.length - 1 : found;
+  return top.splice(idx, 1)[0];
+}
+
 /** What archiving a demoted lesson did (3.5.4 P0-4a). */
 interface ArchiveOutcome {
   /** Title of the archived lesson the demoted one was merged into, if any. */
@@ -328,9 +352,18 @@ function archiveInsight(demoted: Insight): ArchiveOutcome {
     archive.unshift(demoted);
   }
 
-  // writeAwarenessArchiveUnlocked keeps only the newest MAX_ARCHIVE entries;
-  // name the ones it is about to drop instead of losing them silently.
-  const dropped = archive.slice(MAX_ARCHIVE).map(lessonRef);
+  // Over the cap: fair share (fair-share.ts) — the project with the most
+  // archived lessons gives up its oldest (the archive is newest first), instead
+  // of the archive's oldest lesson of whatever project. Name each one dropped.
+  const dropped: LessonRef[] = [];
+  while (archive.length > MAX_ARCHIVE) {
+    const idx = pickFairShareVictim(archive, {
+      isCandidate: () => true,
+      ownersOf: (i) => [i.source_project ?? GLOBAL_OWNER],
+      ageOf: (_i, pos) => -pos,
+    });
+    dropped.push(lessonRef(archive.splice(idx, 1)[0]));
+  }
   writeAwarenessArchiveUnlocked(archive);
   return merged_into !== undefined ? { merged_into, dropped } : { dropped };
 }
@@ -959,14 +992,17 @@ export async function addInsight(
         }
       }
       resurrected.trend = computeTrend(resurrected);
-      state.topInsights.push(resurrected);
       const out: AddInsightOutcome = { action: "added" as const, insight: resurrected, resurrected: true };
-      // Enforce the top-insights cap — demote lowest if over limit
-      if (state.topInsights.length > AWARENESS_TOP_INSIGHTS_CAP) {
+      // Enforce the top-insights cap — demote one if full. Chosen BEFORE the
+      // resurrected lesson joins the list, as for a new lesson below, so the
+      // lesson just brought back is never sent straight back to the archive.
+      if (state.topInsights.length >= AWARENESS_TOP_INSIGHTS_CAP) {
         state.topInsights.sort((a, b) => b.confirmations - a.confirmations);
-        const demoted = state.topInsights.pop()!;
+        const demoted = takeDemoted(state.topInsights, resurrected.source_project);
+        state.topInsights.push(resurrected);
         return { state, result: withDemotion(out, demoted, archiveInsight(demoted)) };
       }
+      state.topInsights.push(resurrected);
       return { state, result: out };
     }
     // Dedup collision (pre-existing defensive edge case): fall through to a
@@ -1026,9 +1062,9 @@ export async function addInsight(
     }
   }
 
-  // Over the cap: demote lowest-confirmation insight to archive (not deleted)
+  // Over the cap: demote a lowest-confirmation insight to archive (not deleted), by fair share
   state.topInsights.sort((a, b) => b.confirmations - a.confirmations);
-  const demoted = state.topInsights.pop()!;
+  const demoted = takeDemoted(state.topInsights, insight.source_project);
   const archived = archiveInsight(demoted);
   state.topInsights.push(insight);
 
