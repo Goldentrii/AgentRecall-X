@@ -6,7 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [3.6.4] — 2026-12-14
+
+Agents on hosts without hooks load memory in every session; one project's saves no longer push out other projects' lessons. All four packages 3.6.4 in lockstep.
 
 ### Changed
 
