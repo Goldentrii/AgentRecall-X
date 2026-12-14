@@ -15,6 +15,7 @@ import { ensureDir, readTextFileTolerant, writeTextAtomicPrivate } from "../stor
 import { syncToSupabase } from "../supabase/sync.js";
 import { scrubForCloud } from "../storage/content-guard.js";
 import { withLock } from "../storage/filelock.js";
+import { pickFairShareVictim, GLOBAL_OWNER } from "./fair-share.js";
 import { tokenizeWords, NON_ASCII_RE } from "../helpers/tokenize.js";
 
 // ── Stopwords for title normalization ────────────────────────────────────────
@@ -248,29 +249,26 @@ export async function addIndexedInsight(
 
   // New insight — check cap before admitting
   if (index.insights.length >= 200) {
-    // Eviction: evict the OLDEST entry with confirmed_count == 1.
-    // NEVER evict an entry with confirmed_count >= 2 to admit a count-1 entry.
-    let oldestCount1Idx = -1;
-    let oldestTime = Infinity;
+    // Eviction: only an entry with confirmed_count == 1 may go — NEVER one with
+    // confirmed_count >= 2 to admit a count-1 entry. Among those, fair share:
+    // the project owning the most entries gives one up, the saving project on a
+    // tie, then the oldest (see fair-share.ts) — not simply the oldest of any project.
+    const victimIdx = pickFairShareVictim(index.insights, {
+      isCandidate: (e) => e.confirmed_count === 1,
+      ownersOf: (e) => e.projects,
+      ageOf: (e) => new Date(e.last_confirmed).getTime(),
+      // A lesson saved without a project is global, as in the awareness top list.
+      saving: insight.projects && insight.projects.length > 0 ? insight.projects : [GLOBAL_OWNER],
+    });
 
-    for (let i = 0; i < index.insights.length; i++) {
-      if (index.insights[i].confirmed_count === 1) {
-        const t = new Date(index.insights[i].last_confirmed).getTime();
-        if (t < oldestTime) {
-          oldestTime = t;
-          oldestCount1Idx = i;
-        }
-      }
-    }
-
-    if (oldestCount1Idx === -1) {
+    if (victimIdx === -1) {
       // All entries are count >= 2 — refuse to admit a new count-1 entry.
       // This prevents degradation of a fully-compounded index.
       return null;
     }
 
     // Evict the oldest count-1 entry
-    const [evicted] = index.insights.splice(oldestCount1Idx, 1);
+    const [evicted] = index.insights.splice(victimIdx, 1);
     if (evicted && opts.onEvict) {
       try { opts.onEvict(evicted); } catch { /* reporting must never break the save */ }
     }

@@ -20,6 +20,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Small sample, two hosts: not a published rate. The order matters, and a test keeps the entry sentence first.
   - Cost: one `session_start` per session (about 90 tokens with no cards, about 1,070 with both cards at their cap).
 
+### Fixed
+
+- **One project saving many lessons no longer pushes out other projects' lessons.**
+  - All projects of one memory share three capped lesson stores: the insights index (200), the awareness top list (20) and the awareness archive (50). When a store was full, it gave up the oldest lesson of whatever project, so a busy project emptied the others. In the 3.5.3 memory test project A kept 19 of 60 lessons after project B saved 240. The 3.5.4 save report named each evicted lesson but did not change which one went.
+  - Now, among the lessons that may go (the index: lessons confirmed once; the top list: the lowest confirmation count; the archive: any), the project that owns the most lessons in that store gives one up, the saving project on a tie, then the oldest. A project that saves a lot now gives up its own lessons first. Project A now keeps all 60.
+  - The top list also gave up the newest of its lowest-ranked lessons. In a list full of once-confirmed lessons, each new lesson of a save demoted the one saved just before it: a save of 3 lessons kept 1. A save now keeps all of them. A lesson brought back from the archive is no longer sent straight back.
+  - Confirmed lessons still outrank fair share: the index never evicts a lesson confirmed twice or more to admit a new one.
+
 ## [3.6.3] — 2026-12-07
 
 Lesson promotion fixes. All four packages 3.6.3 in lockstep.
