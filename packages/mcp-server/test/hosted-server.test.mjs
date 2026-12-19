@@ -16,7 +16,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -42,18 +43,35 @@ function cleanEnv(extra = {}) {
   return { ...env, HOME: fakeHome, USERPROFILE: fakeHome, AR_SERVER_DATA: dataDir, ...extra };
 }
 
-function cli(...args) {
-  const r = spawnSync(process.execPath, [CLI, ...args], { env: cleanEnv(), encoding: "utf-8" });
-  assert.equal(r.status, 0, `cli ${args.join(" ")} failed: ${r.stderr}`);
-  return r.stdout;
+/**
+ * Run the admin CLI without blocking this process (connect() below is what makes the requests deterministic; this
+ * keeps the client's own keep-alive housekeeping running too). Measured with the old spawnSync helper: when the
+ * freezes pushed a pooled socket's idle time past the server's keep-alive timeout (5 s + 1 s buffer, i.e. ~6 s), the
+ * client wrote its next request onto that already-closed socket and the request failed with "SocketError: other side
+ * closed": the busy-machine flake of "a revoked token stops working immediately". Why undici reuses that socket after
+ * a freeze (instead of retiring it first) is not confirmed. A hung CLI fails after 60 s instead of hanging.
+ */
+async function cli(...args) {
+  const child = spawn(process.execPath, [CLI, ...args], { env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf-8").on("data", (d) => { stdout += d; });
+  child.stderr.setEncoding("utf-8").on("data", (d) => { stderr += d; });
+  const [status, signal] = await once(child, "close"); // rejects instead if the spawn itself fails ('error' first)
+  assert.equal(status, 0, `cli ${args.join(" ")} failed (signal ${signal}): ${stderr}`);
+  return stdout;
 }
 
 const tokenFrom = (out) => out.match(/\b(ar_[A-Za-z0-9_-]{43})\b/)[1];
 
+/**
+ * `connection: close` gives every MCP request its own socket (same convention as hosted-corrections/-review/-oauth):
+ * no request can land on a pooled keep-alive socket the server is closing, whatever stalls this process.
+ */
 async function connect(token, name) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(baseUrl + "/mcp"), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    requestInit: { headers: { Authorization: `Bearer ${token}`, Connection: "close" } },
   });
   await client.connect(transport);
   return client;
@@ -77,8 +95,8 @@ before(async () => {
   fs.mkdirSync(legacyJournal, { recursive: true });
   fs.writeFileSync(path.join(legacyJournal, "2026-01-01.md"), "# Operator note\nlegacy-operator-secret-77 main\n");
 
-  tokenAlice = tokenFrom(cli("token", "create", "--uid", "alice", "--label", "alice laptop"));
-  tokenBob = tokenFrom(cli("token", "create", "--uid", "bob"));
+  tokenAlice = tokenFrom(await cli("token", "create", "--uid", "alice", "--label", "alice laptop"));
+  tokenBob = tokenFrom(await cli("token", "create", "--uid", "bob"));
 
   port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
@@ -311,12 +329,12 @@ describe("hosted server — success benchmark", () => {
   });
 
   it("a revoked token stops working immediately", async () => {
-    const out = cli("token", "create", "--uid", "carol");
+    const out = await cli("token", "create", "--uid", "carol");
     const token = tokenFrom(out);
     const id = out.match(/Created token ([a-f0-9]{12})/)[1];
     const c = await connect(token, "carol-agent");
     await c.close();
-    cli("token", "revoke", id);
+    await cli("token", "revoke", id);
     await assert.rejects(connect(token, "carol-agent"), /401|nauthorized/);
   });
 
