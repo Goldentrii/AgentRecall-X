@@ -2414,6 +2414,30 @@ export function computeLedgerDivergence(project: string): {
   return { malformedRows, entries };
 }
 
+/**
+ * Replay one correction's ledger events (any order; non-counter kinds ignored) exactly as computeLedgerDivergence
+ * does. Null when none of the events is a counter event. Used by project-merge to keep a consolidated record equal
+ * to the replay of its combined ledger (so a merge never introduces divergence).
+ */
+export function replayCorrectionCounters(
+  events: CorrectionOutcome[],
+  record: Pick<CorrectionRecord, "weight" | "severity">,
+): RecomputedCounters | null {
+  const relevant = events.filter((e) => COUNTER_KINDS.has(e.kind));
+  if (relevant.length === 0) return null;
+  return recomputeCorrectionCounters(sortForReplay(relevant), record);
+}
+
+/** A record's materialized counter fields (the ones a ledger replay recomputes). */
+export function correctionCountersOf(r: CorrectionRecord): RecomputedCounters {
+  return currentCountersOf(r);
+}
+
+/** Field-by-field equality of two counter snapshots (the divergence test computeLedgerDivergence applies). */
+export function correctionCountersEqual(a: RecomputedCounters, b: RecomputedCounters): boolean {
+  return countersEqual(a, b);
+}
+
 export interface OutcomesRebuildOptions {
   /** Must be EXPLICITLY true to mutate. Default false (dry-run — computes and reports the plan only). */
   apply?: boolean;

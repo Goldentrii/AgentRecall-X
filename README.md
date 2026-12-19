@@ -373,6 +373,14 @@ ar bootstrap                # find git repos, Claude AutoMemory, CLAUDE.md (read
 ar bootstrap --import       # import what it found (secrets are skipped)
 ```
 
+**Merge or rename a project.** `ar project merge old-name new-name` shows what would change and changes nothing; add `--apply` to merge.
+- Before the merge it takes a verified backup (the dry-run shows its size).
+- Afterwards the old name is an alias, so agents that still say `old-name` land in `new-name`.
+- Nothing is overwritten: collisions are kept aside under `projects/new-name/_merged-from/old-name/`.
+- An interrupted merge resumes with the same command and never applies a step twice.
+- `ar project merge-undo <merge-id>` restores both projects exactly if nothing changed since the merge; otherwise it refuses, or with `--force` moves the newer files into the backup folder. Undo the newest merge first. See [docs/commands.md](docs/commands.md#ar-project--merge-projects-and-aliases).
+- `ar project alias robotmem agentrecall` gives an existing project an extra name without merging anything; `ar project unalias robotmem` removes it.
+
 ---
 
 <p align="center">

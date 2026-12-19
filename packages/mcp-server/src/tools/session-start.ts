@@ -44,6 +44,13 @@ export function formatTerse(result: SessionStartResult): string {
 export function formatVerbose(result: SessionStartResult): string {
   const lines: string[] = [];
 
+  // Same line renderSessionStart prints when an explicitly named project was reached through an owner-created alias.
+  if (result.project_alias_of) {
+    lines.push(result.project_alias_kind === "manual"
+      ? `Project "${result.project_alias_of}" is another name for "${result.project}" (an alias set by the owner) — pass project "${result.project}" on later calls.`
+      : `Project "${result.project_alias_of}" is now "${result.project}" (merged by the owner) — pass project "${result.project}" on later calls.`, "");
+  }
+
   if (result.owner) { const [head, ...body] = formatOwnerSection(result.owner); lines.push(`## ${head}`, ...body, ""); }
 
   if (result.corrections && result.corrections.length > 0) {

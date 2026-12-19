@@ -78,6 +78,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getRoot } from "../types.js";
+import { resolveProjectAlias } from "../storage/project-aliases.js";
 import { archiveRawDir, journalDir, projectsRootDir } from "../storage/paths.js";
 import { parseMemoryFile } from "../supabase/sync.js";
 import { truncateUtf8Bytes } from "../storage/fs-utils.js";
@@ -635,7 +636,9 @@ export function resurrect(input: ResurrectInput = {}): ContinuityBrief[] {
 
       const parsed = parseMemoryFile(content);
       const sid = typeof parsed.metadata.sid === "string" && parsed.metadata.sid ? parsed.metadata.sid : sidFromName;
-      const cardSlug = typeof parsed.metadata.slug === "string" && parsed.metadata.slug ? parsed.metadata.slug : slug;
+      // A card written before its project was merged into another one names the old slug: follow the owner's alias
+      // (read-only), so the session is attributed to the project that now holds it.
+      const cardSlug = typeof parsed.metadata.slug === "string" && parsed.metadata.slug ? resolveProjectAlias(parsed.metadata.slug).slug : slug;
       const cardDate =
         typeof parsed.metadata.date === "string" && parsed.metadata.date ? parsed.metadata.date : fileDateFromName;
       const cardTs = Date.parse(`${cardDate}T00:00:00.000Z`);

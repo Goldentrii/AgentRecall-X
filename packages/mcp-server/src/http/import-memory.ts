@@ -25,7 +25,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Worker } from "node:worker_threads";
-import { decodeTextFile, scrubSecretsStrict, type SecretScrubFormat } from "agent-recall-core";
+import { decodeTextFile, scrubSecretsStrict, isAliasableSlug, PROJECT_ALIASES_FILE, type SecretScrubFormat } from "agent-recall-core";
 import type * as http from "node:http";
 import { dirSize } from "./limits.js";
 import { tenantRoot } from "./tenant-paths.js";
@@ -108,6 +108,12 @@ export interface ImportReport {
    * sorted). `merged`: another project of the archive landed on the same slug (AgentRecall/ + agentrecall/).
    */
   renamed: Array<{ from: string; to: string; merged: boolean }>;
+  /**
+   * Entries of an imported project-aliases.json that were dropped (printable): an alias survives the import only
+   * when its source has NO project folder in the resulting memory and its target has one — an imported table can
+   * never redirect a project that exists, or point at nothing.
+   */
+  aliasesDropped: Array<{ from: string; to: string; reason: string }>;
 }
 
 const dirs = (dataDir: string) => ({
@@ -360,7 +366,7 @@ export class ImportSession {
   private readonly scanner: SecretScanner;
 
   constructor(private readonly o: SessionOptions) {
-    this.report = { mode: o.mode, imported: 0, skippedExisting: 0, refused: { path: 0, type: 0, size: 0, special: 0, duplicate: 0, secret: 0 }, redacted: 0, rulesSkipped: 0, projects: [], alwaysFollow: 0, bytes: 0, samples: [], renamed: [] };
+    this.report = { mode: o.mode, imported: 0, skippedExisting: 0, refused: { path: 0, type: 0, size: 0, special: 0, duplicate: 0, secret: 0 }, redacted: 0, rulesSkipped: 0, projects: [], alwaysFollow: 0, bytes: 0, samples: [], renamed: [], aliasesDropped: [] };
     this.rawCap = o.budgetBytes + RAW_SLACK;
     this.scanner = new SecretScanner(o.hooks?.onScan);
     this.tar = new TarReader({
@@ -606,7 +612,56 @@ export class ImportSession {
 
   // ---- commit ------------------------------------------------------------------------
 
+  /** Does `projects/<slug>` exist as a directory in the memory as it will be after this import? */
+  private async projectDirAfterImport(slug: string): Promise<boolean> {
+    const isDir = async (p: string): Promise<boolean> => {
+      try { return (await fs.promises.lstat(p)).isDirectory(); } catch { return false; }
+    };
+    if (await isDir(path.join(this.stagingDir, "projects", slug))) return true;
+    // "replace": the staging tree becomes the whole memory. "add": the current memory stays as well.
+    return this.o.mode === "add" && await isDir(path.join(tenantRoot(this.o.dataDir, this.o.uid), "projects", slug));
+  }
+
+  /**
+   * The import boundary for project-aliases.json: an entry survives only when its source has no project folder in the
+   * resulting memory and its target has one. Otherwise an archive could carry {"main":{"to":"junk"}} and silently
+   * send every read and write of an existing project somewhere else. Dropped entries are reported; an unreadable
+   * table is dropped whole.
+   */
+  private async filterImportedAliases(): Promise<void> {
+    const rel = PROJECT_ALIASES_FILE;
+    if (!this.staged.includes(rel)) return;
+    const file = path.join(this.stagingDir, rel);
+    let table: Record<string, unknown> | null = null;
+    try {
+      const v = JSON.parse(decodeTextFile(await fs.promises.readFile(file)));
+      const t = v && typeof v === "object" && !Array.isArray(v) ? (v as { aliases?: unknown }).aliases : null;
+      table = t && typeof t === "object" && !Array.isArray(t) ? (t as Record<string, unknown>) : null;
+    } catch { table = null; }
+    if (table === null) {
+      await fs.promises.unlink(file).catch(() => undefined);
+      this.staged.splice(this.staged.indexOf(rel), 1);
+      this.report.aliasesDropped.push({ from: "*", to: "*", reason: "the alias table could not be read" });
+      return;
+    }
+    const kept = Object.create(null) as Record<string, { to: string; created: string; merge_id: string | null }>;
+    for (const [from, raw] of Object.entries(table).slice(0, 10_000)) {
+      const to = raw && typeof raw === "object" ? (raw as { to?: unknown }).to : undefined;
+      const drop = (reason: string): void => {
+        if (this.report.aliasesDropped.length < 50) this.report.aliasesDropped.push({ from: printable(from), to: printable(String(to)), reason });
+      };
+      if (!isAliasableSlug(from) || !isAliasableSlug(to) || from === to) { drop("not a valid alias"); continue; }
+      if (await this.projectDirAfterImport(from)) { drop(`"${from}" is a project in your memory; an alias would hide it`); continue; }
+      if (!(await this.projectDirAfterImport(to))) { drop(`"${to}" is not a project in your memory`); continue; }
+      const r = raw as { created?: unknown; merge_id?: unknown };
+      kept[from] = { to, created: typeof r.created === "string" ? r.created.slice(0, 40) : "", merge_id: typeof r.merge_id === "string" ? r.merge_id.slice(0, 40) : null };
+    }
+    const fh = await fs.promises.open(file, fs.constants.O_WRONLY | fs.constants.O_TRUNC | NOFOLLOW);
+    try { await fh.writeFile(JSON.stringify({ version: 1, aliases: kept }, null, 2), "utf-8"); } finally { await fh.close(); }
+  }
+
   async commit(): Promise<ImportReport> {
+    await this.filterImportedAliases();
     if (this.staged.length === 0 && this.report.skippedExisting === 0) {
       const r = this.report.rulesSkipped;
       const x = this.report.refused;

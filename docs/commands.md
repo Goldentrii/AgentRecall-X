@@ -222,6 +222,51 @@ Calls `ar bootstrap` then `ar bootstrap --import` after confirmation. Safe — r
 
 ---
 
+## `ar project` — merge projects and aliases
+
+Fold one project into another, for example a project saved under two names. The old name stays an **alias**, so agents that still pass it reach the merged project. `session_start` tells them the new name once.
+
+```bash
+ar project merge <from> <into> [--apply] [--state-card newer|from|into] [--json]
+ar project merge-undo <merge-id> [--force] [--json]
+ar project alias <name> <target> [--json]
+ar project unalias <name> [--force] [--json]
+ar project aliases [--json]
+```
+
+- **Dry-run by default.** Without `--apply` it prints every operation, the collisions, renamed correction ids, any blockers and the size of the backup it will take (bytes and file count), ends with `(dry-run — pass --apply to merge; nothing was changed)`, and writes nothing. File names in the plan are printed with control and invisible characters escaped.
+- **`--apply`:**
+  1. Copies both projects, and each top-level file it will rewrite, to `<root>/_merge-backups/<merge-id>/` and checks the copy byte for byte. If the copy does not match (something wrote during the copy), it copies once more; if that fails too, it deletes this unverified copy and stops with `backup_mismatch`, having changed nothing.
+  2. Writes the alias.
+  3. Merges.
+  4. Removes `projects/<from>` once it is empty.
+  5. Checks the palace index and the outcome ledger of `<into>`, and reports what it finds without repairing anything.
+  6. Records a manifest (the SHA-256 of every file in both project folders) for the undo, and the files written into `<into>` by something else while it ran (`concurrent_writes`).
+- **Avoid agent saves on this account while the merge runs** (seconds to a minute). The merge detects and reports writes that land during it, see `concurrent_writes`.
+- **Writes that arrive during the merge.**
+  - Merged under the writers' own locks (a write waits and is kept): journal day files, corrections and their ledgers, staged corrections, digests, the palace index.
+  - Files whose writers take no lock: the palace `graph.json`, `behavior-policies.json` and `cwd-allowlist.json`, the state card, room topic and README files, skills and pipeline files. The merge re-reads such a file right before it replaces it. If it changed since the merge read it, the merge recomputes it from the new content (at most 3 times, then that step fails and a re-run resumes it), so the write is not overwritten. A write in the instant between that last check and the rename can still be lost.
+  - At the end the merge lists every file in `projects/<into>` it did not produce itself (`concurrent_writes`, also in the warnings): new files, files changed after the merge wrote them, and files that had changed before the merge combined them with `<from>`. They stay where they are. They are not in the backup.
+- **Never overwrites.** An item that collides and has no merge rule goes to `projects/<into>/_merged-from/<from>/<path>`.
+  - Same journal file name: the other body is appended.
+  - Palace entries: appended only if not already there.
+  - Same correction rule: folded into one record.
+  - Correction id already taken: renamed to the lowest free `-N`.
+  - Two state cards: `--state-card` picks (default: the newer card; a card dated in the future does not count as newer).
+- **Resumable.** If a run fails, run the same command again. It continues the same merge. Every write and move is recorded in the backup folder before and after it happens, so a step that completed is never applied again, even if `<into>` was written to in between. A source file is removed only while it is unchanged; one that changed after it was merged stays in `projects/<from>` and is listed. If `projects/<from>` comes back later (an old agent wrote to it before it saw the alias), `ar doctor` reports `alias_source_reappeared` and the same command sweeps it in.
+- **Undo.** `merge-undo` restores the store exactly only when both project folders still hold exactly the files and bytes recorded when the merge finished, and every rewritten top-level file is unchanged. Otherwise it refuses and lists what changed. `--force` restores both projects anyway: the current files move into the backup folder and are never deleted, and top-level files stay as they are and are listed.
+  - If the merge recorded `concurrent_writes`, a strict undo refuses (`concurrent_writes`) and names them, because it would drop them. `--force` keeps them: they move into the backup folder with the rest of the live folder and are listed under `not_restored` with their new path.
+  - Undo merges in reverse order. While a later merge that names either project is in place, or did not finish after its backup (it can still resume), `merge-undo` refuses (`later_merge`), even with `--force`, and says to undo that merge first, or to resume it and then undo it.
+  - Undo takes the same writer locks as the merge. If it stops part-way, `merge-log.json` records what it did and how to finish (`merge-undo <merge-id> --force`).
+- **Exit codes.** 0 = done (or dry-run). 2 = refused: invalid slug, missing project, blocked, undo refused, writes during the merge (`concurrent_writes`, strict undo only), a later merge in place, a merge log that was edited (`corrupt_log`), the backup did not verify. With `--json` the error is `{ ok: false, error: { code, message, agent_instruction } }`. 1 = unexpected error. Re-run it; nothing was deleted.
+- Backups are never deleted automatically. Remove `<root>/_merge-backups/<merge-id>/` yourself once you no longer need the undo. On a hosted server the backup counts toward the user's storage quota.
+- **Extra names without a merge.** `ar project alias robotmem agentrecall` makes `robotmem` another name for the existing project `agentrecall`; nothing is moved. Agents that name `robotmem` read and write `agentrecall`, and `session_start` tells them the real name once.
+  - Refused when `<name>` is itself a project (merge it instead), when `<target>` is not a project, when `<name>` already points somewhere else, and for invalid or reserved names. Adding the same alias again changes nothing. An alias of an alias is stored as its final project.
+  - `ar project unalias <name>` removes an alias. An alias left by a merge needs `--force`: without it the old name would become a separate project again; to reverse a merge use `merge-undo`. Only an alias whose `merge_id` is `null` (or missing) in `project-aliases.json` counts as manual; any other value, even one that is not a valid merge id, counts as left by a merge.
+  - `ar project aliases` lists manual aliases and the ones left by merges separately (`--json`: `kind: "manual" | "merge"`).
+
+---
+
 ## Memory Architecture
 
 Three layers — each adds depth, loaded on demand:

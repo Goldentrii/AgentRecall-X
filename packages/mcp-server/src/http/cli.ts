@@ -19,6 +19,11 @@
  *   agent-recall-server corrections list --uid <uid> [--limit 20] [--data DIR]
  *   agent-recall-server corrections approve <id> --uid <uid> [--project main | --scope user] [--data DIR]
  *   agent-recall-server corrections reject  <id> --uid <uid> [--project main | --scope user] [--data DIR]
+ *   agent-recall-server project merge <uid> <from> <into> [--apply] [--state-card newer|from|into] [--json] [--data DIR]
+ *   agent-recall-server project merge-undo <uid> <merge-id> [--force] [--json] [--data DIR]
+ *   agent-recall-server project alias <uid> <name> <target> [--json] [--data DIR]
+ *   agent-recall-server project unalias <uid> <name> [--force] [--json] [--data DIR]
+ *   agent-recall-server project aliases <uid> [--json] [--data DIR]
  *
  * OAuth (optional): serve [--public-url URL], plus GitHub and/or Google client env vars
  * AR_PUBLIC_URL + AR_OAUTH_{GITHUB,GOOGLE}_CLIENT_ID/_SECRET; see docs/hosted-server.md.
@@ -28,7 +33,11 @@
  * can never silently write tenants into the operator's home).
  */
 import * as path from "node:path";
-import { VERSION, flushAllBookkeeping, listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT } from "agent-recall-core";
+import {
+  VERSION, flushAllBookkeeping, listPendingCorrections, confirmPendingCorrection, resolvePendingCorrection, readStagedProposal, USER_SCOPE_PROJECT,
+  planProjectMerge, applyProjectMerge, undoProjectMerge, listProjectMerges, readProjectAliases, formatProjectMergePlan, ProjectMergeError,
+  createProjectAlias, removeManualProjectAlias,
+} from "agent-recall-core";
 import * as fs from "node:fs";
 import { tenantRoot, tenantProjects, tenantHasUserScope, asOwner, PROJECT_RE, HOSTED_DEFAULT_PROJECT } from "./tenant-paths.js";
 import { startHttpServer, DEFAULT_QUOTA_BYTES, DEFAULT_RATE_PER_MIN, formatMb } from "./serve.js";
@@ -62,6 +71,18 @@ Usage:
   agent-recall-server corrections list --uid <uid> [--limit 20] [--data DIR]
   agent-recall-server corrections approve <id> --uid <uid> [--project main | --scope user] [--data DIR]
   agent-recall-server corrections reject <id> --uid <uid> [--project main | --scope user] [--data DIR]
+  agent-recall-server project merge <uid> <from> <into> [--apply] [--state-card newer|from|into] [--json] [--data DIR]
+  agent-recall-server project merge-undo <uid> <merge-id> [--force] [--json] [--data DIR]
+  agent-recall-server project alias <uid> <name> <target> [--json] [--data DIR]
+  agent-recall-server project unalias <uid> <name> [--force] [--json] [--data DIR]
+  agent-recall-server project aliases <uid> [--json] [--data DIR]
+
+Project merge (owner-only, one user's memory): folds project <from> into <into> and leaves the alias
+<from> -> <into> so agents naming the old project land in the new one. DRY-RUN unless --apply; the
+apply first takes a verified full backup inside that user's memory (_merge-backups/<merge-id>/, never
+exported, never deleted). Download the user's memory tar first. Undo with merge-undo; exit 2 = refused.
+project alias makes <name> another name for an existing project without merging (refused if <name> is a
+project: merge it instead); unalias removes one (an alias left by a merge needs --force).
 
 Corrections: agents can only PROPOSE an always-follow rule. It becomes active when the owner
 approves it here. 'corrections list' counts what is waiting per user; with --uid it prints that
@@ -496,6 +517,101 @@ async function main(argv: string[]): Promise<void> {
     const now = Date.now();
     const rows = readSnapshots(dir, Number(daysArg), now);
     process.stdout.write(args.includes("--json") ? JSON.stringify({ generated_at: new Date(now).toISOString(), days: rows }, null, 2) + "\n" : formatStats(rows, now));
+    return;
+  }
+
+  if (cmd === "project") {
+    // Exits are set through process.exitCode only (never an immediate exit): a large plan written to a pipe would be cut off.
+    class ProjectCliExit { readonly code: number; constructor(code: number) { this.code = code; } }
+    // Booleans first, so positionals() never takes a positional for a boolean flag's value.
+    const all = [...rest];
+    const json = all.includes("--json");
+    const apply = all.includes("--apply");
+    const force = all.includes("--force");
+    const args = all.filter((a) => a !== "--json" && a !== "--apply" && a !== "--force");
+    const refuse = (code: string, message: string, instruction: string): never => {
+      if (json) process.stdout.write(JSON.stringify({ ok: false, error: { code, message, agent_instruction: instruction } }, null, 2) + "\n");
+      else process.stderr.write(`error: ${printable(message, 2000)}\nagent_instruction: ${printable(instruction, 2000)}\n`);
+      throw new ProjectCliExit(2);
+    };
+    /** Every text line goes through printable(): plan paths are file names, i.e. content-derived. */
+    const print = (data: unknown, text: string): void => {
+      process.stdout.write((json ? JSON.stringify(data, null, 2) : text.split("\n").map((l) => printable(l, 2000)).join("\n")) + "\n");
+    };
+    const run = async (): Promise<number> => {
+      const dir = dataDir(args);
+      const pos = positionals(args);
+      const stateCard = flag(args, "--state-card");
+      const uid = pos[0];
+      if (sub !== "merge" && sub !== "merge-undo" && sub !== "alias" && sub !== "unalias" && sub !== "aliases") {
+        refuse("usage", `unknown subcommand "${printable(String(sub ?? ""), 40)}"`, "use project merge|merge-undo|alias|unalias|aliases (see --help).");
+      }
+      if (uid === undefined || !UID_RE.test(uid)) refuse("invalid_uid", `"${printable(String(uid ?? ""), 80)}" is not a valid uid`, "pass the user's uid first (token list shows them).");
+      if (!tenantUids(dir).includes(uid)) refuse("unknown_uid", `no user ${uid} in ${dir}`, "check the uid (token list) and --data.");
+      if (stateCard !== undefined && !["newer", "from", "into"].includes(stateCard)) refuse("invalid_option", "--state-card must be newer, from or into", "pass --state-card newer|from|into.");
+      try {
+        if (sub === "merge") {
+          if (pos.length !== 3) refuse("usage", "usage: project merge <uid> <from> <into> [--apply] [--state-card newer|from|into] [--json]", "pass a uid and two project slugs.");
+          const input = { from: pos[1], into: pos[2], ...(stateCard ? { stateCard: stateCard as "newer" | "from" | "into" } : {}) };
+          if (!apply) {
+            const plan = await asOwner(dir, uid, () => planProjectMerge(input));
+            print({ ok: plan.blockers.length === 0, dry_run: true, uid, plan }, `${formatProjectMergePlan(plan)}\n\n(dry-run — pass --apply to merge; nothing was changed)`);
+            return plan.blockers.length ? 2 : 0;
+          }
+          const result = await asOwner(dir, uid, () => applyProjectMerge(input));
+          print({ ok: true, uid, ...result }, result.status === "nothing-to-do"
+            ? `nothing to do: "${input.from}" is already merged into "${input.into}".`
+            : `merged "${input.from}" into "${input.into}" for ${uid}: merge id ${result.merge_id}; backup ${result.backup_dir}; ` +
+              `${result.from_dir_removed ? "old folder removed" : `old folder kept (${result.leftovers.length} file(s) left)`}; ` +
+              `new ledger divergence: ${result.final_check?.ledger_divergence_new.length ?? 0}. Undo: project merge-undo ${uid} ${result.merge_id}` +
+              (result.concurrent_writes?.length
+                ? `\nwritten while the merge ran (kept, not in the backup; a strict undo refuses, --force keeps them aside): ${result.concurrent_writes.map((c) => `${c.rel} (${c.how})`).join(", ")}`
+                : ""));
+          return 0;
+        }
+        if (sub === "merge-undo") {
+          if (pos.length !== 2) refuse("usage", "usage: project merge-undo <uid> <merge-id> [--force] [--json]", "pass a uid and a merge id (project aliases <uid> lists them).");
+          const result = await asOwner(dir, uid, () => undoProjectMerge({ mergeId: pos[1], force }));
+          print({ ok: true, uid, ...result }, `undone ${result.merge_id} (${result.mode}); restored ${result.restored.join(", ")}` +
+            (result.not_restored.length ? `; not restored: ${result.not_restored.join("; ")}` : ""));
+          return 0;
+        }
+        if (sub === "alias") {
+          if (pos.length !== 3) refuse("usage", "usage: project alias <uid> <name> <target> [--json]", "pass a uid, the new name and an existing project slug.");
+          const res = await asOwner(dir, uid, () => createProjectAlias({ name: pos[1], target: pos[2] }));
+          print({ ok: true, uid, ...res }, res.status === "unchanged" ? `"${res.name}" already points at "${res.target}" for ${uid}; nothing changed.` : `alias added for ${uid}: "${res.name}" -> "${res.target}"`);
+          return 0;
+        }
+        if (sub === "unalias") {
+          if (pos.length !== 2) refuse("usage", "usage: project unalias <uid> <name> [--force] [--json]", "pass a uid and the alias name (project aliases <uid> lists them).");
+          const res = await asOwner(dir, uid, () => removeManualProjectAlias({ name: pos[1], force }));
+          print({ ok: true, uid, ...res }, `alias removed for ${uid}: "${res.name}" no longer points at "${res.target}"`);
+          return 0;
+        }
+        if (pos.length !== 1) refuse("usage", "usage: project aliases <uid> [--json]", "pass a uid.");
+        const out = await asOwner(dir, uid, async () => {
+          const aliases = readProjectAliases().aliases;
+          return { aliases: Object.fromEntries(Object.entries(aliases).map(([k, v]) => [k, { ...v, kind: v.merge_id !== null ? "merge" : "manual" }])), merges: listProjectMerges() };
+        });
+        const lines = Object.entries(out.aliases).map(([k, v]) => `${k} -> ${v.to}${v.merge_id !== null ? `  (merge ${v.merge_id})` : "  (manual)"}`);
+        for (const m of out.merges) lines.push(`merge ${m.merge_id}: ${m.from} -> ${m.into} (${m.status})`);
+        print({ ok: true, uid, ...out }, lines.length ? lines.join("\n") : "no project aliases");
+        return 0;
+      } catch (err) {
+        if (err instanceof ProjectCliExit) throw err;
+        if (err instanceof ProjectMergeError) refuse(err.code, err.message.replace(/ agent_instruction: [\s\S]*$/, ""), err.agent_instruction);
+        const message = (err as Error)?.message ?? String(err);
+        if (json) process.stdout.write(JSON.stringify({ ok: false, error: { code: "error", message, agent_instruction: "re-run the same command: a merge resumes where it stopped; nothing was deleted." } }, null, 2) + "\n");
+        else process.stderr.write(`error: ${printable(message, 2000)}\n`);
+        return 1;
+      }
+    };
+    try {
+      process.exitCode = await run();
+    } catch (err) {
+      if (!(err instanceof ProjectCliExit)) throw err;
+      process.exitCode = err.code;
+    }
     return;
   }
 

@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { getRoot, getLegacyRoot, isTenantScoped } from "../types.js";
 import { normalizeProjectSlug, sanitizeName, PROJECT_SLUG_MAX_BYTES } from "./sanitize.js";
 import { getSessionId } from "./session.js";
+import { resolveProjectAlias } from "./project-aliases.js";
 
 // ---------------------------------------------------------------------------
 // _unclaimed staging namespace (fix5, 2026-09-11 — eval-standard S5 plan #5)
@@ -254,7 +255,19 @@ export function pickProjectDirEntry(sanitized: string, entries: string[], raw?: 
   return null;
 }
 
+/**
+ * The project directory name for `project` under `root`, AFTER following an owner-created project alias
+ * (storage/project-aliases.ts: a merged-away slug lands in the project it was merged into). Defence in depth:
+ * resolveProject already maps explicit slugs; this catches call sites that build a path from a raw slug (deferred
+ * bookkeeping queued under the old name, legacy bypasses). Read-only. project-merge and store-doctor, which must see
+ * the alias SOURCE directory itself, use resolveProjectDirNameRaw / projectSubPathNoAlias.
+ */
 export function resolveProjectDirName(root: string, project: string): string {
+  return resolveProjectDirNameRaw(root, resolveProjectAlias(project, root).slug);
+}
+
+/** resolveProjectDirName without the alias step: the directory this exact name maps to. */
+export function resolveProjectDirNameRaw(root: string, project: string): string {
   const sanitized = sanitizeProject(project);
   try {
     const projectsRoot = path.join(root, "projects");
@@ -402,6 +415,33 @@ export function projectSubPath(project: string, ...segments: string[]): string {
   const resolved = path.join(root, PROJECTS_DIRNAME, safe, ...segments);
   assertInsideRoot(resolved, root, project);
   return resolved;
+}
+
+/**
+ * projectSubPath WITHOUT following a project alias — for project-merge (which empties the alias source directory
+ * after the alias exists) and store-doctor (which reports an alias source directory that reappeared). Sentinels are
+ * refused: they never have a project directory. Same EXISTING-DIR reuse rule and root jail as projectSubPath.
+ */
+export function projectSubPathNoAlias(project: string, ...segments: string[]): string {
+  if (isUnclaimedProject(project) || isUserScopeProject(project)) {
+    throw new Error(`projectSubPathNoAlias: "${project}" is a sentinel, not a project`);
+  }
+  const root = getRoot();
+  const safe = resolveProjectDirNameRaw(root, project);
+  const base = path.join(root, PROJECTS_DIRNAME, safe);
+  const resolved = path.join(base, ...segments);
+  assertInsideRoot(base, path.join(root, PROJECTS_DIRNAME), project);
+  assertInsideRoot(resolved, root, project);
+  return resolved;
+}
+
+/** Does `project` (no alias followed) have a directory under projects/? Never throws. */
+export function rawProjectDirExists(project: string): boolean {
+  try {
+    return fs.statSync(projectSubPathNoAlias(project)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /**

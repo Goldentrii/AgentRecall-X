@@ -72,6 +72,7 @@ export const MANIFEST = [
   { channel: "cli_subcommand", id: "cold-start", status: "fenced", file: "packages/cli/src/index.ts" },
   { channel: "cli_subcommand", id: "archive", status: "fenced", file: "packages/cli/src/index.ts" },
   { channel: "cli_subcommand", id: "rollup", status: "fenced", file: "packages/cli/src/index.ts" },
+  { channel: "cli_subcommand", id: "project", status: "allowlisted", reason: "project merge/merge-undo/aliases print an operation plan (store-relative file paths, op kinds, slugs, correction/pending ids, counts, warnings naming those paths and ids) and the alias table. No file BODY is printed, but file names and ids ARE content-derived (a journal file name carries a theme word, a correction id is derived from its rule text), so they are stored text read back: every text line is printed through printableLine() in packages/cli/src/index.ts (terminal-control, invisible and non-printing characters escaped, length capped) — the same rule as the operator CLI's printable(). Not fenced: these are paths for the owner to act on, not memory an agent loads as context." },
   { channel: "cli_subcommand", id: "projects", status: "allowlisted", reason: "slugs + last-entry dates + counts — structural metadata, no prose fields anywhere in JournalProjectsResult." },
   { channel: "cli_subcommand", id: "status", status: "fenced", file: "packages/cli/src/index.ts" },
   { channel: "cli_subcommand", id: "palace", status: "fenced", file: "packages/cli/src/index.ts" },
@@ -134,6 +135,11 @@ export const MANIFEST = [
   // ── CLI sub-actions (best-effort second level, text-window heuristic —
   // see fence-ast.mjs's extractSubActions header comment for the documented
   // approximation this represents) ────────────────────────────────────────
+  { channel: "cli_subaction", id: "project.merge", status: "allowlisted", reason: "operation plan / merge result: store-relative paths, op kinds, slugs, correction and pending ids, counts, merge id, backup path, paths written during the merge (concurrent_writes). No file body is printed; file names and ids are content-derived and are printed through printableLine() (see cli_subcommand project)." },
+  { channel: "cli_subaction", id: "project.merge-undo", status: "allowlisted", reason: "undo report: merge id, mode, restored/not-restored paths (content-derived file names, printed through printableLine()), backup path; no file body." },
+  { channel: "cli_subaction", id: "project.alias", status: "allowlisted", reason: "confirmation of a manual alias: the two slugs the caller passed (validated against the slug grammar before use) and a status word — no stored text." },
+  { channel: "cli_subaction", id: "project.unalias", status: "allowlisted", reason: "confirmation of a removed alias: the slug passed, its target slug and the merge id that created it, if any — validated slugs and ids, no stored prose." },
+  { channel: "cli_subaction", id: "project.aliases", status: "allowlisted", reason: "alias table (slugs, merge ids (a malformed one is shown as 'unknown', never echoed), ISO dates, manual/merge kind) and merge list — structural metadata only; slugs are validated on read." },
   { channel: "cli_subaction", id: "embeddings.setup", status: "allowlisted", reason: "fix7: runtime-install + model-download progress, paths, dims, and template next-step strings only — the verification probe embeds a hardcoded literal, never store content." },
   { channel: "cli_subaction", id: "embeddings.rebuild", status: "allowlisted", reason: "fix7: build report only (model id, chunk/vector counts, prune/reuse counts, durations, index path) — chunk TEXT never leaves core and is not printed." },
   { channel: "cli_subaction", id: "embeddings.status", status: "allowlisted", reason: "fix7: flag state, model id/dim, runtime/model presence booleans, index path/count/bytes/built-at — structural metadata, no prose fields." },

@@ -90,6 +90,7 @@ export {
   renderAwareness,
   readAwarenessArchive,
   writeAwarenessArchive,
+  mutateAwarenessArchive,
   resurrectFromArchive,
   isRepresentedInAwareness,
   findAwarenessTwin,
@@ -197,7 +198,13 @@ export type { Tier } from "./storage/classification.js";
 // `path.join(root, "projects", …)` sites can route through the ONE sanctioned
 // project-path builder (case-fold reuse + path-escape guard + staging-sentinel
 // routing) instead of hand-rolling the literal join.
-export { journalDir, journalDirs, palaceDir, roomDir, sanitizeSlug, sanitizeProject, archiveRawDir, pickProjectDirEntry, projectSubPath } from "./storage/paths.js";
+export { journalDir, journalDirs, palaceDir, roomDir, sanitizeSlug, sanitizeProject, archiveRawDir, pickProjectDirEntry, projectSubPath, projectSubPathNoAlias, rawProjectDirExists, resolveProjectDirNameRaw } from "./storage/paths.js";
+// Project slug aliases (owner-created by `ar project merge`; see storage/project-aliases.ts).
+export {
+  PROJECT_ALIASES_FILE, PROJECT_ALIASES_LOCK, PROJECT_ALIAS_CACHE_TTL_MS, PROJECT_ALIAS_MAX_DEPTH, PROJECT_ALIAS_CACHE_MAX, projectAliasCacheSize,
+  isAliasableSlug, readProjectAliases, resetProjectAliasCache, resolveProjectAlias, aliasSourcesOf, setProjectAlias, removeProjectAlias,
+} from "./storage/project-aliases.js";
+export type { ProjectAliasEntry, ProjectAliasFile, ProjectAliasResolution } from "./storage/project-aliases.js";
 // B1 (2026-11-27): THE project-slug grammar — hosted (tenant paths, import, trial) imports these; never copy the regex.
 export { PROJECT_SLUG_RE, PROJECT_SLUG_MAX_BYTES, PROJECT_SLUG_DESCRIPTION, normalizeProjectSlug } from "./storage/sanitize.js";
 export { ensureDir, todayISO, readJsonSafe, writeJsonAtomic, decodeTextFile, readTextFileTolerant } from "./storage/fs-utils.js";
@@ -1267,3 +1274,12 @@ export type { EffectKey, EffectKeyOptions, EffectRow, EffectStrength } from "./s
 export { shellWords } from "./storage/shell-words.js";
 export { readLineageAt, leaseDirForGuard, confirmTentativeClaim, claimDecision, isOwnClaimant, sameHostProcess } from "./storage/lease-core.js";
 export type { ClaimDecision, ClaimDecisionInput, ClaimantIdentity, ClaimGrant, OwnRow } from "./storage/lease-core.js";
+// Project merge (owner-only; dry-run by default) — tools-logic/project-merge.ts
+export {
+  planProjectMerge, applyProjectMerge, undoProjectMerge, listProjectMerges, formatProjectMergePlan, palaceEntryBlocks,
+  ProjectMergeError, MERGE_BACKUP_DIRNAME, MERGED_FROM_DIRNAME, MERGE_ID_RE, MERGE_PHASES, createProjectAlias, removeManualProjectAlias,
+} from "./tools-logic/project-merge.js";
+export type {
+  ProjectMergePlan, ProjectMergeResult, ConcurrentWrite, UndoProjectMergeResult, ProjectMergeSummary, MergeOp, MergeOpKind, MergePhase,
+  MergeFinalCheck, StateCardChoice, ProjectMergeInput, ApplyProjectMergeInput, MergeFaultHook, ProjectAliasChange,
+} from "./tools-logic/project-merge.js";

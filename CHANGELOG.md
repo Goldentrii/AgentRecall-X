@@ -6,6 +6,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Merge one project into another, and keep the old name working (`ar project merge`).**
+  - `ar project merge <from> <into>` prints what it would do and changes nothing. Add `--apply` to merge. Every operation is listed: move, append, merge, rewrite, rebuild, keep-aside, skip. So are collisions, renamed correction ids, anything that blocks the merge, and the size of the backup (bytes and file count; on a hosted server it counts toward the user's storage quota). File names are printed with control and invisible characters escaped.
+  - `--apply` first copies both projects and every top-level file it will rewrite to `<root>/_merge-backups/<merge-id>/`, and checks the copy byte for byte (one retry; a second mismatch deletes that copy and stops with nothing changed). Then it writes the alias `<from>` → `<into>`, waits two alias-cache periods, and merges in phases (journal, palace, corrections, pending, state card, digest, other files, top-level files, index rebuilds). Each phase holds the locks the normal writers of those files take, so a write that arrives during the merge waits instead of being lost. Files whose writers take no lock (palace `graph.json`, `behavior-policies.json`, `cwd-allowlist.json`, the state card, room topic files, skills, pipeline) are re-checked right before they are replaced: if one changed since the merge read it, the merge recomputes it from the new content (3 tries, then the step fails and a re-run resumes it), so the write is kept; only a write in the instant between that check and the rename can be lost.
+  - Writes that land in the target while the merge runs (an agent saving through the alias) are detected: at the end every file in `projects/<into>` the merge did not produce is listed as `concurrent_writes` (in the result, the warnings, the text output and `merge-log.json`). They stay where they are; they are not in the backup.
+  - Nothing is overwritten. An item that collides and has no merge rule goes to `projects/<into>/_merged-from/<from>/<path>`.
+  - Specific rules:
+    - a journal file with the same name gets the other body appended, under a provenance line;
+    - palace entries are appended only when not already present;
+    - a correction with the same rule is folded into the existing one (counters summed, outcome ledger mapped, so the merge adds no ledger divergence);
+    - a correction or staged row whose id is taken gets the lowest free `-N`;
+    - with two state cards, the newer one wins (`--state-card newer|from|into`);
+    - the top-level files are updated: insights index, awareness, recency index, habits (including correction cites through the id map).
+  - A failed phase is logged in `merge-log.json` before the error is raised. Re-running the same command resumes the merge. Every write and move is recorded before and after it happens (`ops-done.jsonl` in the backup folder), so a step that completed is never applied again, even when the target was written to in between; a source file is removed only while it is unchanged, otherwise it stays and is listed. If `projects/<from>` comes back later, `ar doctor` reports `alias_source_reappeared` and a re-run sweeps it in.
+  - `ar project merge-undo <merge-id>` restores both projects byte for byte only when both project folders still hold exactly the files recorded when the merge finished (names and SHA-256) and the rewritten top-level files are unchanged; otherwise it refuses and lists what changed. With `--force` it restores them anyway: the current files move into the backup folder and are never deleted, and top-level files are left as they are and listed. If the merge recorded `concurrent_writes`, a strict undo refuses and names them (it would drop them); `--force` keeps them in the backup folder and lists their new path. Undo goes in reverse order: while a later merge of either project is in place, or stopped after its backup and can still resume, it refuses, even with `--force`. A `merge-log.json` that was edited is refused before anything moves. `ar project aliases` lists aliases and merges.
+  - Hosted operators run the same commands as `agent-recall-server project merge|merge-undo|alias|unalias|aliases <uid> ...` inside one user's memory.
+- **Extra project names without a merge (`ar project alias <name> <target>`, `ar project unalias <name>`).** Points a name at an existing project (for example `robotmem` → `agentrecall`) without moving anything; `session_start` tells an agent that names it the real project once. Refused when the name is itself a project (merge it instead), the target is not a project, or the name already points elsewhere; adding it again is a no-op. Removing an alias left by a merge needs `--force`; only `merge_id: null` counts as manual, any other value (even a malformed one) as left by a merge. `ar project aliases` lists manual and merge-created aliases separately.
+- **Project aliases (`<root>/project-aliases.json`).** Every reader follows them:
+  - an explicitly named project, at the slug level;
+  - project paths, at the directory level;
+  - hosted routing by last project and by recency;
+  - the hosted activity records (mapped on read, never rewritten).
+
+  `session_start` adds one line when the caller named an old project. The file is read defensively: an entry with an invalid slug is ignored, and a cycle, or a chain longer than 8, resolves to the name as given.
+
+### Changed
+
+- **Memory archive (download and import).** The download leaves out `_merge-backups/`. The import accepts `project-aliases.json`, but keeps an alias only when its source is not a project in the resulting memory and its target is one; dropped aliases are listed on the result page. A kept-aside file is judged by its path inside the old project (digests and raw transcripts stay out, corrections count as always-follow rules); a path with a second `_merged-from` level is refused.
+- **Memory import: path gates ignore letter case.** On a case-insensitive file system `Digest/` is the same folder as `digest/`, so the import now refuses or gates every case variant exactly like the lower-case name: digests, raw transcripts (`journal/archive/raw/`), kept-aside folders (`_merged-from/`), the always-follow rule paths (`corrections/`, `personal/`, `palace/behavior-policies.json`, which need the rules opt-in), and secret folders such as `gh/`. An archive folder whose name only differs in case from one of these (for example `projects/<p>/Digest/` or `projects/<p>/Corrections/`), imported as an ordinary folder until now, is now refused or put behind the opt-in. Paths are stored exactly as written; the allowlists (`projects/`, `user/`, the top-level files) still match exact names only. The download leaves out the merge-backup folder in any letter case.
+
 ## [3.6.4] — 2026-12-14
 
 Agents on hosts without hooks load memory in every session; one project's saves no longer push out other projects' lessons. All four packages 3.6.4 in lockstep.

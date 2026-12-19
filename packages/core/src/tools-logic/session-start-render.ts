@@ -152,11 +152,18 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
   // ── Routing (hosted, v3.6 Wave 3) — one line, only when evidence (not the caller) picked the project ─
   // Rank 0: tiny, and it tells the agent which project to pass on its later calls.
   const rb = result.routed_by;
-  add("routing", 0, rb && rb !== "explicit" && rb !== "default"
+  const routing: string[] = rb && rb !== "explicit" && rb !== "default"
     ? [rb === "none"
         ? "Project: not routed (routed_by: none) — writes without a project are staged in _unclaimed."
         : `Project: ${result.project} (routed_by: ${rb}) — pass project "${result.project}" on later calls.`]
-    : []);
+    : [];
+  // An explicitly named project that the owner merged into another one (project alias): one line, never dropped.
+  if (result.project_alias_of) {
+    routing.push(result.project_alias_kind === "manual"
+      ? `Project "${result.project_alias_of}" is another name for "${result.project}" (an alias set by the owner) — pass project "${result.project}" on later calls.`
+      : `Project "${result.project_alias_of}" is now "${result.project}" (merged by the owner) — pass project "${result.project}" on later calls.`);
+  }
+  add("routing", 0, routing);
 
   // ── Behaviour policies (both modes: always-follow rules the owner registered) ─
   const rules: string[] = [];

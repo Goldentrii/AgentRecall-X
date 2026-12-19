@@ -11,6 +11,7 @@
  */
 
 import { resolveProject, slugForDetectedName, routeTenantProject, type RoutedBy } from "../storage/project.js";
+import { resolveProjectAlias, readProjectAliases } from "../storage/project-aliases.js";
 import { buildPortfolio, type PortfolioEntry } from "./portfolio.js";
 import { resetOwnedFiles, getSessionId, claimSessionStartOnce } from "../storage/session.js";
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
@@ -653,6 +654,14 @@ export interface SessionStartResult {
    */
   routed_by?: RoutedBy;
   /**
+   * Set only when the caller NAMED a project that is an owner-created alias (a project merged into this one, see
+   * storage/project-aliases.ts): the old name the caller passed. The text output carries one line telling the agent to
+   * use `project` from now on. Absent otherwise, so existing payloads are unchanged.
+   */
+  project_alias_of?: string;
+  /** With project_alias_of: "merge" when the alias was left by `ar project merge`, "manual" for `ar project alias`. */
+  project_alias_kind?: "merge" | "manual";
+  /**
    * v3.6 Wave 3 — Portfolio panorama: up to 6 active projects (`slug, goal, next, blockers, age_days, current`)
    * from the store's state cards and recency index. Present only when the caller did not name a project
    * (absent/"auto") and at least two projects are active, or whenever routing found no project (routed_by "none").
@@ -690,6 +699,18 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   const slug = route ? route.slug : await resolveProject(input.project);
   // Hosted: named means the router took it as an explicit choice ("AUTO" or "  " fold to auto there).
   const projectNamed = route ? route.routed_by === "explicit" : Boolean(input.project && input.project !== "auto");
+  // An explicitly named project reached through an owner-created alias: say so (read-only lookup, nothing written).
+  let projectAliasOf: string | undefined;
+  let projectAliasKind: "merge" | "manual" | undefined;
+  if (projectNamed && typeof input.project === "string") {
+    const named = isTenantScoped() ? input.project.trim().toLowerCase() : input.project;
+    const a = resolveProjectAlias(named);
+    if (a.via !== undefined && a.slug === slug) {
+      projectAliasOf = a.via;
+      const table = readProjectAliases().aliases;
+      projectAliasKind = Object.prototype.hasOwnProperty.call(table, a.via) && table[a.via].merge_id === null ? "manual" : "merge";
+    }
+  }
   // Cards v2 (G6): "cards" skips every read below that is not Owner / HARD RULES / State; side effects run in both modes.
   const mode: SessionStartMode = input.mode ?? "full";
   const full = mode === "full";
@@ -1741,6 +1762,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     ...(sessionRef !== undefined ? { session_ref: sessionRef } : {}),
     // v3.6 Wave 3 (absent-when-unset: no keys locally, no portfolio for an explicit project).
     ...(route ? { routed_by: route.routed_by } : {}),
+    ...(projectAliasOf !== undefined ? { project_alias_of: projectAliasOf, project_alias_kind: projectAliasKind ?? "merge" } : {}),
     ...(portfolio ? { portfolio } : {}),
   };
 
