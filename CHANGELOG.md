@@ -6,6 +6,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## Unreleased
+
+### Changed
+
+- **The `session_start` Portfolio tells you how far each project's state card can be trusted, and no project drops out of it.**
+  - Who sees what: with the default `project: "auto"` (and on hosted auto-routing, which is not an explicit choice) the Portfolio is the full multi-line section as before: one line per active project, the current one marked ▶, with goal, next step and blockers. Only an explicitly named project gets the new compact variant (below).
+  - Each project line now says when its state card is old: ` · ⚠ state Nd old` from 7 days (the same threshold as the State section), ` · ⚠ state Nd behind activity` when the latest session was saved 24 hours or more after the card was written (N = whole days of that gap), ` · no state card` when the project has sessions but no card. `Nd` after the slug still means days since the last activity. Sessions dated in the future are ignored. When any line or tail name carries ⚠, one line follows: verify the state card before relying on it. `PortfolioEntry` gains `card_age_days`, `stale`, `behind` and `behind_days`.
+  - Past the 6-project cap, one line names the rest with their activity age and ⚠ where it applies (oldest last, at most 12 names, then `+M`), and the header counts every active project. New optional result field `portfolio_more`.
+  - An explicitly named `session_start` used to drop the section entirely; it now gets one compact line, `🗂  Other projects (N): [slug] Nd · [slug] Nd ⚠ · …`, listing the other active projects only (the named one's own state card is already shown), at most 400 bytes. It appears when at least one other project is active. New optional result field `portfolio_compact`.
+  - When two active slugs look like one project under two names (`agentrecall` / `agentrecall-x`, `akada` / `akada-web`, `agent-recall` / `agentrecall`; not `site` / `sitemap` or `novada` / `novada-proxy`), a line says so and asks the agent to read both before trusting either state (at most 2 such lines; in the compact variant they are the first thing dropped to stay within 400 bytes). New optional result field `portfolio_split_slugs`; the rule is exported as `looksLikeOneProject`.
+  - `buildPortfolio` keeps its signature; `buildPortfolioView` returns the shown entries, the overflow and the split pairs. Equal activity times are ordered by plain code-unit order. `STATE_CARD_STALE_DAYS` is exported from core. `lite` and `resume` modes are unchanged, and `session_start` still leaves the store byte-identical.
+
+---
+
 ## [3.6.4] — 2026-12-14
 
 Agents on hosts without hooks load memory in every session; one project's saves no longer push out other projects' lessons. All four packages 3.6.4 in lockstep.

@@ -131,6 +131,28 @@ describe("local stdio server", () => {
     await flushAllBookkeeping();
     assert.ok(fs.existsSync(path.join(root, "projects", "brand-new")), "the scaffold arrives with the flush");
   });
+
+  it("a named session_start shows the other projects in one compact line and still changes nothing", async () => {
+    const other = path.join(root, "projects", "ro-other");
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(other, "state-card.md"), `---\nkind: state-card\nupdated: ${new Date().toISOString()}\nsession: s0\n---\n## Goal\nthe other project\n`);
+    await flushAllBookkeeping();
+    const before = snapshot(root);
+    const text = textOf(await h.client.callTool({ name: "session_start", arguments: { project } }));
+    assert.match(text, /^🗂 {2}Other projects \(\d+\): .*\[ro-other\] 0d/m, text);
+    assert.doesNotMatch(text, new RegExp(`\\[${project}\\] \\d+d`), "the named project is not listed among the others");
+    assert.doesNotMatch(text, /Portfolio \(/, "the full panorama is for unnamed calls");
+    assert.deepEqual(snapshot(root), before, "an explicit session_start changed the store");
+  });
+
+  it("an unnamed (auto) session_start shows the full Portfolio and still changes nothing", async () => {
+    // Runs after the test above: ro-other's state card and the seeded project are both active.
+    const before = snapshot(root);
+    const text = textOf(await h.client.callTool({ name: "session_start", arguments: {} }));
+    assert.match(text, /^🗂 {2}Portfolio \(\d+ active projects\):/m, text);
+    assert.match(text, /^ {2}- (▶ )?\[ro-other\] 0d · goal: the other project$/m, text);
+    assert.deepEqual(snapshot(root), before, "an unnamed session_start changed the store");
+  });
 });
 
 describe("deferred allowlist registration", () => {

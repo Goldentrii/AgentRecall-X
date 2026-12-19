@@ -6,12 +6,12 @@
  *
  * Cards v2 (G6): `mode: "cards"` (the agent-facing default at the MCP tool, hook-start and the SDK) loads
  * Owner → HARD RULES (P0 corrections and behaviour policies) → State, plus the one-line pending-review
- * count, and nothing else; `mode: "full"` (this function's own default) is the complete
+ * count and the Portfolio of other active projects, and nothing else; `mode: "full"` (this function's own default) is the complete
  * payload. Side effects run in both modes — see the `full` guards below.
  */
 
 import { resolveProject, slugForDetectedName, routeTenantProject, type RoutedBy } from "../storage/project.js";
-import { buildPortfolio, type PortfolioEntry } from "./portfolio.js";
+import { buildPortfolioView, PORTFOLIO_MAX, type PortfolioEntry, type PortfolioOverflowEntry, type PortfolioView } from "./portfolio.js";
 import { resetOwnedFiles, getSessionId, claimSessionStartOnce } from "../storage/session.js";
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
 import { bookkeep } from "../storage/deferred-bookkeeping.js";
@@ -406,7 +406,7 @@ export interface SessionStartInput {
    */
   sid?: string;
   /**
-   * Cards v2 (G6): "cards" loads Owner → HARD RULES (P0s and behaviour policies) → State plus the pending-review count and nothing else (side effects unchanged);
+   * Cards v2 (G6): "cards" loads Owner → HARD RULES (P0s and behaviour policies) → State plus the pending-review count and the Portfolio, and nothing else (side effects unchanged);
    * "full" is the complete payload. Core defaults to "full"; the MCP tool, hook-start and the SDK pass "cards".
    */
   mode?: SessionStartMode;
@@ -653,11 +653,19 @@ export interface SessionStartResult {
    */
   routed_by?: RoutedBy;
   /**
-   * v3.6 Wave 3 — Portfolio panorama: up to 6 active projects (`slug, goal, next, blockers, age_days, current`)
-   * from the store's state cards and recency index. Present only when the caller did not name a project
-   * (absent/"auto") and at least two projects are active, or whenever routing found no project (routed_by "none").
+   * v3.6 Wave 3 — Portfolio panorama: up to 6 active projects (`slug, goal, next, blockers, age_days, current`,
+   * plus `card_age_days, stale, behind`: how far each state card can be trusted) from the store's state cards and
+   * recency index. Unnamed call (absent/"auto"): present when at least two projects are active, or whenever routing
+   * found no project (routed_by "none"). Named call: the OTHER active projects only (`portfolio_compact` true),
+   * present when at least one is active.
    */
   portfolio?: PortfolioEntry[];
+  /** Active projects past the portfolio cap (slug + activity age), newest first. Absent when none. */
+  portfolio_more?: PortfolioOverflowEntry[];
+  /** Pairs of active slugs that look like one project under two names (≤ 2). Absent when none. */
+  portfolio_split_slugs?: Array<[string, string]>;
+  /** True when the caller named a project: `portfolio` excludes it and renders as one compact line. */
+  portfolio_compact?: boolean;
   /**
    * C4 A/B experiment — which arm this session ran.
    *
@@ -1679,13 +1687,23 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     do: sliceAtWord(r.do, SECTION_CHAR_LIMITS.rule_do),
   }));
 
-  // v3.6 Wave 3 — Portfolio panorama (both modes): only when the caller named no project, so an explicit
-  // session_start keeps its exact payload; shown with ≥2 active projects, or with any when routing found none.
+  // v3.6 Wave 3 — Portfolio panorama (cards and full; lite and resume never reach here). Unnamed/auto call: the
+  // full section, shown with ≥2 active projects (counting those past the cap), or with any when routing found
+  // none. Named call: the compact one-line "Other projects" list instead — the named project's own state card
+  // is already above it, so the current project is left out — shown only when another project is active.
   let portfolio: PortfolioEntry[] | undefined;
+  let portfolioView: PortfolioView | undefined;
+  // The current project's card was read above: handed over, so a broken card is read (and warned about) once.
+  const currentCard = stateCard ?? null;
   if (!projectNamed) {
-    const p = buildPortfolio(slug);
-    if (p.length >= 2 || (route?.routed_by === "none" && p.length > 0)) portfolio = p;
+    const v = buildPortfolioView(slug, new Date(), PORTFOLIO_MAX, { currentCard });
+    const total = v.entries.length + v.more.length;
+    if (total >= 2 || (route?.routed_by === "none" && total > 0)) portfolioView = v;
+  } else {
+    const v = buildPortfolioView(slug, new Date(), PORTFOLIO_MAX, { othersOnly: true, currentCard });
+    if (v.entries.length > 0) portfolioView = v;
   }
+  if (portfolioView) portfolio = portfolioView.entries;
   const unrouted = route?.routed_by === "none";
 
   const result: SessionStartResult = {
@@ -1739,9 +1757,12 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     ab_arm: abArm ?? undefined,
     // Hosted derived session (absent-when-unset: no key at all locally).
     ...(sessionRef !== undefined ? { session_ref: sessionRef } : {}),
-    // v3.6 Wave 3 (absent-when-unset: no keys locally, no portfolio for an explicit project).
+    // v3.6 Wave 3 (absent-when-unset: no routed_by locally; no portfolio keys when the section is not shown).
     ...(route ? { routed_by: route.routed_by } : {}),
     ...(portfolio ? { portfolio } : {}),
+    ...(portfolioView && portfolioView.more.length > 0 ? { portfolio_more: portfolioView.more } : {}),
+    ...(portfolioView && portfolioView.split.length > 0 ? { portfolio_split_slugs: portfolioView.split } : {}),
+    ...(portfolioView && projectNamed ? { portfolio_compact: true } : {}),
   };
 
   // C4: fill in the injected_count + payload_tokens in the ledger row now that

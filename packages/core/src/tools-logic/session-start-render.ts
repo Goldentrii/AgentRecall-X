@@ -13,7 +13,7 @@ import { boundRule } from "../storage/corrections.js";
 import { agentCorrectionsStaged, ownerReviewUrl } from "../types.js";
 import { formatOwnerSection } from "../storage/identity-card.js";
 import { formatStateSection } from "../storage/state-card.js";
-import { formatPortfolioSection } from "./portfolio.js";
+import { formatPortfolioSection, formatPortfolioCompact } from "./portfolio.js";
 import { continuityEntryMarker, continuityHeaderText, type SessionStartResult } from "./session-start.js";
 
 export const SESSION_START_MAX_BYTES_DEFAULT = 16_384;
@@ -202,8 +202,10 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
 
   // ── Portfolio (v3.6 Wave 3) — both modes; orientation only, so droppable under the byte cap (rank 5, like
   // continuity), always before any rule: HARD RULES are rank 0 and advisory rules rank 2, and a cut leaves the
-  // visible cut marker, so nothing is dropped silently.
-  const portfolioLines = formatPortfolioSection(result.portfolio ?? [], result.routed_by);
+  // visible cut marker, so nothing is dropped silently. A named call carries the compact one-line variant.
+  const portfolioLines = result.portfolio_compact
+    ? formatPortfolioCompact(result.portfolio ?? [], result.portfolio_more ?? [], result.portfolio_split_slugs ?? [])
+    : formatPortfolioSection(result.portfolio ?? [], result.routed_by, result.portfolio_more ?? [], result.portfolio_split_slugs ?? []);
   add("portfolio", 5, portfolioLines.length > 0 ? ["", ...portfolioLines] : []);
 
   // ── Full-mode sections, in the order formatTerse printed them ───────────
