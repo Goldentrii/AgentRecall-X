@@ -656,8 +656,14 @@ export class ImportSession {
       const r = raw as { created?: unknown; merge_id?: unknown };
       kept[from] = { to, created: typeof r.created === "string" ? r.created.slice(0, 40) : "", merge_id: typeof r.merge_id === "string" ? r.merge_id.slice(0, 40) : null };
     }
-    const fh = await fs.promises.open(file, fs.constants.O_WRONLY | fs.constants.O_TRUNC | NOFOLLOW);
-    try { await fh.writeFile(JSON.stringify({ version: 1, aliases: kept }, null, 2), "utf-8"); } finally { await fh.close(); }
+    // No truncate flag on open: on Windows, libuv turns a truncating open without the create flag into
+    // TRUNCATE_EXISTING without GENERIC_WRITE, which fails with EINVAL. Truncating through the handle works on every
+    // platform (as screenSecrets does).
+    const fh = await fs.promises.open(file, fs.constants.O_WRONLY | NOFOLLOW);
+    try {
+      await fh.truncate(0);
+      await fh.writeFile(JSON.stringify({ version: 1, aliases: kept }, null, 2), "utf-8");
+    } finally { await fh.close(); }
   }
 
   async commit(): Promise<ImportReport> {

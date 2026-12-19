@@ -1820,6 +1820,30 @@ describe("import — project merge artifacts", () => {
     } finally { await env.close(); }
   });
 
+  // The alias filter once reopened the staged table with O_WRONLY|O_TRUNC: fine on Linux, EINVAL on Windows (libuv maps
+  // O_TRUNC without O_CREAT to TRUNCATE_EXISTING without GENERIC_WRITE), so every import carrying project-aliases.json
+  // failed with a 500 there. This guard runs on every platform; the e2e tests above only catch it on a Windows runner.
+  it("no package source opens a file with O_TRUNC but without O_CREAT (EINVAL on Windows)", () => {
+    const pkgs = path.join(here, "..", "..");
+    const offenders = [];
+    for (const pkg of ["core", "mcp-server", "sdk", "cli"]) {
+      (function walk(d) {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) { walk(p); continue; }
+          if (!e.name.endsWith(".ts")) continue;
+          const src = fs.readFileSync(p, "utf8");
+          for (let i = src.indexOf("O_TRUNC"); i >= 0; i = src.indexOf("O_TRUNC", i + 1)) {
+            const start = Math.max(src.lastIndexOf(";", i), src.lastIndexOf("{", i)) + 1;
+            const end = src.indexOf(";", i);
+            if (!src.slice(start, end < 0 ? undefined : end).includes("O_CREAT")) offenders.push(`${path.relative(pkgs, p)} @${i}`);
+          }
+        }
+      })(path.join(pkgs, pkg, "src"));
+    }
+    assert.deepEqual(offenders, [], "use O_WRONLY then FileHandle.truncate(0), or include O_CREAT");
+  });
+
   it("over HTTP, a tool call naming the old slug is recorded and routed under the target (activity + session)", async () => {
     const env = await startEnv();
     try {
