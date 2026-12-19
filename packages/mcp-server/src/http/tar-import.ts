@@ -170,8 +170,27 @@ export type PathVerdict =
 
 export const ROOT_FILES: readonly string[] = [
   "identity-card.md", "awareness.md", "awareness-state.json", "awareness-archive.json",
-  "insights-index.json", "feedback-log.json", "MANIFEST.md",
+  "insights-index.json", "feedback-log.json", "MANIFEST.md", "project-aliases.json",
 ];
+/**
+ * `ar project merge` keeps colliding items of a merged project aside under projects/<into>/_merged-from/<from>/<path>,
+ * where <path> is the item's path inside its old project. Every per-project rule below (rule files, digests, raw
+ * transcripts) is applied to that inner path, so a kept-aside file is judged exactly like the original.
+ */
+export const MERGED_FROM_SEGMENT = "_merged-from";
+/**
+ * Does segment `s` name the gated folder or file `name` (given in lower case)? Every gate that REFUSES a path or puts it
+ * behind the rules opt-in compares this way: on a case-insensitive file system "Digest" or "_Merged-From" is the same
+ * folder as its lower-case form. Allowlists (the projects/ and user/ roots, ROOT_FILES, the user-scope names) stay
+ * exact, so a case variant of an allowed name is refused. The path itself is never changed.
+ */
+const segIs = (s: string | undefined, name: string): boolean => typeof s === "string" && s.toLowerCase() === name;
+const isMergedFromSeg = (s: string | undefined): boolean => segIs(s, MERGED_FROM_SEGMENT);
+/** projects/<slug>/... with a keep-aside prefix removed: projects/<slug>/_merged-from/<from>/<p...> → projects/<slug>/<p...>. */
+function effectiveProjectSegs(segs: readonly string[]): readonly string[] {
+  if (segs[0] === "projects" && isMergedFromSeg(segs[2])) return [segs[0], segs[1], ...segs.slice(4)];
+  return segs;
+}
 export const ALLOWED_EXTENSIONS: readonly string[] = [".md", ".json", ".jsonl", ".txt"];
 
 const MAX_SEGMENT = 255;
@@ -194,11 +213,15 @@ const BAD_CHARS_RE = /[\u0000-\u001f\u007f\\<>:"|?*]/;
  *                                     (records and their ledgers: .json, .jsonl, .md). Every user/ file is a
  *                                     rule file, the ledgers included, so the box decides the whole user scope.
  */
-export function isRuleFile(segs: readonly string[]): boolean {
-  if (segs[0] === "user") return true;
-  if (segs.length === 1) return segs[0] === "identity-card.md";
+export function isRuleFile(segsIn: readonly string[]): boolean {
+  const segs = effectiveProjectSegs(segsIn);
+  // Case-insensitive (segIs): a gate never gets weaker for a case variant. user/ and identity-card.md are also
+  // allowlisted exactly in classifyPath, so their variants never get this far there.
+  if (segIs(segs[0], "user")) return true;
+  if (segs.length === 1) return segIs(segs[0], "identity-card.md");
   if (segs[0] !== "projects") return false;
-  return segs[2] === "corrections" || segs[2] === "personal" || (segs[2] === "palace" && segs.length === 4 && segs[3] === "behavior-policies.json");
+  return segIs(segs[2], "corrections") || segIs(segs[2], "personal")
+    || (segIs(segs[2], "palace") && segs.length === 4 && segIs(segs[3], "behavior-policies.json"));
 }
 
 /** The user-scope directories an import may pass through, and nothing under user/ beyond them. */
@@ -280,12 +303,19 @@ export function classifyPath(raw: string, isDir: boolean, wrapper: string | unde
   if (segs[0] === "user") return out(isUserFile(segs));
   if (segs.length === 1) return out(ROOT_FILES.includes(segs[0]));
   if (segs[0] !== "projects" || segs.length < 3 || !PROJECT_RE.test(segs[1])) return out(false);
-  if (segs[2] === "digest") return out(false); // digests carry ids that are joined into paths when read: never imported
-  if (segs[2] === "journal" && segs[3] === "archive" && segs[4] === "raw") return out(false); // raw transcripts stay local
+  // A kept-aside file (projects/<slug>/_merged-from/<from>/<inner>) needs a slug-shaped <from> and an inner path,
+  // and is judged on that inner path below.
+  if (isMergedFromSeg(segs[2]) && (segs.length < 5 || !PROJECT_RE.test(segs[3]))) return out(false);
+  const eff = effectiveProjectSegs(segs);
+  // Exactly ONE keep-aside prefix is stripped. A nested one (…/_merged-from/a/_merged-from/b/…) would hide the inner
+  // path from the digest, raw-transcript and rule-file gates below: refused (a merge never produces it).
+  if (eff.some(isMergedFromSeg)) return out(false);
+  if (segIs(eff[2], "digest")) return out(false); // digests carry ids that are joined into paths when read: never imported
+  if (segIs(eff[2], "journal") && segIs(eff[3], "archive") && segIs(eff[4], "raw")) return out(false); // raw transcripts stay local
   const leaf = segs[segs.length - 1];
   const dot = leaf.lastIndexOf(".");
   if (!(dot > 0 && ALLOWED_EXTENSIONS.includes(leaf.slice(dot).toLowerCase()))) return out(false);
   // Below the project folder only: a project SLUG is a name the user chose, not a file of secrets.
-  if (isSecretMemoryPath(segs.slice(2))) return { ok: false, why: "secret" };
+  if (isSecretMemoryPath(segs.slice(2)) || isSecretMemoryPath(eff.slice(2))) return { ok: false, why: "secret" };
   return out(true);
 }

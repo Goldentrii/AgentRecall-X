@@ -330,7 +330,8 @@ export function isSecretMemoryPath(segsBelowProject: readonly string[]): boolean
   if (segsBelowProject.length === 0) return false;
   const folders = segsBelowProject.slice(0, -1);
   const leaf = segsBelowProject[segsBelowProject.length - 1];
-  if (folders.some((f) => SECRET_PARENT_DIRS.has(f) || SECRET_FOLDER_WORDS.some((w) => f.toLowerCase().includes(w)))) return true;
+  // Case-insensitive like the other two checks: "GH/" is the same folder as "gh/" on a case-insensitive file system.
+  if (folders.some((f) => SECRET_PARENT_DIRS.has(f.toLowerCase()) || SECRET_FOLDER_WORDS.some((w) => f.toLowerCase().includes(w)))) return true;
   return SECRET_FILE_PREFIX_RE.test(leaf);
 }
 

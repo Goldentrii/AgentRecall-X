@@ -267,6 +267,19 @@ export async function writeAwarenessArchive(archive: Insight[]): Promise<void> {
   await withLock(AWARENESS_STATE_LOCK, () => writeAwarenessArchiveUnlocked(archive));
 }
 
+/**
+ * Locked read-modify-write of awareness-archive.json (project-merge rewrites `source_project`). `fn` returns the new
+ * archive, or null to write nothing. Returns whether it wrote. Same lock as the state file (never nest it).
+ */
+export async function mutateAwarenessArchive(fn: (archive: Insight[]) => Insight[] | null): Promise<boolean> {
+  return withLock(AWARENESS_STATE_LOCK, () => {
+    const next = fn(readAwarenessArchive());
+    if (next === null) return false;
+    writeAwarenessArchiveUnlocked(next);
+    return true;
+  });
+}
+
 /** A lesson named in a save report: its title and owning project. */
 export interface LessonRef {
   title: string;

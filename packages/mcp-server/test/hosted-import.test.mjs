@@ -230,6 +230,7 @@ async function startEnv({ quotaBytes, limits, hooks, perHour, clock, maxConcurre
   const trash = path.join(dataDir, "_server", "trash");
   return {
     base, dataDir, mock, logs, tenants, staging, trash,
+    flushActivity: () => server.flushActivity(),
     async user(id) {
       const b = new Browser(base);
       const dash = await signIn(b, mock, { id });
@@ -1737,6 +1738,157 @@ describe("import — lanes together: renames, secret refusals, skipped files, th
       assert.match(r.text, /1 other file was left out/);
       assert.doesNotMatch(r.text, /tokens\.json|SYNTHETIC-RULE-BODY/, "counts only");
       assert.ok(noMemory(env.tenants("gh-403")));
+    } finally { await env.close(); }
+  });
+});
+
+// ---- project merge artifacts (ar project merge) ----------------------------------------------------
+
+describe("import — project merge artifacts", () => {
+  it("download → import keeps the alias table and kept-aside files; the merge backup is neither exported nor imported", async () => {
+    const env = await startEnv();
+    try {
+      const alice = await env.user(501);
+      const a = env.tenants("gh-501");
+      const put = (rel, data) => { fs.mkdirSync(path.dirname(path.join(a, rel)), { recursive: true }); fs.writeFileSync(path.join(a, rel), data); };
+      put("projects/newp/journal/2026-12-01.md", "# merged notes\n");
+      put("projects/newp/_merged-from/oldp/palace/identity.md", "# old identity\n");
+      put("project-aliases.json", JSON.stringify({ version: 1, aliases: { oldp: { to: "newp", created: "2026-12-17T00:00:00Z", merge_id: "20261217T120000Z-0123abcd" } } }));
+      put("_merge-backups/20261217T120000Z-0123abcd/merge-log.json", "{}");
+      put("_merge-backups/20261217T120000Z-0123abcd/projects/oldp/journal/2026-11-01.md", "# backup copy\n");
+      const res = await fetch(env.base + "/connect/download", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: alice.b.cookieFor("/connect"), "sec-fetch-site": "same-origin", connection: "close" }, body: form({ csrf: alice.csrf }) });
+      assert.equal(res.status, 200);
+      const archive = Buffer.from(await res.arrayBuffer());
+      const names = readTar(archive).map((e) => e.name);
+      assert.ok(names.includes("agentrecall-gh-501/project-aliases.json"), names.join("\n"));
+      assert.ok(!names.some((n) => n.includes("_merge-backups")), "the backup is not exported");
+
+      const bob = await env.user(502);
+      const r = await bob.b.upload({ csrf: bob.csrf, mode: "add" }, archive);
+      assert.equal(r.status, 200, r.text);
+      const bRoot = env.tenants("gh-502");
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(bRoot, "project-aliases.json"), "utf8")).aliases.oldp.to, "newp");
+      assert.equal(fs.readFileSync(path.join(bRoot, "projects", "newp", "_merged-from", "oldp", "palace", "identity.md"), "utf8"), "# old identity\n");
+      assert.ok(!fs.existsSync(path.join(bRoot, "_merge-backups")));
+
+      // A forged backup folder in a hand-made archive is refused as "not memory"; the rest imports.
+      const carol = await env.user(503);
+      const r2 = await carol.b.upload({ csrf: carol.csrf, mode: "add" }, tarOf([
+        { name: "_merge-backups/20261217T120000Z-0123abcd/merge-log.json", data: "{}" },
+        { name: "projects/main/journal/ok.md", data: "ok" },
+      ]));
+      assert.equal(r2.status, 200, r2.text);
+      assert.ok(!fs.existsSync(path.join(env.tenants("gh-503"), "_merge-backups")));
+    } finally { await env.close(); }
+  });
+  const putIn = (root, rel, data) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), data); };
+  const aliasesOf = (root) => JSON.parse(fs.readFileSync(path.join(root, "project-aliases.json"), "utf8")).aliases;
+
+  it("S2 add: an imported alias survives only if its source is not a project and its target is", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(601);
+      const t = env.tenants("gh-601");
+      putIn(t, "projects/main/journal/2026-12-01.md", "# the user's main project\n");
+      const r = await u.b.upload({ csrf: u.csrf, mode: "add" }, tarOf([
+        { name: "project-aliases.json", data: JSON.stringify({ version: 1, aliases: { main: { to: "junk" }, oldp: { to: "main" }, ghost: { to: "nowhere" } } }) },
+        { name: "projects/junk/journal/x.md", data: "junk\n" },
+      ]));
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(Object.keys(aliasesOf(t)), ["oldp"], "main → junk would hide an existing project; ghost → nowhere names nothing");
+      assert.equal(aliasesOf(t).oldp.to, "main");
+      assert.match(r.text, /2 project aliases were not imported/);
+      assert.match(r.text, /<code>main<\/code> → <code>junk<\/code>/);
+    } finally { await env.close(); }
+  });
+
+  it("S2 replace: judged against the memory as it is after the replace", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(602);
+      const t = env.tenants("gh-602");
+      putIn(t, "projects/main/journal/2026-12-01.md", "# old main\n");
+      putIn(t, "projects/legacy/journal/2026-12-01.md", "# replaced away\n");
+      const r = await u.b.upload({ csrf: u.csrf, mode: "replace", confirm: "REPLACE" }, tarOf([
+        { name: "project-aliases.json", data: JSON.stringify({ version: 1, aliases: { main: { to: "junk" }, legacy: { to: "main" } } }) },
+        { name: "projects/main/journal/2026-12-02.md", data: "# imported main\n" },
+        { name: "projects/junk/journal/x.md", data: "junk\n" },
+      ]));
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(Object.keys(aliasesOf(t)), ["legacy"], "legacy has no folder after the replace; main does");
+      assert.match(r.text, /1 project alias was not imported/);
+    } finally { await env.close(); }
+  });
+
+  // The alias filter once reopened the staged table with O_WRONLY|O_TRUNC: fine on Linux, EINVAL on Windows (libuv maps
+  // O_TRUNC without O_CREAT to TRUNCATE_EXISTING without GENERIC_WRITE), so every import carrying project-aliases.json
+  // failed with a 500 there. This guard runs on every platform; the e2e tests above only catch it on a Windows runner.
+  it("no package source opens a file with O_TRUNC but without O_CREAT (EINVAL on Windows)", () => {
+    const pkgs = path.join(here, "..", "..");
+    const offenders = [];
+    for (const pkg of ["core", "mcp-server", "sdk", "cli"]) {
+      (function walk(d) {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) { walk(p); continue; }
+          if (!e.name.endsWith(".ts")) continue;
+          const src = fs.readFileSync(p, "utf8");
+          for (let i = src.indexOf("O_TRUNC"); i >= 0; i = src.indexOf("O_TRUNC", i + 1)) {
+            const start = Math.max(src.lastIndexOf(";", i), src.lastIndexOf("{", i)) + 1;
+            const end = src.indexOf(";", i);
+            if (!src.slice(start, end < 0 ? undefined : end).includes("O_CREAT")) offenders.push(`${path.relative(pkgs, p)} @${i}`);
+          }
+        }
+      })(path.join(pkgs, pkg, "src"));
+    }
+    assert.deepEqual(offenders, [], "use O_WRONLY then FileHandle.truncate(0), or include O_CREAT");
+  });
+
+  it("over HTTP, a tool call naming the old slug is recorded and routed under the target (activity + session)", async () => {
+    const env = await startEnv();
+    try {
+      await env.user(603);
+      const tok = await mcpOAuthToken(env.base, env.mock, { id: 603 }, "Alias agent");
+      await tool(env.base, tok, "remember", { content: "seed fact for newp", project: "newp" });
+      const t = env.tenants("gh-603");
+      assert.ok(fs.existsSync(path.join(t, "projects", "newp")));
+      putIn(t, "project-aliases.json", JSON.stringify({ version: 1, aliases: { oldp: { to: "newp", created: "2026-12-17T00:00:00Z", merge_id: null } } }));
+      await new Promise((res) => setTimeout(res, 1100)); // the server's alias cache TTL
+      await tool(env.base, tok, "session_end", { project: "oldp", summary: "ALIASHTTP-SESSION written under the old name", insights: [], trajectory: "next" });
+      assert.ok(!fs.existsSync(path.join(t, "projects", "oldp")), "nothing is created under the old name");
+      const journal = fs.readdirSync(path.join(t, "projects", "newp", "journal")).map((f) => fs.readFileSync(path.join(t, "projects", "newp", "journal", f), "utf8")).join("\n");
+      assert.match(journal, /ALIASHTTP-SESSION/, "the session landed in the target");
+      env.flushActivity();
+      const act = fs.readFileSync(path.join(env.dataDir, "_server", "activity", "gh-603.json"), "utf8");
+      const entries = Object.values(JSON.parse(act).entries);
+      assert.ok(entries.some((e) => e.last_project === "newp"), act);
+      assert.ok(entries.some((e) => e.sessions && Object.keys(e.sessions).includes("newp")), act);
+      assert.ok(!act.includes("oldp"), "the old slug is never recorded");
+      const start = await tool(env.base, tok, "session_start", { project: "auto" });
+      assert.match(start, /newp/, "routed to the target");
+    } finally { await env.close(); }
+  });
+});
+describe("import gates ignore letter case (end to end)", () => {
+  it("a case variant of digest/, journal/archive/raw/, corrections/ or personal/ is refused or gated like its lower-case form; other names keep their case", async () => {
+    const env = await startEnv();
+    try {
+      const u = await env.user(611);
+      const t = env.tenants("gh-611");
+      const r = await u.b.upload({ csrf: u.csrf, mode: "add", rules: undefined }, tarOf([ // the rules box left unticked
+        { name: "projects/newp/notes/base.md", data: "# base\n" },
+        { name: "projects/newp/Notes2/Mixed-Case.md", data: "# kept as written\n" },
+        { name: "projects/newp/Digest/d.md", data: "digest\n" },
+        { name: "projects/newp/Journal/Archive/Raw/x.md", data: "raw transcript\n" },
+        { name: "projects/newp/Corrections/2026-12-01--x.json", data: JSON.stringify({ id: "x", rule: "Always do x", severity: "p0" }) },
+        { name: "projects/newp/Personal/profile.md", data: "# profile\n" },
+      ]));
+      assert.equal(r.status, 200, r.text);
+      const has = (rel) => fs.existsSync(path.join(t, ...rel.split("/")));
+      assert.ok(has("projects/newp/notes/base.md"));
+      assert.ok(has("projects/newp/Notes2/Mixed-Case.md"), "an ordinary folder keeps its case");
+      for (const rel of ["projects/newp/Digest/d.md", "projects/newp/Journal/Archive/Raw/x.md"]) assert.ok(!has(rel), `refused: ${rel}`);
+      for (const rel of ["projects/newp/Corrections/2026-12-01--x.json", "projects/newp/Personal/profile.md"]) assert.ok(!has(rel), `behind the rules opt-in: ${rel}`);
     } finally { await env.close(); }
   });
 });

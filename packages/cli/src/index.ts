@@ -56,6 +56,17 @@ function output(data: unknown): void {
   else process.stdout.write(JSON.stringify(data, null, 2) + "\n");
 }
 
+/**
+ * Content-derived text (file names, ids) made safe to print in a terminal: anything that is not a visible letter,
+ * mark, digit, punctuation, symbol or plain space is shown as an escape (\u{1b}, \u{200b}, ...), so nothing can drive
+ * the terminal or hide in it. Same rule as the operator CLI's printable(). A cut is marked.
+ */
+function printableLine(s: string, max = 2000): string {
+  const shown = s.replace(/[^\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+  const chars = Array.from(shown);
+  return chars.length > max ? `${chars.slice(0, max).join("")}… [+${chars.length - max} more characters not shown]` : shown;
+}
+
 function printHelp(): void {
   output(`ar v${VERSION} — AgentRecall CLI
 
@@ -182,7 +193,7 @@ DIAGNOSTICS:
       "embeddings_enabled": true). Recall NEVER touches the network and degrades to lexical-only when
       the model/index is missing.
   ar mirror [--json]   The Mirror: first-person, citation-backed self-model from your real corrections/insights (personal-tier, local-only; omit --project for the cross-project mirror)
-  ar doctor [--json]   READ-ONLY store integrity check: index drift, stale locks, stalled consolidation seam
+  ar doctor [--json]   READ-ONLY store integrity check: index drift, stale locks, stalled consolidation seam, merged-away project folders that came back (alias_source_reappeared)
   ar repair [--apply] [--json]  Remediate doctor findings (DRY-RUN unless --apply): reindex drift, remove dead locks, login-free drain
   ar hygiene [--json] [--project <slug>] [--baseline-update]
       DETECTION-ONLY store trash audit — junk project dirs, unbounded counter files, recurring-theme
@@ -221,6 +232,24 @@ MULTI-SESSION:
       = the <uuid>.jsonl file name without extension). <transcript-dir> must be inside ~/.claude/projects, or
       inside the directory named by AGENT_RECALL_TRANSCRIPT_ROOT. Read-only; never opens the memory store. Default: text
       table. --json: full report plus a compact "usage" object you can pass to session_end.
+
+PROJECT MERGE (owner-only; renames/merges a project and leaves an alias so the old name keeps working):
+  ar project merge <from> <into> [--apply] [--state-card newer|from|into] [--json]
+      Merge project <from> into <into>. DRY-RUN by default: prints every operation (move, append, merge,
+      rewrite, rebuild, keep-aside, skip), collisions, the correction id map and any blockers; changes nothing.
+      --apply: full verified backup under <root>/_merge-backups/<merge-id>/ first, then alias <from> → <into>,
+      then the merge. Never overwrites: colliding items go to projects/<into>/_merged-from/<from>/.
+      Re-run after a failure (or when projects/<from> reappears) to finish/sweep. Exit 2 = refused.
+  ar project merge-undo <merge-id> [--force] [--json]
+      Restore both projects from the backup. Refused when anything changed since the merge unless --force
+      (then the current files are moved into the backup folder, never deleted; root files stay as they are).
+      Undo the newest merge first: an older one is refused while a later merge of either project is in place.
+  ar project alias <name> <target> [--json]
+      Make <name> another name for the existing project <target> (no merge, nothing moved). Refused when
+      <name> is itself a project (use merge), <target> does not exist, or <name> is already aliased elsewhere.
+  ar project unalias <name> [--force] [--json]
+      Remove an alias. One created by a merge needs --force (the old name becomes a separate project again).
+  ar project aliases [--json]   List aliases (manual ones and merge-created ones) and recorded merges
 
 UNCLAIMED STAGING (failed/zero-confidence resolutions land in _unclaimed/):
   ar claim --list            List staged session cards awaiting claim
@@ -465,6 +494,136 @@ async function main(): Promise<void> {
       // hand-enumeration passes (this command has no direct MCP tool
       // equivalent to have caught it "for parity").
       outputFenced(result);
+      break;
+    }
+    case "project": {
+      // Owner-only project merge / aliases. Every path-reaching argument (slugs, merge id, --state-card) is validated
+      // by core before it reaches a path. Refusals exit 2 (process.exitCode, never process.exit: no finally is skipped).
+      const sub = rest[0];
+      const pRest = rest.slice(1);
+      const json = hasFlag("--json", pRest);
+      const positional = pRest.filter((a, i) => !a.startsWith("--") && pRest[i - 1] !== "--state-card");
+      const emitError = (code: string, message: string, instruction: string, exit: number): void => {
+        if (json) output({ ok: false, error: { code, message, agent_instruction: instruction } });
+        else process.stderr.write(`Error: ${printableLine(message)}\nagent_instruction: ${printableLine(instruction)}\n`);
+        process.exitCode = exit;
+      };
+      // Plan lines carry file names (content-derived): every text line is printed through printableLine().
+      const say = (text: string): void => output(text.split("\n").map((l) => printableLine(l)).join("\n"));
+      try {
+        if (sub === "merge") {
+          if (positional.length !== 2) {
+            emitError("usage", "usage: ar project merge <from> <into> [--apply] [--state-card newer|from|into] [--json]", "pass exactly two project slugs; run `ar projects` to list them.", 2);
+            break;
+          }
+          const [from, into] = positional;
+          const stateCardRaw = getFlag("--state-card", pRest);
+          if (hasFlag("--state-card", pRest) && !["newer", "from", "into"].includes(stateCardRaw ?? "")) {
+            emitError("invalid_option", "--state-card must be newer, from or into.", "pass --state-card newer|from|into.", 2);
+            break;
+          }
+          const stateCard = stateCardRaw as "newer" | "from" | "into" | undefined;
+          if (!hasFlag("--apply", pRest)) {
+            const plan = await core.planProjectMerge({ from, into, ...(stateCard ? { stateCard } : {}) });
+            if (json) output({ ok: plan.blockers.length === 0, dry_run: true, plan });
+            else say(`${core.formatProjectMergePlan(plan)}\n\n(dry-run — pass --apply to merge; nothing was changed)`);
+            if (plan.blockers.length) process.exitCode = 2;
+            break;
+          }
+          const result = await core.applyProjectMerge({ from, into, ...(stateCard ? { stateCard } : {}) });
+          if (json) output({ ok: true, ...result });
+          else if (result.status === "nothing-to-do") say(`nothing to do: "${from}" is already merged into "${into}" (alias in place, no directory left).`);
+          else {
+            const fc = result.final_check;
+            say([
+              core.formatProjectMergePlan(result.plan),
+              "",
+              `merged "${from}" into "${into}" — merge id ${result.merge_id}`,
+              `backup: ${result.backup_dir}`,
+              ...(result.concurrent_writes?.length
+                ? [`written while the merge ran (kept, not in the backup; a strict undo refuses, --force keeps them aside):`, ...result.concurrent_writes.map((c) => `  - ${c.rel} (${c.how})`)]
+                : []),
+              result.from_dir_removed ? `projects/${from} removed (empty).` : `projects/${from} kept — files left in it: ${result.leftovers.join(", ")}`,
+              fc ? `final check: palace index drift ${fc.index_drift.length ? fc.index_drift.join("; ") : "none"}; new ledger divergence ${fc.ledger_divergence_new.length ? fc.ledger_divergence_new.join(", ") : "none"}` +
+                (fc.ledger_divergence_preexisting.length ? ` (pre-existing: ${fc.ledger_divergence_preexisting.join(", ")})` : "") : "",
+              `undo: ar project merge-undo ${result.merge_id}`,
+            ].filter((l) => l !== "").join("\n"));
+          }
+          break;
+        }
+        if (sub === "merge-undo") {
+          if (positional.length !== 1) {
+            emitError("usage", "usage: ar project merge-undo <merge-id> [--force] [--json]", "pass one merge id; `ar project aliases` lists them.", 2);
+            break;
+          }
+          const result = await core.undoProjectMerge({ mergeId: positional[0], force: hasFlag("--force", pRest) });
+          if (json) output({ ok: true, ...result });
+          else {
+            say([
+              `undone merge ${result.merge_id} (${result.mode})`,
+              `restored: ${result.restored.join(", ")}`,
+              ...(result.not_restored.length ? ["not restored:", ...result.not_restored.map((n) => `  - ${n}`)] : []),
+              `files present before the undo were moved to: ${result.displaced_to}`,
+            ].join("\n"));
+          }
+          break;
+        }
+        if (sub === "alias") {
+          if (positional.length !== 2) {
+            emitError("usage", "usage: ar project alias <name> <target> [--json]", "pass the new name and an existing project slug.", 2);
+            break;
+          }
+          const res = await core.createProjectAlias({ name: positional[0], target: positional[1] });
+          if (json) output({ ok: true, ...res });
+          else say(res.status === "unchanged" ? `"${res.name}" already points at "${res.target}"; nothing changed.` : `alias added: "${res.name}" → "${res.target}". Agents that name "${res.name}" now read and write "${res.target}".`);
+          break;
+        }
+        if (sub === "unalias") {
+          if (positional.length !== 1) {
+            emitError("usage", "usage: ar project unalias <name> [--force] [--json]", "pass the alias name; `ar project aliases` lists them.", 2);
+            break;
+          }
+          const res = await core.removeManualProjectAlias({ name: positional[0], force: hasFlag("--force", pRest) });
+          if (json) output({ ok: true, ...res });
+          else say(`alias removed: "${res.name}" no longer points at "${res.target}".`);
+          break;
+        }
+        if (sub === "aliases") {
+          const aliases = core.readProjectAliases().aliases;
+          const merges = core.listProjectMerges();
+          if (json) {
+            output({ ok: true, aliases: Object.fromEntries(Object.entries(aliases).map(([k, v]) => [k, { ...v, kind: v.merge_id !== null ? "merge" : "manual" }])), merges });
+            break;
+          }
+          const keys = Object.keys(aliases).sort();
+          const manual = keys.filter((k) => aliases[k].merge_id === null), merged = keys.filter((k) => aliases[k].merge_id !== null);
+          const row = (k: string): string => {
+            const a = aliases[k];
+            const end = core.resolveProjectAlias(k).slug;
+            return `  ${k} → ${a.to}${end !== a.to ? ` (→ ${end})` : ""}${a.merge_id !== null ? `   merge ${a.merge_id}` : ""}${a.created ? `   ${a.created}` : ""}`;
+          };
+          const lines = keys.length ? [] : ["no project aliases."];
+          if (manual.length) lines.push("manual aliases (ar project alias):", ...manual.map(row));
+          if (merged.length) lines.push(...(manual.length ? [""] : []), "aliases left by merges:", ...merged.map(row));
+          if (merges.length) {
+            lines.push("", "merges:");
+            for (const m of merges) lines.push(`  ${m.merge_id}  ${m.from} → ${m.into}  ${m.status}`);
+          }
+          say(lines.join("\n"));
+          break;
+        }
+        emitError("usage", `unknown subcommand "${String(sub ?? "").slice(0, 40)}"`, "use `ar project merge|merge-undo|alias|unalias|aliases` (see `ar --help`).", 2);
+      } catch (err) {
+        if (err instanceof core.ProjectMergeError) {
+          emitError(err.code, err.message.replace(/ agent_instruction: [\s\S]*$/, ""), err.agent_instruction, 2);
+        } else {
+          const message = err instanceof Error ? err.message : String(err);
+          const m = / agent_instruction: ([\s\S]*)$/.exec(message);
+          emitError(err instanceof Error && err.name === "LockContentionError" ? "lock_contention" : "error",
+            m ? message.slice(0, m.index) : message,
+            m ? m[1] : "nothing was lost: re-run the same command (a merge resumes where it stopped); if it keeps failing, report the error.", 1);
+        }
+      }
       break;
     }
     case "projects": {
