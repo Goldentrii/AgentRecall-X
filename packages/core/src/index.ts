@@ -255,7 +255,10 @@ export type { ManifestState, ManifestInspection, ManifestUpgradeOutcome } from "
 export { detectProject, resolveProject, listAllProjects, isValidProjectSlug, projectSlugProblem, slugForDetectedName, routeTenantProject, tenantProjectSlugs, significantWords } from "./storage/project.js";
 export type { RoutedBy, ProjectRoute } from "./storage/project.js";
 // v3.6 Wave 3 — Portfolio panorama (session_start)
-export { buildPortfolio, formatPortfolioSection, PORTFOLIO_MAX } from "./tools-logic/portfolio.js";
+export {
+  buildPortfolio, buildPortfolioView, formatPortfolioSection, formatPortfolioCompact, looksLikeOneProject, findSplitSlugPairs,
+  PORTFOLIO_MAX, PORTFOLIO_TAIL_NAMES_MAX, PORTFOLIO_COMPACT_MAX_BYTES, PORTFOLIO_SPLIT_PAIRS_MAX,
+} from "./tools-logic/portfolio.js";
 // v3.6 Wave 4 — user-scope Habits (user/habits.json) and the deterministic inducer
 export {
   readHabits, habitsPath, activeHabitsFor, proposedHabits, decideHabit, normalizeHabit, boundImperative, countObservedDays,
@@ -266,7 +269,7 @@ export {
   runHabitInduction, collectHabitSignals, mergeHabitSignals, countPendingHabits, HABIT_PROPOSE_MIN_DAYS, HABIT_REJECT_MIN,
 } from "./tools-logic/habit-induction.js";
 export type { HabitSignal, HabitInductionResult } from "./tools-logic/habit-induction.js";
-export type { PortfolioEntry } from "./tools-logic/portfolio.js";
+export type { PortfolioEntry, PortfolioOverflowEntry, PortfolioView } from "./tools-logic/portfolio.js";
 export { readCwdAllowlist, addCwdToAllowlist, findProjectByCwd } from "./storage/cwd-allowlist.js";
 export type { CwdAllowlist } from "./storage/cwd-allowlist.js";
 export { getDreamHealth } from "./storage/dream-health.js";
@@ -1179,7 +1182,7 @@ export type { SemanticLegNote, SemanticLegResult, SemanticLegInput } from "./ret
 export { resolveHookSessionId, readHookStdin, hookLockKey } from "./storage/hook-session.js";
 export { readIdentityCard, writeIdentityCard, parseIdentityCard, serializeIdentityCard, identityCardPath, formatOwnerSection, IdentityCardError, IDENTITY_BODY_CAP } from "./storage/identity-card.js";
 export type { IdentityCard } from "./storage/identity-card.js";
-export { readStateCard, writeStateCard, mergeStateCard, parseStateCard, serializeStateCard, capStateCard, backupUnreadableStateCard, stateCardPath, formatStateSection, stateCardHasContent, STATE_CARD_FILE_CAP } from "./storage/state-card.js";
+export { readStateCard, writeStateCard, mergeStateCard, parseStateCard, serializeStateCard, capStateCard, backupUnreadableStateCard, stateCardPath, formatStateSection, stateCardHasContent, STATE_CARD_FILE_CAP, STATE_CARD_STALE_DAYS } from "./storage/state-card.js";
 export type { StateCard, StateCardInput, StateCardBody, MergeStateCardArgs } from "./storage/state-card.js";
 export { parseFrontmatter, normalizeCardText } from "./storage/frontmatter.js";
 export type { Frontmatter } from "./storage/frontmatter.js";

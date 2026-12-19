@@ -7,6 +7,8 @@ import { scrubForCloud } from "./content-guard.js";
 import { parseFrontmatter } from "./frontmatter.js";
 
 export const STATE_CARD_FILE_CAP = 2400;
+/** A state card this many whole days old (or older) is stale: formatStateSection and the session_start Portfolio both flag it. */
+export const STATE_CARD_STALE_DAYS = 7;
 const CAP = { goal: 300, next: 300, open_decisions: 5, blockers: 5, pointers: 8, item: 160, pointer: 200, summary: 200 } as const;
 export interface StateCardInput { goal?: string; open_decisions?: string[]; blockers?: string[]; next?: string; pointers?: string[] }
 export interface StateCardBody { updated: string; session: string; goal: string; open_decisions: string[]; blockers: string[]; next: string; pointers: string[]; last_session: string }
@@ -136,7 +138,7 @@ export const stateCardHasContent = (c: StateCardBody): boolean =>
 export function formatStateSection(c: StateCard): string[] {
   if (!stateCardHasContent(c)) return [];
   const d = c.updated.slice(0, 10);
-  const out = [c.age_days >= 7 ? `State (updated ${d}, stale: ${c.age_days} d)` : `State (updated ${d})`];
+  const out = [c.age_days >= STATE_CARD_STALE_DAYS ? `State (updated ${d}, stale: ${c.age_days} d)` : `State (updated ${d})`];
   const list = (label: string, v: string[]) => { if (v.length) out.push(`${label}:`, ...v.map((x) => `  - ${x}`)); };
   if (c.goal) out.push(`Goal: ${c.goal}`);
   list("Blockers", c.blockers);

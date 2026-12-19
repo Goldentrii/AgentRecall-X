@@ -4,7 +4,7 @@
 
 If you are an AI agent and AgentRecall's tools are connected, run this loop without being asked. Saying "noted" is not saving: only a tool call saves.
 
-- Session begins: call `session_start` first, before you act (`project: "auto"` unless told otherwise). It returns the owner card, the HARD RULES and the project state card.
+- Session begins: call `session_start` first, before you act (`project: "auto"` unless told otherwise). It returns the owner card, the HARD RULES, the project state card and a Portfolio of the active projects: with `project: "auto"` one line per project with its goal and next step, with an explicitly named project one line listing the other projects. A ⚠ there means that project's state card is stale or older than its latest session, so verify it before relying on it.
 - A fact or decision worth keeping: call `remember` with `content`.
 - The human corrects you: call `check` with `human_correction: { rule, why, applies_when }`. `rule` is one imperative sentence, `why` is the evidence, `applies_when` is 1-5 topic keywords. On the hosted server this is staged until the owner approves it; tell the human it is waiting.
 - Before publish, push, deploy, delete or any irreversible action: call `check` with `action_description`. If the `verdict` is `blocked`, stop and read the correction.
