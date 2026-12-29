@@ -72,7 +72,13 @@ export interface CorrectionRecord {
   holder?: string;  // Who recorded this — defaults to date/session proxy
   /** Hosted server: the credential (an opaque id, never a token) of the agent that proposed this rule; set when the owner approved it. Absent on older rules. */
   authored_by?: CredentialRef;
-  kind?: "correction" | "insight" | "hunch" | "fact";
+  kind?: "correction" | "insight" | "hunch" | "fact" | "principle";
+  /**
+   * Optional durable decision trade-off for `kind: "principle"` records
+   * (e.g. "prefer mechanical checks over prose rules when enforcing invariants").
+   * Scrubbed on write and on export; omitted when unset.
+   */
+  tradeoff?: string;
   weight?: number;  // Confidence 0-1, defaults from severity
   active?: boolean; // false = archived/superseded
   /**
@@ -1487,6 +1493,11 @@ export async function writeCorrection(
   // content write are all derived from the SAME already-clean value.
   record.rule = scrubForCloud(record.rule);
   record.context = scrubForCloud(record.context);
+  if (typeof record.tradeoff === "string" && record.tradeoff.trim()) {
+    record.tradeoff = scrubForCloud(record.tradeoff.trim());
+  } else {
+    delete record.tradeoff;
+  }
 
   // ── LOCKED critical section (P0 data-loss fix, 2026-07-25) ────────────────
   // From here on this is an unlocked read-all→find→mutate→atomic-rewrite→
@@ -1544,6 +1555,9 @@ export async function writeCorrection(
         // field when at least one side carries it (old records stay untouched).
         ...(existing.applies_when || record.applies_when
           ? { applies_when: Array.from(new Set([...(existing.applies_when ?? []), ...(record.applies_when ?? [])])) }
+          : {}),
+        ...(record.tradeoff || existing.tradeoff
+          ? { tradeoff: record.tradeoff || existing.tradeoff }
           : {}),
         // keep the STRONGER signal on every axis
         severity: existing.severity === "p0" || record.severity === "p0" ? "p0" : "p1",

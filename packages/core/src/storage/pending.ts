@@ -99,6 +99,10 @@ export interface PendingRecord {
   seen_count: number;  // visibility counter; NEVER proof_count
   project: string;
   kind: PendingKind;
+  /** Optional rule subtype carried onto CorrectionRecord.kind on activation (defaults to "correction"). */
+  rule_kind?: "correction" | "principle";
+  /** Optional decision trade-off carried onto CorrectionRecord.tradeoff on activation. */
+  tradeoff?: string;
   channel: PendingChannel;
   rule: string;        // title/rule slice (scrubbed)
   context: string;     // full captured text / evidence (scrubbed)
@@ -124,6 +128,10 @@ export interface PendingRecord {
 
 export interface StagePendingInput {
   kind: PendingKind;
+  /** Optional rule subtype carried onto CorrectionRecord.kind on activation (defaults to "correction"). */
+  rule_kind?: "correction" | "principle";
+  /** Optional decision trade-off carried onto CorrectionRecord.tradeoff on activation. */
+  tradeoff?: string;
   channel: PendingChannel;
   /** Full captured text (becomes `context`; `rule` derives from it unless given). */
   text: string;
@@ -399,6 +407,10 @@ export async function stagePendingCorrection(project: string, input: StagePendin
       const appliesWhen = input.applies_when && input.applies_when.length > 0
         ? input.applies_when.map((t) => scrubForCloud(t))
         : undefined;
+      const tradeoff = typeof input.tradeoff === "string" && input.tradeoff.trim()
+        ? scrubForCloud(input.tradeoff.trim())
+        : undefined;
+      const ruleKind = input.rule_kind === "principle" ? "principle" : undefined;
       const digest = complete ? proposalDigest(context, appliesWhen) : undefined;
       const retire: Array<{ file: string; record: PendingRecord }> = [];
       for (const entry of identity ? readPendingRaw(project) : []) {
@@ -447,6 +459,8 @@ export async function stagePendingCorrection(project: string, input: StagePendin
         seen_count: 1,
         project,
         kind: input.kind,
+        ...(ruleKind ? { rule_kind: ruleKind } : {}),
+        ...(tradeoff ? { tradeoff } : {}),
         channel: input.channel,
         rule,
         context,

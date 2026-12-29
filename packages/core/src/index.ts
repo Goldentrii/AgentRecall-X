@@ -596,7 +596,7 @@ export {
   type SessionStartMode,
   type SlimCorrection,
 } from "./tools-logic/session-start.js";
-export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN, ADVISORY_HEADER, HABITS_HEADER, imperativeLine, scopeMarker } from "./tools-logic/session-start-render.js";
+export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN, ADVISORY_HEADER, PRINCIPLES_HEADER, HABITS_HEADER, imperativeLine, scopeMarker } from "./tools-logic/session-start-render.js";
 export type { RenderSessionStartOptions, RenderedSection, SectionId } from "./tools-logic/session-start-render.js";
 export {
   buildRecognition,

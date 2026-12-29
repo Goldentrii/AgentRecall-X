@@ -42,6 +42,7 @@ export interface CorrectionExport {
   kind: string;
   rule: string;       // scrubbed
   context: string;    // scrubbed
+  tradeoff?: string;  // scrubbed, present only when set (e.g. design principles)
   tags: string[];     // scrubbed
   weight: number | null;
   confidence_basis: "authority-weight";
@@ -78,6 +79,7 @@ function toExport(rec: CorrectionRecord): CorrectionExport {
     kind: scrubForExport(String(rec.kind ?? "correction")),
     rule: scrubForExport(rec.rule ?? ""),
     context: scrubForExport(rec.context ?? ""),
+    ...(rec.tradeoff ? { tradeoff: scrubForExport(rec.tradeoff) } : {}),
     tags: (rec.tags ?? []).map((t) => scrubForExport(String(t))),
     weight: typeof rec.weight === "number" ? rec.weight : null,
     confidence_basis: "authority-weight",

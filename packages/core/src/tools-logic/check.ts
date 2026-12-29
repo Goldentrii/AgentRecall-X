@@ -77,6 +77,13 @@ export interface HumanCorrectionStructured {
    * when the store has the user scope disabled (userScopeEnabled). Any other value is invalid.
    */
   scope?: "user" | "project";
+  /**
+   * Optional rule kind: "correction" (default, authoritative behavioral rule) or
+   * "principle" (durable decision principle used to resolve trade-offs).
+   */
+  kind?: "correction" | "principle";
+  /** Optional trade-off polarity for principles (e.g. "prefer A over B when C"). */
+  tradeoff?: string;
 }
 
 export interface CheckInput {
@@ -263,6 +270,8 @@ export interface StagedProposal {
   why: string;
   applies_when: string[];
   digest: string;
+  rule_kind?: "correction" | "principle";
+  tradeoff?: string;
 }
 
 /**
@@ -285,7 +294,14 @@ export function readStagedProposal(row: PendingRecord): StagedProposal | null {
   const digest = proposalDigest(row.context, row.applies_when);
   // The stored digest AND the id must both name this exact content: the owner approves by id.
   if (row.digest !== digest || !proposalIdMatchesDigest(row.id, digest)) return null;
-  return { rule, why, applies_when: row.applies_when, digest };
+  return {
+    rule,
+    why,
+    applies_when: row.applies_when,
+    digest,
+    ...(row.rule_kind === "principle" ? { rule_kind: "principle" as const } : {}),
+    ...(row.tradeoff ? { tradeoff: row.tradeoff } : {}),
+  };
 }
 
 /** Partial captures an agent may still discard or complete; a proposal awaiting the owner is not one. */
@@ -349,7 +365,7 @@ export async function confirmPendingCorrection(project: string, id: string): Pro
         "have the agent re-submit it in the structured form, or reject it",
     };
   }
-  const { rule, why, applies_when } = proposal;
+  const { rule, why, applies_when, rule_kind, tradeoff } = proposal;
   // Counted, not matched by id: stores written before 3.5.4 can hold two records with one id (date + rule slug).
   const before = readCorrections(slug);
   const beforeIds = new Set(before.map((c) => c.id));
@@ -364,7 +380,15 @@ export async function confirmPendingCorrection(project: string, id: string): Pro
       confidence: "high",
       // User scope: no project — check() never resolves one under userScopeOnly.
       ...(userScope ? {} : { project: slug }),
-      human_correction: { rule, why, applies_when, pending_id: id, ...(userScope ? { scope: "user" as const } : {}) },
+      human_correction: {
+        rule,
+        why,
+        applies_when,
+        pending_id: id,
+        ...(userScope ? { scope: "user" as const } : {}),
+        ...(rule_kind === "principle" ? { kind: "principle" as const } : {}),
+        ...(tradeoff ? { tradeoff } : {}),
+      },
     }, { authoredBy: credentialKeyOf(row.authored_by), skipRecorrection: true, ...(userScope ? { userScopeOnly: true } : {}) });
   } catch (err) {
     // The write may or may not have happened: say which, never a bare failure.
@@ -564,6 +588,8 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         gateRejection = reason;
         const stageRes = await stagePendingCorrection(target, {
           kind: "correction",
+          ...(hc.kind === "principle" ? { rule_kind: "principle" as const } : {}),
+          ...(typeof hc.tradeoff === "string" && hc.tradeoff.trim() ? { tradeoff: hc.tradeoff.trim() } : {}),
           channel: "check_structured_incomplete",
           text: [hc.rule?.trim(), hc.why?.trim()].filter(Boolean).join("\n\nWhy: ") || "(empty structured correction)",
           rule: hc.rule,
@@ -584,6 +610,8 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         const rule = proposed.rule!;
         const stageRes = await stagePendingCorrection(target, {
           kind: "correction",
+          ...(hc.kind === "principle" ? { rule_kind: "principle" as const } : {}),
+          ...(typeof hc.tradeoff === "string" && hc.tradeoff.trim() ? { tradeoff: hc.tradeoff.trim() } : {}),
           channel: "check_structured_unconfirmed",
           text: `${rule}${WHY_SEPARATOR}${proposed.why!}`,
           // The whole rule (already capped at PROPOSAL_RULE_MAX): what the owner reads is what activates.
@@ -657,10 +685,16 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           // E3: matched BEFORE the write — on-write consolidation folds a same-identity rule into the
           // existing record, after which "was it already surfaced" can no longer be told apart.
           const recorrectionTargets = origin.skipRecorrection ? [] : findRecorrectionTargets(target, corrRule);
+          const corrKind = hc.kind === "principle" ? "principle" : "correction";
+          const corrTradeoff = typeof hc.tradeoff === "string" && hc.tradeoff.trim()
+            ? hc.tradeoff.trim().replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").slice(0, 400)
+            : undefined;
           const writeResult = await writeCorrection(target, {
             id: corrId,
             date: corrDate,
             severity,
+            kind: corrKind,
+            ...(corrTradeoff ? { tradeoff: corrTradeoff } : {}),
             project: target,
             rule: corrRule,
             context: corrText,

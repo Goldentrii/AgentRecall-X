@@ -10,6 +10,7 @@ import {
   formatStateSection,
   renderSessionStart,
   ADVISORY_HEADER,
+  PRINCIPLES_HEADER,
   HABITS_HEADER,
   imperativeLine,
   scopeMarker,
@@ -69,6 +70,16 @@ export function formatVerbose(result: SessionStartResult): string {
     lines.push("");
   }
 
+  // Design principles (`kind: "principle"`), same header as the terse renderer.
+  if (result.principles && result.principles.length > 0) {
+    lines.push(`## ${PRINCIPLES_HEADER}`);
+    for (const p of result.principles) {
+      const tradeoff = p.tradeoff ? ` (${p.tradeoff})` : "";
+      lines.push(`[${p.severity.toUpperCase()}] ${scopeMarker(p)}${p.rule}${tradeoff}`);
+    }
+    lines.push("");
+  }
+
   // v3.6 Wave 4 — owner-activated habits, same header and imperative lines as the terse renderer.
   if (result.habits && result.habits.length > 0) {
     lines.push(`## ${HABITS_HEADER}`);
@@ -88,7 +99,7 @@ export function formatVerbose(result: SessionStartResult): string {
   }
 
   lines.push("## Context (informational — use to inform, not to constrain)");
-  const { corrections: _omit, advisory_rules: _advisory, rules_more: _more, owner: _owner, state: _state, habits: _habits, ...contextWithoutCorrections } = result;
+  const { corrections: _omit, advisory_rules: _advisory, rules_more: _more, principles: _principles, owner: _owner, state: _state, habits: _habits, ...contextWithoutCorrections } = result;
   lines.push(JSON.stringify(contextWithoutCorrections, null, 2));
 
   // P1 fence (TOW2-388) — the entire verbose payload is retrieved memory

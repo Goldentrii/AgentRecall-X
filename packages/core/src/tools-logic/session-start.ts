@@ -233,6 +233,17 @@ function toAdvisoryRule(c: CorrectionRecord): SlimCorrection {
   return { id: c.id, severity: c.severity, rule: displayRule(c), ...(c.scope === "user" ? { scope: "user" as const } : {}) };
 }
 
+/** A design principle for the payload: rule + optional tradeoff; `scope` only on a user principle. */
+function toSlimPrinciple(c: CorrectionRecord): SlimCorrection {
+  return {
+    id: c.id,
+    severity: c.severity,
+    rule: displayRule(c),
+    ...(c.scope === "user" ? { scope: "user" as const } : {}),
+    ...(c.tradeoff ? { tradeoff: sliceAtWord(c.tradeoff, 160) } : {}),
+  };
+}
+
 /**
  * In-memory copies tagged by the scope they were READ from (never by what the file claims): user-scope records get
  * `scope: "user"`, project records lose any `scope` field. The tag decides the render marker and the outcome ledger.
@@ -440,6 +451,8 @@ export interface SlimCorrection {
    * project; renderers mark it "(all projects)". Absent on a project rule.
    */
   scope?: "user";
+  /** Optional decision trade-off for `kind: "principle"` records. Absent on regular rules. */
+  tradeoff?: string;
 }
 
 export interface SessionStartResult {
@@ -533,6 +546,12 @@ export interface SessionStartResult {
    * (no context). Absent when there is none to show, and in the A/B OFF arm.
    */
   advisory_rules?: SlimCorrection[];
+  /**
+   * Active design principles (`kind: "principle"`) of both scopes, ranked and deduplicated.
+   * Partitioned out of `corrections` and `advisory_rules` so they are never double-rendered.
+   * Absent when empty and in the A/B OFF arm.
+   */
+  principles?: SlimCorrection[];
   /**
    * v3.6 Wave 4 — owner-activated Habits (user/habits.json, status "active") that apply to this project: one
    * imperative sentence each (≤120 chars), at most 8. Candidates and proposals are never here. Absent when empty,
@@ -1208,12 +1227,19 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // (always in a tenant scope; locally AGENT_RECALL_USER_RULES=1). readCorrections never creates a directory.
   const userScopeOn = userScopeEnabled();
   const userCorrectionsOnce = userScopeOn ? readCorrections(USER_SCOPE_PROJECT) : [];
+  // Partition design principles (`kind: "principle"`) out of HARD RULES and Advisory rules so they
+  // render under their own dedicated section and are never double-rendered.
+  const isPrinciple = (r: CorrectionRecord): boolean => r.kind === "principle";
+  const principlePool = rankCorrections(dedupeByRuleIdentity([
+    ...tagScope(readActiveCorrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter(isPrinciple), true),
+    ...tagScope(activeCorrectionsOnce.filter(isPrinciple), false),
+  ], new Set<string>()));
   // P0: EVERY active P0 of both scopes (no cap: a P0 is never dropped), user records first so a cross-scope
   // duplicate keeps the user record; then ranked as before.
   const seenRuleIdentities = new Set<string>();
   const p0Pool = dedupeByRuleIdentity([
-    ...tagScope(readP0Corrections(USER_SCOPE_PROJECT, userCorrectionsOnce), true),
-    ...tagScope(readP0Corrections(slug, allCorrectionsOnce), false),
+    ...tagScope(readP0Corrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter((r) => !isPrinciple(r)), true),
+    ...tagScope(readP0Corrections(slug, allCorrectionsOnce).filter((r) => !isPrinciple(r)), false),
   ], seenRuleIdentities);
   const severityRanked = rankCorrections(p0Pool);
   // P1: active P1s of both scopes, deduplicated against each other and against the P0s above, ranked; at most
@@ -1221,8 +1247,8 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // always), the rest counted. `p1Shown` is the post-budget list: it alone feeds the payload, the "retrieved"
   // outcomes and `hasRules`.
   const p1Ranked = rankCorrections(dedupeByRuleIdentity([
-    ...tagScope(readActiveCorrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter((r) => r.severity !== "p0"), true),
-    ...tagScope(activeCorrectionsOnce.filter((r) => r.severity !== "p0"), false),
+    ...tagScope(readActiveCorrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter((r) => r.severity !== "p0" && !isPrinciple(r)), true),
+    ...tagScope(activeCorrectionsOnce.filter((r) => r.severity !== "p0" && !isPrinciple(r)), false),
   ], seenRuleIdentities));
   const p1Shown = applyAdvisoryBudget(p1Ranked);
   const p1More = p1Ranked.length - p1Shown.length;
@@ -1262,7 +1288,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     const todayStr = new Date().toLocaleDateString("sv");
     const nowISO = new Date().toISOString();
     // v3.6 Wave 2A: every rule actually returned — the P0s and the shown P1s — each in its own ledger.
-    for (const c of abArm === "off" ? rawCorrections : [...rawCorrections, ...p1Shown]) {
+    for (const c of abArm === "off" ? rawCorrections : [...rawCorrections, ...p1Shown, ...principlePool]) {
       if (c.last_retrieved && new Date(c.last_retrieved).toLocaleDateString("sv") === todayStr) continue; // already counted today
       const ledger = c.scope === "user" ? USER_SCOPE_PROJECT : slug;
       try {
@@ -1296,6 +1322,8 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   const advisorySlim = p1Shown.map(toAdvisoryRule);
   const advisoryRules: SlimCorrection[] | undefined = abArm !== "off" && advisorySlim.length > 0 ? advisorySlim : undefined;
   const rulesMore: number | undefined = abArm !== "off" && p1More > 0 ? p1More : undefined;
+  const principlesSlim = principlePool.map(toSlimPrinciple);
+  const principles: SlimCorrection[] | undefined = abArm !== "off" && principlesSlim.length > 0 ? principlesSlim : undefined;
   // v3.6 Wave 4 — owner-activated habits (user scope only; readHabits never creates a file). Rule-like, so the A/B
   // OFF arm suppresses them like every correction surface.
   let habits: SessionStartResult["habits"];
@@ -1408,7 +1436,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // Cards v1: a state card with any field filled is project memory; a frontmatter-only file is not.
   const hasStateContent = Boolean(stateCard && stateCardHasContent(stateCard));
   // v3.6 Wave 2A: advisory (P1) rules are rules shown to the agent, so they make the project non-empty too.
-  const hasRules = correctionsSlim.length > 0 || advisorySlim.length > 0;
+  const hasRules = correctionsSlim.length > 0 || advisorySlim.length > 0 || principlesSlim.length > 0;
   const isEmpty = full
     ? !resume && !hasRules && !todayBrief && !yesterdayBrief && olderCount === 0 && !hasCaptures && !hasPalaceContent && !hasStateContent
     : !ownerCard && !hasRules && !hasStateContent && readBehaviorPolicies(slug).rules.length === 0; // Cards v2: empty when it would render no card and no rule (P0 or behaviour policy)
@@ -1705,6 +1733,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     corrections,
     ...(advisoryRules ? { advisory_rules: advisoryRules } : {}),
     ...(rulesMore !== undefined ? { rules_more: rulesMore } : {}),
+    ...(principles ? { principles } : {}),
     ...(habits ? { habits } : {}),
     ...(pendingCorrections ? { pending_corrections: pendingCorrections } : {}),
     resume,
