@@ -6,6 +6,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [3.7.0] — 2026-12-30
+
+Native support for durable **Design Principles** (`kind: "principle"` + `tradeoff`), **Project Goals** (`StateCard.success_metrics`), **Agent Craft synergy** (user-scope export, `ingest-craft` outbox consumer, `hook-end` auto-ingest, weak-evidence trust gate), and the Phase 2 **overridden-principle** closed loop. All four packages 3.7.0 in lockstep.
+
+### Added
+- `CorrectionRecord.kind` now accepts `"principle"` with optional scrubbed `tradeoff`; principles are forced to `p1`, never block hard rules, reject hard-ban phrasing, and render under `📐 Design principles` with an independent 10-item / 1,200-char budget (`principles_more`).
+- `StateCard.success_metrics` (`/project-goals`): durable per-project metrics (cap 6×160, carried forward across `session_end`, trimmed last under `STATE_CARD_FILE_CAP`, rendered immediately below `Goal`).
+- Integrated `feat/v3.6.1-craft-synergy` (wave-3 + wave-4): `exportCorrections` all-projects export includes user-scope rules with `scope: "user" | "project"` and scrubbed `tradeoff`; `ingestCraftOutbox`, `ar corrections ingest-craft`, and Windows/POSIX `hook-end` safe-mode auto-ingest.
+- Phase 2 closed loop: `CorrectionOutcome.kind = "overridden"` + `overridden_count` (never pollutes `recurrence_count`/`heed_rate`); `ingest-craft` supports `principle_override` and routes violated principles into `"overridden"`; `diagnosePhantomRules` flags `overridden_principle` only on ≥2 adjudicated overrides across distinct `(day, target)` pairs and surfaces them on hosted `/review`.
+
+### Fixed
+- **Owner approval gate integrity**: `proposalDigest` now binds `rule_kind` and `tradeoff` (legacy 2-tuple preserved for ordinary corrections); `cleanProposalText` + 400-char cap sanitize `tradeoff` on the agent path; hosted `/review` and operator CLI display `[Design Principle]` and `Trade-off:`.
+- **`checkAction` blocking separation**: evaluates authoritative P0 matches across ALL hits before display capping and includes user-scope rules, so high-overlap non-authoritative principles can never displace a blocking P0 correction.
+- **`habit-induction` collision**: skips `kind: "principle"` so principles are never flattened into project-wide habits without their trade-off.
+
+---
+
 ## [3.6.4] — 2026-12-14
 
 Agents on hosts without hooks load memory in every session; one project's saves no longer push out other projects' lessons. All four packages 3.6.4 in lockstep.

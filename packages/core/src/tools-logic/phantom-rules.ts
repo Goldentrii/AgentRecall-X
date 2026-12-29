@@ -53,7 +53,7 @@ import {
   WHY_SEPARATOR,
   type CorrectionRecord,
 } from "../storage/corrections.js";
-import { CRAFT_SELF_REPORT_PREFIX } from "../storage/heed-tiers.js";
+import { CRAFT_SELF_REPORT_PREFIX, CRAFT_INDEPENDENT_VERIFIER_PREFIX } from "../storage/heed-tiers.js";
 
 export const SILENT_RETRIEVAL_FLOOR = 10;
 
@@ -62,6 +62,7 @@ export type FlagKind = "agent_speech" | "fragment" | "version_pinned";
 
 export type PhantomKind =
   | "failing"
+  | "overridden_principle"
   | "undelivered"
   | "truncated_legacy"
   | "silent"
@@ -258,6 +259,30 @@ function craftSelfReportRecurrences(target: string): Map<string, number> {
   return out;
 }
 
+/**
+ * Per-rule count of distinct `(day, target)` adjudicated overrides (`kind === "overridden"`
+ * with `craft-independent-verifier:` or `owner-` evidence). Loose self-reports never count.
+ */
+function adjudicatedOverrideDays(target: string): Map<string, number> {
+  const out = new Map<string, number>();
+  try {
+    for (const [id, events] of readOutcomeEventsByCorrection(target)) {
+      const days = new Set<string>();
+      for (const ev of events) {
+        if (ev.kind !== "overridden") continue;
+        const text = (ev.evidence ?? "").toLowerCase();
+        if (!text.startsWith(CRAFT_INDEPENDENT_VERIFIER_PREFIX) && !text.startsWith("owner-")) continue;
+        const day = (ev.at ?? "").slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day)) days.add(`${day}|${target}`);
+      }
+      if (days.size > 0) out.set(id, days.size);
+    }
+  } catch {
+    // degrade gracefully
+  }
+  return out;
+}
+
 /** Effective recurrence: raw on-disk recurrence_count minus craft self-report recurrences, floored at 0. */
 function effectiveRecurrence(rec: CorrectionRecord, selfReports: Map<string, number>): number {
   return Math.max(0, (rec.recurrence_count ?? 0) - (selfReports.get(rec.id) ?? 0));
@@ -269,6 +294,7 @@ function classifyOne(
   projectLabel: string,
   nowMs: number,
   effRecurred: number,
+  overrideDays: number = 0,
 ): PhantomFinding | null {
   const retrieved = rec.retrieved_count ?? 0;
   // Raw on-disk value — reported unchanged in every finding.
@@ -276,6 +302,25 @@ function classifyOne(
   const heeded = rec.heeded_count ?? 0;
   const shown = displayRule(rec);
   const full = fullRuleOf(rec);
+
+  // Principles are trade-off guides, never imperative bans: do NOT classify them as
+  // failing/silent/stale from last_retrieved (auto-injection refreshes last_retrieved daily).
+  if (rec.kind === "principle") {
+    if (overrideDays >= 2) {
+      return {
+        id: rec.id,
+        scope,
+        project: projectLabel,
+        severity: rec.severity,
+        rule: shown,
+        kind: "overridden_principle",
+        retrieved_count: retrieved,
+        recurrence_count: rec.overridden_count ?? overrideDays,
+        rewrite_hint: "Principle was overridden repeatedly with verified evidence — refine its trade-off or retire it.",
+      };
+    }
+    return null;
+  }
 
   // Priority order: flagged > failing > truncated_legacy > stale > undelivered > silent
   // Judgements use the EFFECTIVE recurrence (craft self-reports excluded).
@@ -366,12 +411,13 @@ export function diagnosePhantomRules(nowMs: number = Date.now()): PhantomDiagnos
       const active = readActiveCorrections(s.target);
       // One ledger read per scope (only when the scope has active rules).
       const selfReports = active.length > 0 ? craftSelfReportRecurrences(s.target) : new Map<string, number>();
+      const overrideDays = active.length > 0 ? adjudicatedOverrideDays(s.target) : new Map<string, number>();
       for (const rec of active) {
         health.total_active += 1;
         const retrieved = rec.retrieved_count ?? 0;
         const effRecurred = effectiveRecurrence(rec, selfReports);
-        const finding = classifyOne(rec, s.scope, s.label, nowMs, effRecurred);
-        if (finding && RULE_QUALITY_FLAGS.some((r) => r.kind === finding.kind)) {
+        const finding = classifyOne(rec, s.scope, s.label, nowMs, effRecurred, overrideDays.get(rec.id) ?? 0);
+        if (finding && (finding.kind === "overridden_principle" || RULE_QUALITY_FLAGS.some((r) => r.kind === finding.kind))) {
           // Flagged: counted once, here only (never also as holding/failing/undelivered).
           health.flagged! += 1;
           phantoms.push(finding);

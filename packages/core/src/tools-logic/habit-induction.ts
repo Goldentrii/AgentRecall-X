@@ -88,6 +88,8 @@ export function collectCorrectionClusterSignals(): HabitSignal[] {
   const groups = new Map<string, Array<{ slug: string; id: string; date: string; rule: string }>>();
   for (const slug of projectDirs()) {
     for (const r of readActiveCorrections(slug, readCorrections(slug))) {
+      // Principles carry trade-offs and must never be flattened into project-wide habits.
+      if (r.kind === "principle") continue;
       const rule = fullRuleOf(r);
       const k = distillRuleIdentity(rule);
       if (!k || userIdentities.has(k)) continue;

@@ -197,6 +197,9 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
       const tradeoff = p.tradeoff ? ` (${trunc(p.tradeoff, 80)})` : "";
       principleLines.push(`  [${p.severity.toUpperCase()}] ${scopeMarker(p)}${boundRule(p.rule, ADVISORY_RULE_MAX)}${tradeoff}`);
     }
+    if (result.principles_more && result.principles_more > 0) {
+      principleLines.push(`  … +${result.principles_more} more design principles not shown`);
+    }
   }
   add("principles", 2, principleLines);
 

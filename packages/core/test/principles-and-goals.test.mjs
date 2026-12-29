@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { useTempCore } from "./helpers/temp-core.mjs";
+import { collectCorrectionClusterSignals } from "../dist/tools-logic/habit-induction.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
 
 const t = useTempCore("ar-principles-goals-");
 const NOW = new Date("2026-12-30T10:00:00.000Z");
@@ -31,7 +34,7 @@ describe("design principles (kind: 'principle') and tradeoff", () => {
       project: slug,
       human_correction: {
         kind: "principle",
-        rule: "Always prefer mechanical checks over prose rules for invariants",
+        rule: "Prefer mechanical checks over prose rules for invariants",
         why: "Models drift on prose rules across long sessions while compiler checks never forget",
         tradeoff: "prefer compiler/test checks over markdown reminders when enforcing invariants",
         applies_when: ["verification", "invariants"],
@@ -42,6 +45,7 @@ describe("design principles (kind: 'principle') and tradeoff", () => {
     const active = t.core.readActiveCorrections(slug);
     const prin = active.find((r) => r.kind === "principle");
     assert.ok(prin, "principle should be stored as kind: 'principle'");
+    assert.equal(prin.severity, "p1", "principles are always forced to p1");
     assert.equal(prin.tradeoff, "prefer compiler/test checks over markdown reminders when enforcing invariants");
     assert.equal(prin.authoritative, false, "principles are non-blocking decision guides by default");
 
@@ -63,7 +67,7 @@ describe("design principles (kind: 'principle') and tradeoff", () => {
 
     const rendered = t.core.renderSessionStart(started, { abTag: false });
     assert.ok(rendered.includes(t.core.PRINCIPLES_HEADER));
-    assert.ok(rendered.includes("Always prefer mechanical checks over prose rules for invariants"));
+    assert.ok(rendered.includes("Prefer mechanical checks over prose rules for invariants"));
     assert.ok(rendered.includes("prefer compiler/test checks over markdown reminders"));
   });
 
@@ -169,5 +173,131 @@ describe("StateCard success_metrics (/project-goals)", () => {
       last_session: "",
     };
     assert.equal(t.core.stateCardHasContent(body), true);
+  });
+});
+
+describe("P0 hardening & Phase 2 closed loop", () => {
+  it("P0-1: proposalDigest binds rule_kind + tradeoff while preserving legacy 2-tuple", () => {
+    const legacy = t.core.proposalDigest("Rule\n\nWhy: reason", ["a"]);
+    const corr = t.core.proposalDigest("Rule\n\nWhy: reason", ["a"], "correction", undefined);
+    assert.equal(corr, legacy, "legacy corrections stay byte-compatible");
+    const p1 = t.core.proposalDigest("Rule\n\nWhy: reason", ["a"], "principle", "prefer A over B");
+    const p2 = t.core.proposalDigest("Rule\n\nWhy: reason", ["a"], "principle", "prefer B over A");
+    assert.notEqual(p1, legacy);
+    assert.notEqual(p1, p2);
+    // Tampering tradeoff fails readStagedProposal
+    const row = {
+      id: `2026-12-30--rule-${p1}`,
+      ts: NOW.toISOString(),
+      last_seen: NOW.toISOString(),
+      seen_count: 1,
+      project: "p",
+      kind: "correction",
+      rule_kind: "principle",
+      tradeoff: "prefer B over A",
+      channel: "check_structured_unconfirmed",
+      rule: "Rule",
+      context: "Rule\n\nWhy: reason",
+      severity: "p1",
+      applies_when: ["a"],
+      digest: p1,
+      reason: "test",
+      provenance: { source: "s", mode: "told" },
+    };
+    assert.equal(t.core.readStagedProposal(row), null, "tampered tradeoff must be rejected");
+    assert.ok(t.core.readStagedProposal({ ...row, tradeoff: "prefer A over B" }), "intact proposal passes");
+  });
+
+  it("P0-2: rejects hard-ban phrasing as principle and prevents principles from displacing blocking P0", async () => {
+    const slug = "prin-block";
+    const rejected = await t.core.check({
+      goal: "Try filing a ban as a principle",
+      confidence: "high",
+      project: slug,
+      human_correction: {
+        kind: "principle",
+        rule: "Never delete production tables without approval",
+        why: "Safety ban",
+        applies_when: ["db", "delete"],
+      },
+    });
+    assert.match(rejected.correction_gate_rejected ?? "", /hard-ban/);
+
+    // Seed 1 authoritative P0 correction + 6 higher-overlap non-authoritative principles
+    await t.core.writeCorrection(slug, {
+      id: "2026-12-30-auth-p0",
+      date: "2026-12-30",
+      severity: "p0",
+      kind: "correction",
+      authoritative: true,
+      project: slug,
+      rule: "Never deploy billing schema without rollback test",
+      context: "Never deploy billing schema without rollback test",
+      tags: ["deploy", "billing"],
+    });
+    for (let i = 0; i < 6; i++) {
+      await t.core.writeCorrection(slug, {
+        id: `2026-12-30-prin-${i}`,
+        date: "2026-12-30",
+        severity: "p1",
+        kind: "principle",
+        authoritative: false,
+        project: slug,
+        rule: `Prefer modular design variant ${i} for billing deploy schema migration rollback`,
+        context: `Prefer modular design variant ${i} for billing deploy schema migration rollback`,
+        tags: ["deploy", "billing", "schema", "migration", "rollback"],
+      });
+    }
+    const ca = await t.core.checkAction({
+      action_description: "deploy billing schema migration rollback",
+      project: slug,
+    });
+    assert.equal(ca.verdict, "blocked", "authoritative P0 must never be displaced by principles");
+    assert.equal(ca.matching_corrections[0].id, "2026-12-30-auth-p0");
+    assert.match(ca.warning ?? "", /CONFLICT/);
+  });
+
+  it("Phase 2: habit-induction skips principles; ingest-craft routes principle_override without polluting recurrence_count; phantom-rules flags only adjudicated overrides across >=2 days", async () => {
+    const slugA = "p2-alpha";
+    const slugB = "p2-beta";
+    const sharedRule = "Prefer reusing existing helpers before creating new abstractions";
+    for (const s of [slugA, slugB]) {
+      await t.core.writeCorrection(s, {
+        id: "prin-shared",
+        date: "2026-12-28",
+        severity: "p1",
+        kind: "principle",
+        project: s,
+        rule: sharedRule,
+        context: sharedRule,
+        tradeoff: "prefer reuse over bespoke helpers",
+        tags: ["reuse"],
+      });
+    }
+    const cluster = collectCorrectionClusterSignals();
+    assert.ok(!cluster.some((c) => c.do.toLowerCase().includes("reusing existing helpers")), "principle must not become a habit");
+
+    const outbox = path.join(t.root, "p2-outbox.jsonl");
+    const lines = [
+      // Self-report (untrusted) — must NOT trigger overridden_principle
+      { schema: "craft-outbox/v1", event_id: "e1", ts: "2026-12-28T10:00:00Z", type: "principle_override", sop_id: "sop1", rule_id: "prin-shared", scope: "project", project: slugA, independent: true, verdict: "TENSION", reason: "latency budget" },
+      { schema: "craft-outbox/v1", event_id: "e2", ts: "2026-12-29T10:00:00Z", type: "principle_override", sop_id: "sop2", rule_id: "prin-shared", scope: "project", project: slugA, independent: true, verdict: "VIOLATION", reason: "custom parser needed" },
+    ];
+    fs.writeFileSync(outbox, lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf-8");
+
+    // 1. Untrusted run → weak only, NOT flagged
+    await t.core.ingestCraftOutbox(outbox, { trustIndependentVerifier: false });
+    const recWeak = t.core.readActiveCorrections(slugA).find((r) => r.id === "prin-shared");
+    assert.equal(recWeak.recurrence_count ?? 0, 0, "principle override must never bump recurrence_count");
+    assert.equal(recWeak.overridden_count ?? 0, 0, "weak override must not bump adjudicated overridden_count");
+    assert.ok(!t.core.diagnosePhantomRules().phantoms.some((p) => p.id === "prin-shared" && p.kind === "overridden_principle"));
+
+    // 2. Trusted re-run → adjudicated across 2 distinct days → flagged as overridden_principle, still 0 recurrence_count
+    await t.core.ingestCraftOutbox(outbox, { trustIndependentVerifier: true });
+    const recAdj = t.core.readActiveCorrections(slugA).find((r) => r.id === "prin-shared");
+    assert.equal(recAdj.recurrence_count ?? 0, 0, "must still leave recurrence_count at 0");
+    assert.equal(recAdj.overridden_count, 2);
+    const diag = t.core.diagnosePhantomRules();
+    assert.ok(diag.phantoms.some((p) => p.id === "prin-shared" && p.kind === "overridden_principle"));
   });
 });

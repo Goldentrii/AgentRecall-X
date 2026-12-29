@@ -92,7 +92,7 @@ export const CRAFT_LESSON_MAX_CHARS = 2000;
 const GOAL_MAX_CHARS = 2000;
 const MAX_ERROR_SAMPLES = 20;
 
-export type CraftOutboxType = "delivered" | "violated" | "premise_error";
+export type CraftOutboxType = "delivered" | "violated" | "principle_override" | "premise_error";
 
 export interface IngestCraftSummary {
   schema: typeof CRAFT_INGEST_SUMMARY_SCHEMA;
@@ -171,6 +171,8 @@ interface ValidLine {
   project?: string;
   independent: boolean;
   lesson?: string;
+  verdict?: "TENSION" | "VIOLATION";
+  reason?: string;
 }
 
 const EVENT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -195,7 +197,9 @@ export function validateCraftOutboxLine(obj: unknown): Validation {
   const ms = Date.parse(obj.ts);
   if (Number.isNaN(ms)) return { ok: false, reason: "bad-ts" };
   const type = obj.type;
-  if (type !== "delivered" && type !== "violated" && type !== "premise_error") return { ok: false, reason: "bad-type" };
+  if (type !== "delivered" && type !== "violated" && type !== "principle_override" && type !== "premise_error") {
+    return { ok: false, reason: "bad-type" };
+  }
   if (typeof obj.sop_id !== "string" || !SOP_ID_RE.test(obj.sop_id)) return { ok: false, reason: "bad-sop_id" };
   if (obj.goal !== undefined && obj.goal !== null) {
     if (typeof obj.goal !== "string" || obj.goal.length > GOAL_MAX_CHARS || BAD_CONTROL_RE.test(obj.goal)) {
@@ -227,7 +231,7 @@ export function validateCraftOutboxLine(obj: unknown): Validation {
     return { ok: true, line: { ...base, project, ...(scope ? { scope } : {}), lesson: obj.lesson } };
   }
 
-  // delivered / violated
+  // delivered / violated / principle_override
   if (typeof obj.rule_id !== "string" || !RULE_ID_RE.test(obj.rule_id)) return { ok: false, reason: "bad-rule_id" };
   if (!scope) return { ok: false, reason: "bad-scope" };
   if (scope === "project" && !project) return { ok: false, reason: "missing-project" };
@@ -235,6 +239,22 @@ export function validateCraftOutboxLine(obj: unknown): Validation {
     if (typeof obj.lesson !== "string" || obj.lesson.length > CRAFT_LESSON_MAX_CHARS || BAD_CONTROL_RE.test(obj.lesson)) {
       return { ok: false, reason: "bad-lesson" };
     }
+  }
+  if (type === "principle_override") {
+    if (obj.verdict !== "TENSION" && obj.verdict !== "VIOLATION") {
+      return { ok: false, reason: "bad-verdict" };
+    }
+    let reason: string | undefined;
+    if (obj.reason !== undefined && obj.reason !== null) {
+      if (typeof obj.reason !== "string" || obj.reason.length > CRAFT_LESSON_MAX_CHARS || BAD_CONTROL_RE.test(obj.reason)) {
+        return { ok: false, reason: "bad-reason" };
+      }
+      reason = obj.reason.trim() || undefined;
+    }
+    return {
+      ok: true,
+      line: { ...base, rule_id: obj.rule_id, scope, ...(scope === "project" ? { project } : {}), verdict: obj.verdict, ...(reason ? { reason } : {}) },
+    };
   }
   return {
     ok: true,
@@ -283,11 +303,11 @@ function targetOf(line: ValidLine): string {
   return line.scope === "user" ? USER_SCOPE_PROJECT : (line.project as string);
 }
 
-function isActiveRule(target: string, ruleId: string): boolean {
+function findActiveRule(target: string, ruleId: string) {
   try {
-    return readCorrections(target).some((r) => r.id === ruleId && r.active !== false);
+    return readCorrections(target).find((r) => r.id === ruleId && r.active !== false) ?? null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -448,10 +468,11 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
       // independence AND this call was explicitly trusted. Delivered /
       // premise lines keep their legacy key (trust never changes their effect).
       const claimedIndependent = line.independent === true;
-      const effectiveIndependent = line.type === "violated" ? claimedIndependent && trust : line.independent;
+      const isViolationType = line.type === "violated" || line.type === "principle_override";
+      const effectiveIndependent = isViolationType ? claimedIndependent && trust : line.independent;
       const key = craftSemanticKey({ ...line, independent: effectiveIndependent });
       const strongerAlreadyConsumed =
-        line.type === "violated" && claimedIndependent && !trust &&
+        isViolationType && claimedIndependent && !trust &&
         consumed.has(craftSemanticKey({ ...line, independent: true }));
       if (consumed.has(key) || strongerAlreadyConsumed) {
         summary.duplicates += 1;
@@ -486,7 +507,8 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
         } else {
           const target = targetOf(line);
           const ruleId = line.rule_id as string;
-          if (!isActiveRule(target, ruleId)) {
+          const activeRec = findActiveRule(target, ruleId);
+          if (!activeRec) {
             summary.unknown_rule += 1;
             continue; // not consumed: nothing was written
           }
@@ -503,12 +525,16 @@ export async function ingestCraftOutbox(outboxPath: string, opts: IngestCraftOpt
             newWrites += 1;
           } else {
             const prefix = effectiveIndependent ? CRAFT_INDEPENDENT_VERIFIER_PREFIX : CRAFT_SELF_REPORT_PREFIX;
+            const isPrincipleOverride = line.type === "principle_override" || activeRec.kind === "principle";
+            const detail = line.type === "principle_override"
+              ? ` ${line.verdict}${line.reason ? `: ${line.reason}` : ""}`
+              : "";
             await recordOutcome({
               correction_id: ruleId,
               project: target,
-              kind: "recurred",
+              kind: isPrincipleOverride ? "overridden" : "recurred",
               at: line.at,
-              evidence: `${prefix}${line.sop_id}`,
+              evidence: `${prefix}${line.sop_id}${detail}`,
               session_id: `craft:${line.sop_id}`,
             });
             newWrites += 1;

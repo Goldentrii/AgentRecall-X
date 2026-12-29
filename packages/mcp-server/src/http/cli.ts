@@ -411,7 +411,10 @@ async function main(argv: string[]): Promise<void> {
         process.stdout.write(
           `${printable(r.id, 160)}  uid=${uidArg}  ${project === null ? "scope=user" : `project=${project}`}  ${r.severity}  ${p ? "ready" : "incomplete"}  seen=${r.seen_count}  last=${r.last_seen}\n` +
           (p
-            ? `    rule: ${printable(p.rule, 1000)}\n    why:  ${printable(p.why, 2000)}\n    when: ${printable(JSON.stringify(p.applies_when), 1000)}\n`
+            ? `    rule: ${printable(p.rule, 1000)}\n` +
+              (p.rule_kind === "principle" ? `    kind: principle\n` : "") +
+              (p.tradeoff ? `    tradeoff: ${printable(p.tradeoff, 400)}\n` : "") +
+              `    why:  ${printable(p.why, 2000)}\n    when: ${printable(JSON.stringify(p.applies_when), 1000)}\n`
             : `    rule: ${printable(r.rule)}\n    text: ${printable(r.context, 600)}\n`) +
           (project === null ? "    scope: [GLOBAL - ALL PROJECTS] approved, it applies in every project of this user (use --scope user)\n" : ""),
         );

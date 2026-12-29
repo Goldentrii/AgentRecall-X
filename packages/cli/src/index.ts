@@ -1989,9 +1989,15 @@ async function main(): Promise<void> {
         process.stderr.write(`[AgentRecall hook-end archive] ${String(e)}\n`);
       }
 
+      try {
+        if (fs.existsSync(endLockFile)) process.exit(0); // summary path already ran for this session
+        fs.mkdirSync(path.dirname(endLockFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(endLockFile, `${sid}-end`, "utf-8");
+      } catch { /* non-blocking */ }
+
       // ---- Wave 4: agent-craft outbox auto-consumption (safe mode) ----
-      // Placed AFTER the mechanical archive and BEFORE the endLockFile /
-      // capture→summary exit path ON PURPOSE: autoIngestCraftOutbox never
+      // Placed AFTER the mechanical archive and endLockFile guard, and BEFORE
+      // the capture→summary exit path ON PURPOSE: autoIngestCraftOutbox never
       // throws, never trusts `independent: true` (weak evidence only) and is
       // bounded (1 MiB tail, 4000 lines, 200 writes, 3 s, 1.5 s lock wait).
       try {
@@ -2016,12 +2022,6 @@ async function main(): Promise<void> {
         core.recordHookFailure("hook-end-craft-ingest", e);
         try { process.stderr.write(`[AgentRecall hook-end craft-ingest] ${String(e)}\n`); } catch { /* never surface */ }
       }
-
-      try {
-        if (fs.existsSync(endLockFile)) process.exit(0); // summary path already ran for this session
-        fs.mkdirSync(path.dirname(endLockFile), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(endLockFile, `${sid}-end`, "utf-8");
-      } catch { /* non-blocking */ }
 
       // ---- existing capture→summary path (now deferred + stub dropped) ----
       try {

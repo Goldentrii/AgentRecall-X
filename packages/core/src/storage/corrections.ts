@@ -95,6 +95,12 @@ export interface CorrectionRecord {
   heeded_count?: number;      // How many times the agent's next action honored it
   recurrence_count?: number;  // How many times the same bug recurred AFTER retrieval
   /**
+   * Number of ADJUDICATED overrides recorded against a `kind: "principle"`
+   * record. Strictly separate from `recurrence_count` / `heeded_count` so
+   * principle trade-off overrides never pollute `heed_rate` or `precision`.
+   */
+  overridden_count?: number;
+  /**
    * Heed-rate credit model, Option A (2026-08-29 design decision, see
    * reports/2026-08-29-heed-design.md). A SEPARATE, weaker-evidence counter —
    * fires at session-end when the correction's topic demonstrably came up in
@@ -291,7 +297,7 @@ export interface CorrectionOutcome {
    * intended) and is NOT gated — session-end and check-action already
    * produce "recurred" from other evidence.
    */
-  kind: "retrieved" | "heeded" | "recurred" | "predicted" | "predict_hit"
+  kind: "retrieved" | "heeded" | "recurred" | "overridden" | "predicted" | "predict_hit"
       | "triggered" | "not_triggered" | "unknown" | "not_violated"
       | "cited" | "ignored";
   /**
@@ -1882,9 +1888,9 @@ export async function recordOutcome(outcome: CorrectionOutcome): Promise<void> {
     );
   }
   for (const prefix of [CRAFT_SELF_REPORT_PREFIX_LOCAL, CRAFT_INDEPENDENT_VERIFIER_PREFIX_LOCAL]) {
-    if (evidenceLc.startsWith(prefix) && outcome.kind !== "recurred") {
+    if (evidenceLc.startsWith(prefix) && outcome.kind !== "recurred" && outcome.kind !== "overridden") {
       throw new Error(
-        `recordOutcome: evidence prefix "${prefix}" is only valid on kind "recurred" (got "${outcome.kind}").`,
+        `recordOutcome: evidence prefix "${prefix}" is only valid on kind "recurred" or "overridden" (got "${outcome.kind}").`,
       );
     }
   }
@@ -1979,6 +1985,7 @@ export async function recordOutcome(outcome: CorrectionOutcome): Promise<void> {
       retrieved_count: counters.retrieved_count,
       heeded_count: counters.heeded_count,
       recurrence_count: counters.recurrence_count,
+      overridden_count: counters.overridden_count,
       predicted_count: counters.predicted_count,
       predict_hits: counters.predict_hits,
       not_violated_count: counters.not_violated_count,
@@ -2123,6 +2130,7 @@ export interface RecomputedCounters {
   retrieved_count?: number;
   heeded_count?: number;
   recurrence_count?: number;
+  overridden_count?: number;
   predicted_count?: number;
   predict_hits?: number;
   /** Heed-rate credit model Option A (2026-08-29) — see CorrectionRecord.not_violated_count. */
@@ -2147,6 +2155,7 @@ const COUNTER_KINDS = new Set<CorrectionOutcome["kind"]>([
   "retrieved",
   "heeded",
   "recurred",
+  "overridden",
   "predicted",
   "predict_hit",
   "not_violated",
@@ -2216,6 +2225,7 @@ export function recomputeCorrectionCounters(
   let retrieved: number | undefined;
   let heeded: number | undefined;
   let recurrence: number | undefined;
+  let overridden: number | undefined;
   let predicted: number | undefined;
   let predictHits: number | undefined;
   let notViolated: number | undefined;
@@ -2245,6 +2255,12 @@ export function recomputeCorrectionCounters(
       lastPredicted = evt.at;
     } else if (evt.kind === "predict_hit") {
       predictHits = (predictHits ?? 0) + 1;
+    } else if (evt.kind === "overridden") {
+      const ev = (evt.evidence ?? "").toLowerCase();
+      if (ev.startsWith(CRAFT_INDEPENDENT_VERIFIER_PREFIX_LOCAL) || ev.startsWith("owner-")) {
+        overridden = (overridden ?? 0) + 1;
+      }
+      lastOutcome = evt.at;
     } else if (evt.kind === "not_violated") {
       // Own counter, seeded only on its own event (mirrors predicted/predict_hit's
       // pattern) — see recordOutcome's matching branch for the same asymmetry.
@@ -2277,6 +2293,7 @@ export function recomputeCorrectionCounters(
     retrieved_count: retrieved,
     heeded_count: heeded,
     recurrence_count: recurrence,
+    ...(overridden !== undefined ? { overridden_count: overridden } : {}),
     predicted_count: predicted,
     predict_hits: predictHits,
     not_violated_count: notViolated,

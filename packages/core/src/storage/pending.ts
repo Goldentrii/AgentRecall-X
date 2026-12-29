@@ -334,8 +334,19 @@ export const PROPOSAL_DIGEST_HEX = 32;
  * AND is the tail of the row's id (proposalIdMatchesDigest), so the id the
  * owner approves names that content and nothing else.
  */
-export function proposalDigest(context: string, appliesWhen: string[] | undefined): string {
-  return crypto.createHash("sha256").update(JSON.stringify([context, appliesWhen ?? []])).digest("hex").slice(0, PROPOSAL_DIGEST_HEX);
+export function proposalDigest(
+  context: string,
+  appliesWhen: string[] | undefined,
+  ruleKind?: "correction" | "principle",
+  tradeoff?: string,
+): string {
+  const rk = ruleKind === "principle" ? "principle" : undefined;
+  const tr = typeof tradeoff === "string" && tradeoff.length > 0 ? tradeoff : undefined;
+  // Backward compatible: ordinary corrections with no tradeoff hash the exact legacy 2-tuple.
+  const payload = rk || tr
+    ? [context, appliesWhen ?? [], rk ?? "correction", tr ?? ""]
+    : [context, appliesWhen ?? []];
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, PROPOSAL_DIGEST_HEX);
 }
 
 /** True when `id` is an owner-gate proposal id carrying exactly `digest`. */
@@ -416,7 +427,7 @@ export async function stagePendingCorrection(project: string, input: StagePendin
         ? scrubForCloud(input.tradeoff.trim())
         : undefined;
       const ruleKind = input.rule_kind === "principle" ? "principle" : undefined;
-      const digest = complete ? proposalDigest(context, appliesWhen) : undefined;
+      const digest = complete ? proposalDigest(context, appliesWhen, ruleKind, tradeoff) : undefined;
       const retire: Array<{ file: string; record: PendingRecord }> = [];
       for (const entry of identity ? readPendingRaw(project) : []) {
         if (entry.record.kind !== input.kind) continue;
