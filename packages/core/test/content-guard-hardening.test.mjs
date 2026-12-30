@@ -291,6 +291,16 @@ const PII_POSITIVES = [
   { name: "PAN Mastercard dashed", input: "card 5555-5555-5555-4444 on file", gone: "5555-5555-5555-4444", placeholder: "[REDACTED:pan]" },
   { name: "PAN Amex 15", input: "amex 378282246310005 used", gone: "378282246310005", placeholder: "[REDACTED:pan]" },
   { name: "PAN Discover", input: "disc 6011111111111117 used", gone: "6011111111111117", placeholder: "[REDACTED:pan]" },
+  // Only 13 or more unbroken digits right after a lone "0." are exempt; these near misses still redact.
+  { name: "PAN spaced after 0.", input: "0.4012 8888 8888 1881", gone: "4012 8888 8888 1881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN dashed after 0.", input: "0.4012-8888-8888-1881", gone: "4012-8888-8888-1881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN after a version number", input: "1.0.4012888888881881", gone: "4012888888881881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN after 0, and a comma", input: "0,4012888888881881", gone: "4012888888881881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN after 0. and a space", input: "0. 4012888888881881", gone: "4012888888881881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN after 00.", input: "00.4012888888881881", gone: "4012888888881881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN after an abbreviation dot", input: "card Nr.4012888888881881 charged", gone: "4012888888881881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN after a list number", input: "1.4012888888881881", gone: "4012888888881881", placeholder: "[REDACTED:pan]" },
+  { name: "PAN after a number ending in 0", input: "10.4012888888881881", gone: "4012888888881881", placeholder: "[REDACTED:pan]" },
 ];
 
 const PII_NEGATIVES = [
@@ -303,6 +313,8 @@ const PII_NEGATIVES = [
   { name: "ISO date", input: "due 2026-10-16 at the latest" },
   { name: "git SHA", input: "see 9b84e68f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a" },
   { name: "20-digit run (too long for PAN)", input: "serial 41111111111111111111 noted" },
+  { name: "decimal whose fraction is PAN-shaped (known prefix, Luhn-valid)", input: "wilson95 0.34237195288961925 low" },
+  { name: "negative decimal whose fraction is PAN-shaped", input: "delta -0.34237195288961925" },
 ];
 
 describe("scrubPii / scrubForExport: PII redaction with checksum gates", () => {

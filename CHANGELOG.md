@@ -11,6 +11,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 - `session_end` lessons accept `action` (`new`, `confirm`, `update`, `replace`) and `target`, so the saving agent states how a lesson relates to a stored one instead of leaving it to title similarity. The old text of an updated or replaced lesson is kept in `previous`. Only the project that saved a lesson can update or replace it. Without `action`, matching is unchanged.
 
+### Fixed
+
+- **The export scrub no longer redacts the fraction of a `0.…` decimal as a card number.** A fraction that looks like one (for example `0.34237195288961925`) became `0.[REDACTED:pan]`, which is not valid JSON. 13 or more unbroken digits right after a lone `0.` are now left alone, so a card number written exactly there is no longer redacted. Not fixed: numbers of magnitude 1 or more, exponent forms and long integers can still be redacted, which breaks the JSON.
+- **The fixture bench is green again.** 3.7.0 added `scope` to every exported correction, which changes the corpus hash, but the lock was not renewed. `corpus-v1.lock.json` and the pinned fixture baseline are re-pinned with `--update-baselines`. The fixture files, metrics and per-item results are unchanged, so the corpus stays `corpus-v1`.
+
 ---
 
 ## [3.7.0] — 2026-12-30
