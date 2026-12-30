@@ -25,6 +25,10 @@ export interface ReviewItem {
   rule: string;
   why: string;
   appliesWhen: string[];
+  /** Optional rule subtype: "principle" renders a Design Principle badge. */
+  ruleKind?: "correction" | "principle";
+  /** Optional decision trade-off rendered verbatim so the owner approves exactly what activates. */
+  tradeoff?: string;
 }
 
 /** v3.6 Wave 4 — a PROPOSED habit awaiting the owner (user/habits.json). */
@@ -191,6 +195,7 @@ export function reviewSignInPage(v: ReviewSignInView): string {
 
 function item(it: ReviewItem, csrf: string): string {
   const user = it.scope === "user";
+  const isPrinciple = it.ruleKind === "principle";
   // A user-scope form names the scope and carries NO project field: the server picks the user scope
   // only from scope=user, never from a project value.
   const fields = hidden("id", it.id) + hidden("scope", user ? "user" : "project") + (user ? "" : hidden("project", it.project)) + hidden("csrf", csrf);
@@ -199,8 +204,10 @@ function item(it: ReviewItem, csrf: string): string {
     (user
       ? `<p class="badge" data-scope="user">${esc(GLOBAL_BADGE)}</p><p class="warn">${esc(GLOBAL_SENTENCE)}</p>`
       : "") +
+    (isPrinciple ? `<p class="badge" data-kind="principle">[Design Principle]</p>` : "") +
     `<p class="meta">${where} · ${esc(it.severity)} · proposed ${esc(it.seenCount)}× · first ${esc(it.firstSeen)} · last ${esc(it.lastSeen)}</p>` +
     `<p class="rule">${esc(it.rule)}</p>` +
+    (it.tradeoff ? `<p class="tradeoff"><strong>Trade-off:</strong> ${esc(it.tradeoff)}</p>` : "") +
     `<p class="why"><strong>Why:</strong> ${esc(it.why)}</p>` +
     `<p class="when"><strong>Applies when:</strong> ${it.appliesWhen.map((w) => `<code>${esc(w)}</code>`).join("")}</p>` +
     `<p class="id">${esc(it.id)}</p>` +

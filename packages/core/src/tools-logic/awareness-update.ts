@@ -1,15 +1,22 @@
 import * as path from "node:path";
 import {
   readAwarenessState,
+  readAwarenessArchive,
+  lessonKey,
+  plainTitle,
   mutateAwarenessState,
   createInitialState,
   initAwareness,
   addInsight,
   detectCompoundInsights,
   type LessonRef,
+  type StoredLessonAction,
 } from "../palace/awareness.js";
-import { addIndexedInsight, type IndexedInsight } from "../palace/insights-index.js";
+import { addIndexedInsight, readInsightsIndex, type IndexedInsight } from "../palace/insights-index.js";
 import { getRoot } from "../types.js";
+
+/** How a saved lesson relates to a stored one: StoredLessonAction, or "confirm" (the target held again). */
+export type LessonAction = StoredLessonAction | "confirm";
 
 export interface AwarenessUpdateInput {
   insights: Array<{
@@ -19,6 +26,10 @@ export interface AwarenessUpdateInput {
     source: string;
     source_project?: string;
     severity?: "critical" | "important" | "minor";
+    /** Omitted: decided by title similarity. */
+    action?: LessonAction;
+    /** Title of the stored lesson the action is about (not used by "new"). */
+    target?: string;
   }>;
   project?: string;
   trajectory?: string;
@@ -52,6 +63,14 @@ export interface ProcessedInsight {
   demoted?: LessonRef & { archived_into?: string };
   archive_dropped?: LessonRef[];
   evicted?: EvictedLesson[];
+  /** action "update": the title the stored lesson had before. */
+  updated_from?: string;
+  /** action "replace": the stored lesson this one retired. */
+  replaced?: string;
+  /** The action named a lesson that is not stored (or names several): saved as new. */
+  target_not_found?: string;
+  /** update / replace named a lesson another project saved: left alone, this one saved as new. */
+  target_not_owned?: { title: string; project: string };
 }
 
 /**
@@ -76,6 +95,11 @@ export interface LessonSaveReport {
   demoted: LessonRef[];
   archive_dropped: LessonRef[];
   evicted: EvictedLesson[];
+  /** Explicit actions; each list is present only when non-empty. */
+  updated?: Array<{ title: string; from: string }>;
+  replaced?: Array<{ title: string; replaced: string }>;
+  target_not_found?: Array<{ title: string; target: string }>;
+  target_not_owned?: Array<{ title: string; target: string; project: string }>;
 }
 
 export interface AwarenessUpdateResult {
@@ -101,11 +125,15 @@ export function buildLessonSaveReport(processed: ProcessedInsight[]): LessonSave
       r.rejected.push({ title: p.title, reason: p.action.slice("rejected:".length) });
       continue;
     }
+    if (p.updated_from !== undefined) (r.updated ??= []).push({ title: p.title, from: p.updated_from });
+    if (p.replaced !== undefined) (r.replaced ??= []).push({ title: p.title, replaced: p.replaced });
+    if (p.target_not_found !== undefined) (r.target_not_found ??= []).push({ title: p.title, target: p.target_not_found });
+    if (p.target_not_owned) (r.target_not_owned ??= []).push({ title: p.title, target: p.target_not_owned.title, project: p.target_not_owned.project });
     if (p.resurrected !== undefined) r.resurrected.push({ title: p.title, resurrected: p.resurrected });
     if (p.merged_into !== undefined) r.merged.push({ title: p.title, into: p.merged_into });
     if (p.indexed === "not_indexed") r.not_indexed.push(p.title);
     if (p.indexed === "confirmed") r.confirmed++;
-    else if (p.indexed === "added" && p.resurrected === undefined && p.merged_into === undefined) r.added++;
+    else if (p.indexed === "added" && p.resurrected === undefined && p.merged_into === undefined && p.updated_from === undefined) r.added++;
     if (p.demoted) r.demoted.push({ title: p.demoted.title, project: p.demoted.project });
     if (p.archive_dropped) r.archive_dropped.push(...p.archive_dropped);
     if (p.evicted) r.evicted.push(...p.evicted);
@@ -122,8 +150,13 @@ export function buildLessonSaveReport(processed: ProcessedInsight[]): LessonSave
 export function formatLessonWarnings(r: LessonSaveReport): string[] {
   const q = (t: string) => `'${t}'`;
   const lines: string[] = [];
-  for (const m of r.merged) lines.push(`Lesson ${q(m.title)} merged into existing lesson ${q(m.into)} (not added as new)`);
-  for (const x of r.resurrected) lines.push(`Lesson ${q(x.title)} not stored under its own title: archived lesson ${q(x.resurrected)} resurrected instead`);
+  const apart = `if they differ, save it again with session_end, action:"new"`;
+  for (const m of r.merged) lines.push(`Lesson ${q(m.title)} merged into existing lesson ${q(m.into)} (not added as new; ${apart})`);
+  for (const x of r.resurrected) lines.push(`Lesson ${q(x.title)} not stored under its own title: archived lesson ${q(x.resurrected)} resurrected instead (${apart})`);
+  for (const u of r.updated ?? []) lines.push(`Lesson ${q(u.from)} updated to ${q(u.title)}`);
+  for (const x of r.replaced ?? []) lines.push(`Lesson ${q(x.replaced)} retired, replaced by ${q(x.title)}`);
+  for (const x of r.target_not_found ?? []) lines.push(`Lesson ${q(x.title)} saved as new: no stored lesson matches target ${q(x.target)} (use its exact title, as recall shows it)`);
+  for (const x of r.target_not_owned ?? []) lines.push(`Lesson ${q(x.title)} saved as new: target ${q(x.target)} belongs to project ${x.project}, so only that project can update or replace it`);
   for (const t of r.not_indexed) lines.push(`Lesson store full: ${q(t)} not indexed (all 200 indexed lessons are confirmed 2+ times)`);
   for (const x of r.rejected) lines.push(`Lesson ${q(x.title)} rejected by the awareness quality gate (${x.reason})`);
   for (const e of r.evicted) {
@@ -142,6 +175,39 @@ function evictedOf(e: IndexedInsight, project: string | undefined): EvictedLesso
   // a directory name locally), and its own lesson must not be reported as another project's.
   const own = project?.toLowerCase();
   return { title: e.title, projects, other_project: projects.length > 0 && (!own || !projects.some((p) => p.toLowerCase() === own)) };
+}
+
+/** Shortest cut title ("…") trusted to name one lesson; recall cuts far later than this. */
+const MIN_CUT_TITLE = 24;
+
+/**
+ * Full title of the stored lesson `target` names, over every lesson store:
+ * equal normalized title, else — for a title cut with "…", as recall prints
+ * long ones — the only stored title that starts with it. Null when there is
+ * none or more than one, or the cut title is too short to name one lesson: a
+ * wrong target would retire a good lesson. `owners` are the projects each
+ * store names as its first saver ([] = global); the stores can disagree, since
+ * a confirmation re-creates a lesson the other store had dropped.
+ */
+function resolveLessonTarget(target: string | undefined): { title: string; owners: string[] } | null {
+  const wanted = String(target ?? "").trim();
+  const key = lessonKey(wanted);
+  if (key === "") return null;
+  const titles = new Map<string, { title: string; owners: string[] }>();
+  const note = (title: string, project: string | undefined) => {
+    const k = lessonKey(title);
+    if (k === "") return;
+    const entry = titles.get(k) ?? { title: plainTitle(title), owners: [] };
+    if (project && project !== "_global") entry.owners.push(project);
+    titles.set(k, entry);
+  };
+  for (const i of [...(readAwarenessState()?.topInsights ?? []), ...readAwarenessArchive()]) note(i.title, i.source_project);
+  for (const i of readInsightsIndex().insights) note(i.title, i.projects?.[0]);
+  const exact = titles.get(key);
+  if (exact !== undefined) return exact;
+  if (!/(…|\.\.\.)$/.test(wanted) || key.length < MIN_CUT_TITLE) return null;
+  const starts = [...titles].filter(([k]) => k.startsWith(key));
+  return starts.length === 1 ? starts[0][1] : null;
 }
 
 /**
@@ -175,37 +241,58 @@ export async function awarenessUpdate(input: AwarenessUpdateInput): Promise<Awar
   const results: ProcessedInsight[] = [];
   try {
   for (const insight of input.insights) {
+    const found = insight.action && insight.action !== "new" ? resolveLessonTarget(insight.target) : null;
+    // Confirming another project's lesson is fine; rewording or retiring it is that project's call.
+    const own = (insight.source_project ?? input.project)?.toLowerCase();
+    const otherOwner = insight.action === "confirm" ? undefined : found?.owners.find((o) => o.toLowerCase() !== own);
+    const target = found === null || otherOwner !== undefined ? null : found.title;
+    const targetMissing = insight.action !== undefined && insight.action !== "new" && target === null;
+    // "confirm" is a save under the target's own title, which matches it exactly in both stores.
+    const confirmed = insight.action === "confirm" ? target : null;
+    const title = confirmed ?? insight.title;
+    const action: StoredLessonAction | undefined =
+      insight.action === undefined ? undefined : targetMissing || insight.action === "confirm" ? "new" : insight.action;
+    const how = action ? { action, ...(target !== null ? { target } : {}) } : {};
     const result = await addInsight({
-      title: insight.title,
+      title,
       evidence: insight.evidence,
       appliesWhen: insight.applies_when,
       source: insight.source,
       source_project: insight.source_project ?? input.project ?? "_global",
-    });
+    }, how);
     // Rejected by quality gate — record reason, skip indexing
     if ("accepted" in result) {
       results.push({ title: insight.title, action: `rejected:${result.reason}` });
       continue;
     }
     const processed: ProcessedInsight = { title: insight.title, action: result.action };
-    if (result.resurrected) processed.resurrected = result.insight.title;
+    if (found !== null && otherOwner !== undefined) processed.target_not_owned = { title: found.title, project: otherOwner };
+    else if (targetMissing) processed.target_not_found = insight.target ?? "";
+    if (result.resurrected && confirmed === null) processed.resurrected = result.insight.title;
     // Merging into a lesson with the very same title is a plain confirmation.
-    else if (result.action === "merged" && result.insight.title !== insight.title) processed.merged_into = result.insight.title;
+    else if (result.action === "merged" && (action ? plainTitle(result.insight.title) : result.insight.title) !== title) processed.merged_into = result.insight.title;
     if (result.demoted) processed.demoted = result.demoted;
     if (result.archive_dropped) processed.archive_dropped = result.archive_dropped;
 
     const evicted: EvictedLesson[] = [];
+    let targetHit = result.target_hit === true;
     const indexed = await addIndexedInsight(
       {
-        title: insight.title,
+        title,
         source: insight.source,
         applies_when: insight.applies_when,
         projects: input.project ? [input.project] : undefined,
         file: undefined,
         severity: insight.severity ?? "important",
       },
-      { onEvict: (e) => evicted.push(evictedOf(e, input.project)) },
+      { ...how, onEvict: (e) => evicted.push(evictedOf(e, input.project)), onTarget: () => { targetHit = true; } },
     );
+    // Said from what the stores did: another session may have retired the target since it was looked up.
+    if (target !== null && (action === "update" || action === "replace")) {
+      if (!targetHit) processed.target_not_found = target;
+      else if (action === "update") processed.updated_from = target;
+      else processed.replaced = target;
+    }
     // A new index entry starts at confirmed_count 1; a confirmation is >= 2.
     processed.indexed = indexed === null ? "not_indexed" : indexed.confirmed_count === 1 ? "added" : "confirmed";
     if (evicted.length > 0) processed.evicted = evicted;

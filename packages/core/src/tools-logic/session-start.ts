@@ -11,6 +11,7 @@
  */
 
 import { resolveProject, slugForDetectedName, routeTenantProject, type RoutedBy } from "../storage/project.js";
+import { resolveProjectAlias, readProjectAliases } from "../storage/project-aliases.js";
 import { buildPortfolioView, PORTFOLIO_MAX, type PortfolioEntry, type PortfolioOverflowEntry, type PortfolioView } from "./portfolio.js";
 import { resetOwnedFiles, getSessionId, claimSessionStartOnce } from "../storage/session.js";
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
@@ -151,11 +152,11 @@ export function continuityHeaderText(allCrossProject: boolean | undefined): stri
  */
 export function hostedEmptyState(slug: string, staged: boolean = agentCorrectionsStaged(), hasMemory: boolean = false): string {
   const how = staged
-    ? "then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it."
-    : "then record each one with check, passing a structured human_correction {rule, why, applies_when}.";
+    ? "then propose each with check using human_correction {rule, why, applies_when} (kind:'principle' + tradeoff for principles); each activates once the owner approves."
+    : "then record each with check using human_correction {rule, why, applies_when} (kind:'principle' + tradeoff for principles).";
   // 2026-11-28: a project with journals or palace notes but no rules/cards is not a new memory (cards mode reads neither).
-  if (hasMemory) return `No rules or state card yet for ${slug}: it already has memory (journals or palace notes), so use recall to search it. To add rules, ask the user which rules every agent should follow, ${how} session_end before you stop writes the state card.`;
-  return `No memory yet for ${slug}: this is a new AgentRecall memory. Ask the user which rules every agent should follow, ${how} Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.`;
+  if (hasMemory) return `No rules or state card yet for ${slug}: memory exists (use recall). Ask the user which rules every agent should follow, ${how} session_end writes the state card (with success_metrics).`;
+  return `No memory yet for ${slug}: new AgentRecall memory. Ask the user which rules every agent should follow, ${how} Do not save rules with remember (notes only). session_end writes the first state card (with success_metrics).`;
 }
 
 /**
@@ -227,10 +228,23 @@ function toSlimCorrection(c: CorrectionRecord, asOfDay: string): SlimCorrection 
 
 /** v3.6 Wave 2A — at most this many P1 rules are shown in `advisory_rules`; the rest are counted in `rules_more`. */
 const ADVISORY_RULES_MAX = 10;
+/** At most this many design principles are shown in `principles`; the rest are counted in `principles_more`. */
+const PRINCIPLES_MAX = 10;
 
 /** An advisory (P1) rule for the payload: the rule only, no context and no KPI fields; `scope` only on a user rule. */
 function toAdvisoryRule(c: CorrectionRecord): SlimCorrection {
   return { id: c.id, severity: c.severity, rule: displayRule(c), ...(c.scope === "user" ? { scope: "user" as const } : {}) };
+}
+
+/** A design principle for the payload: rule + optional tradeoff; `scope` only on a user principle. */
+function toSlimPrinciple(c: CorrectionRecord): SlimCorrection {
+  return {
+    id: c.id,
+    severity: c.severity,
+    rule: displayRule(c),
+    ...(c.scope === "user" ? { scope: "user" as const } : {}),
+    ...(c.tradeoff ? { tradeoff: sliceAtWord(c.tradeoff, 160) } : {}),
+  };
 }
 
 /**
@@ -315,6 +329,7 @@ const SECTION_CHAR_LIMITS = {
   continuity_next_step: 160,  // per continuity entry next_step (UTF-8 BYTES, only when present)
   continuity_total: 500,     // total serialized continuity budget (JSON chars)
   advisory_total: 1200,      // total serialized advisory_rules budget (JSON chars, P1 only; first P1 always shown)
+  principles_total: 1200,    // total serialized principles budget (JSON chars; first principle always shown)
 } as const;
 
 /**
@@ -331,6 +346,20 @@ function applyAdvisoryBudget(p1Ranked: CorrectionRecord[]): CorrectionRecord[] {
     if (shown.length >= ADVISORY_RULES_MAX) break;
     const itemSize = JSON.stringify(toAdvisoryRule(c)).length + 1;
     if (shown.length > 0 && used + itemSize > SECTION_CHAR_LIMITS.advisory_total) break;
+    shown.push(c);
+    used += itemSize;
+  }
+  return shown;
+}
+
+/** Independent budget for design principles (same shape as applyAdvisoryBudget). */
+function applyPrinciplesBudget(ranked: CorrectionRecord[]): CorrectionRecord[] {
+  const shown: CorrectionRecord[] = [];
+  let used = 1;
+  for (const c of ranked) {
+    if (shown.length >= PRINCIPLES_MAX) break;
+    const itemSize = JSON.stringify(toSlimPrinciple(c)).length + 1;
+    if (shown.length > 0 && used + itemSize > SECTION_CHAR_LIMITS.principles_total) break;
     shown.push(c);
     used += itemSize;
   }
@@ -440,6 +469,8 @@ export interface SlimCorrection {
    * project; renderers mark it "(all projects)". Absent on a project rule.
    */
   scope?: "user";
+  /** Optional decision trade-off for `kind: "principle"` records. Absent on regular rules. */
+  tradeoff?: string;
 }
 
 export interface SessionStartResult {
@@ -533,6 +564,14 @@ export interface SessionStartResult {
    * (no context). Absent when there is none to show, and in the A/B OFF arm.
    */
   advisory_rules?: SlimCorrection[];
+  /**
+   * Active design principles (`kind: "principle"`) of both scopes, ranked and deduplicated.
+   * Partitioned out of `corrections` and `advisory_rules` so they are never double-rendered.
+   * Absent when empty and in the A/B OFF arm.
+   */
+  principles?: SlimCorrection[];
+  /** Active design principles omitted by the budget cap. Absent when 0. */
+  principles_more?: number;
   /**
    * v3.6 Wave 4 — owner-activated Habits (user/habits.json, status "active") that apply to this project: one
    * imperative sentence each (≤120 chars), at most 8. Candidates and proposals are never here. Absent when empty,
@@ -653,6 +692,14 @@ export interface SessionStartResult {
    */
   routed_by?: RoutedBy;
   /**
+   * Set only when the caller NAMED a project that is an owner-created alias (a project merged into this one, see
+   * storage/project-aliases.ts): the old name the caller passed. The text output carries one line telling the agent to
+   * use `project` from now on. Absent otherwise, so existing payloads are unchanged.
+   */
+  project_alias_of?: string;
+  /** With project_alias_of: "merge" when the alias was left by `ar project merge`, "manual" for `ar project alias`. */
+  project_alias_kind?: "merge" | "manual";
+  /**
    * v3.6 Wave 3 — Portfolio panorama: up to 6 active projects (`slug, goal, next, blockers, age_days, current`,
    * plus `card_age_days, stale, behind`: how far each state card can be trusted) from the store's state cards and
    * recency index. Unnamed call (absent/"auto"): present when at least two projects are active, or whenever routing
@@ -698,6 +745,18 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   const slug = route ? route.slug : await resolveProject(input.project);
   // Hosted: named means the router took it as an explicit choice ("AUTO" or "  " fold to auto there).
   const projectNamed = route ? route.routed_by === "explicit" : Boolean(input.project && input.project !== "auto");
+  // An explicitly named project reached through an owner-created alias: say so (read-only lookup, nothing written).
+  let projectAliasOf: string | undefined;
+  let projectAliasKind: "merge" | "manual" | undefined;
+  if (projectNamed && typeof input.project === "string") {
+    const named = isTenantScoped() ? input.project.trim().toLowerCase() : input.project;
+    const a = resolveProjectAlias(named);
+    if (a.via !== undefined && a.slug === slug) {
+      projectAliasOf = a.via;
+      const table = readProjectAliases().aliases;
+      projectAliasKind = Object.prototype.hasOwnProperty.call(table, a.via) && table[a.via].merge_id === null ? "manual" : "merge";
+    }
+  }
   // Cards v2 (G6): "cards" skips every read below that is not Owner / HARD RULES / State; side effects run in both modes.
   const mode: SessionStartMode = input.mode ?? "full";
   const full = mode === "full";
@@ -1216,12 +1275,14 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // (always in a tenant scope; locally AGENT_RECALL_USER_RULES=1). readCorrections never creates a directory.
   const userScopeOn = userScopeEnabled();
   const userCorrectionsOnce = userScopeOn ? readCorrections(USER_SCOPE_PROJECT) : [];
-  // P0: EVERY active P0 of both scopes (no cap: a P0 is never dropped), user records first so a cross-scope
-  // duplicate keeps the user record; then ranked as before.
+  // Partition design principles (`kind: "principle"`) out of HARD RULES and Advisory rules so they
+  // render under their own dedicated section and are never double-rendered.
+  // Share `seenRuleIdentities` so a principle duplicating an existing hard/advisory rule never renders twice.
+  const isPrinciple = (r: CorrectionRecord): boolean => r.kind === "principle";
   const seenRuleIdentities = new Set<string>();
   const p0Pool = dedupeByRuleIdentity([
-    ...tagScope(readP0Corrections(USER_SCOPE_PROJECT, userCorrectionsOnce), true),
-    ...tagScope(readP0Corrections(slug, allCorrectionsOnce), false),
+    ...tagScope(readP0Corrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter((r) => !isPrinciple(r)), true),
+    ...tagScope(readP0Corrections(slug, allCorrectionsOnce).filter((r) => !isPrinciple(r)), false),
   ], seenRuleIdentities);
   const severityRanked = rankCorrections(p0Pool);
   // P1: active P1s of both scopes, deduplicated against each other and against the P0s above, ranked; at most
@@ -1229,11 +1290,17 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // always), the rest counted. `p1Shown` is the post-budget list: it alone feeds the payload, the "retrieved"
   // outcomes and `hasRules`.
   const p1Ranked = rankCorrections(dedupeByRuleIdentity([
-    ...tagScope(readActiveCorrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter((r) => r.severity !== "p0"), true),
-    ...tagScope(activeCorrectionsOnce.filter((r) => r.severity !== "p0"), false),
+    ...tagScope(readActiveCorrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter((r) => r.severity !== "p0" && !isPrinciple(r)), true),
+    ...tagScope(activeCorrectionsOnce.filter((r) => r.severity !== "p0" && !isPrinciple(r)), false),
   ], seenRuleIdentities));
   const p1Shown = applyAdvisoryBudget(p1Ranked);
   const p1More = p1Ranked.length - p1Shown.length;
+  const principleRanked = rankCorrections(dedupeByRuleIdentity([
+    ...tagScope(readActiveCorrections(USER_SCOPE_PROJECT, userCorrectionsOnce).filter(isPrinciple), true),
+    ...tagScope(activeCorrectionsOnce.filter(isPrinciple), false),
+  ], seenRuleIdentities));
+  const principlesShown = applyPrinciplesBudget(principleRanked);
+  const principlesMoreVal = principleRanked.length - principlesShown.length;
   // Evolution p3 (AGENT_RECALL_ACTIVATION=1, default OFF): activation
   // TIE-BREAK applied strictly AFTER rankCorrections' own severity/
   // proof_confidence keys (see activation.ts::activationTieBreak's own doc
@@ -1270,7 +1337,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     const todayStr = new Date().toLocaleDateString("sv");
     const nowISO = new Date().toISOString();
     // v3.6 Wave 2A: every rule actually returned — the P0s and the shown P1s — each in its own ledger.
-    for (const c of abArm === "off" ? rawCorrections : [...rawCorrections, ...p1Shown]) {
+    for (const c of abArm === "off" ? rawCorrections : [...rawCorrections, ...p1Shown, ...principlesShown]) {
       if (c.last_retrieved && new Date(c.last_retrieved).toLocaleDateString("sv") === todayStr) continue; // already counted today
       const ledger = c.scope === "user" ? USER_SCOPE_PROJECT : slug;
       try {
@@ -1304,6 +1371,9 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   const advisorySlim = p1Shown.map(toAdvisoryRule);
   const advisoryRules: SlimCorrection[] | undefined = abArm !== "off" && advisorySlim.length > 0 ? advisorySlim : undefined;
   const rulesMore: number | undefined = abArm !== "off" && p1More > 0 ? p1More : undefined;
+  const principlesSlim = principlesShown.map(toSlimPrinciple);
+  const principles: SlimCorrection[] | undefined = abArm !== "off" && principlesSlim.length > 0 ? principlesSlim : undefined;
+  const principlesMore: number | undefined = abArm !== "off" && principlesMoreVal > 0 ? principlesMoreVal : undefined;
   // v3.6 Wave 4 — owner-activated habits (user scope only; readHabits never creates a file). Rule-like, so the A/B
   // OFF arm suppresses them like every correction surface.
   let habits: SessionStartResult["habits"];
@@ -1416,7 +1486,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
   // Cards v1: a state card with any field filled is project memory; a frontmatter-only file is not.
   const hasStateContent = Boolean(stateCard && stateCardHasContent(stateCard));
   // v3.6 Wave 2A: advisory (P1) rules are rules shown to the agent, so they make the project non-empty too.
-  const hasRules = correctionsSlim.length > 0 || advisorySlim.length > 0;
+  const hasRules = correctionsSlim.length > 0 || advisorySlim.length > 0 || principlesSlim.length > 0;
   const isEmpty = full
     ? !resume && !hasRules && !todayBrief && !yesterdayBrief && olderCount === 0 && !hasCaptures && !hasPalaceContent && !hasStateContent
     : !ownerCard && !hasRules && !hasStateContent && readBehaviorPolicies(slug).rules.length === 0; // Cards v2: empty when it would render no card and no rule (P0 or behaviour policy)
@@ -1723,6 +1793,8 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     corrections,
     ...(advisoryRules ? { advisory_rules: advisoryRules } : {}),
     ...(rulesMore !== undefined ? { rules_more: rulesMore } : {}),
+    ...(principles ? { principles } : {}),
+    ...(principlesMore !== undefined ? { principles_more: principlesMore } : {}),
     ...(habits ? { habits } : {}),
     ...(pendingCorrections ? { pending_corrections: pendingCorrections } : {}),
     resume,
@@ -1759,6 +1831,7 @@ export async function sessionStart(input: SessionStartInput): Promise<SessionSta
     ...(sessionRef !== undefined ? { session_ref: sessionRef } : {}),
     // v3.6 Wave 3 (absent-when-unset: no routed_by locally; no portfolio keys when the section is not shown).
     ...(route ? { routed_by: route.routed_by } : {}),
+    ...(projectAliasOf !== undefined ? { project_alias_of: projectAliasOf, project_alias_kind: projectAliasKind ?? "merge" } : {}),
     ...(portfolio ? { portfolio } : {}),
     ...(portfolioView && portfolioView.more.length > 0 ? { portfolio_more: portfolioView.more } : {}),
     ...(portfolioView && portfolioView.split.length > 0 ? { portfolio_split_slugs: portfolioView.split } : {}),

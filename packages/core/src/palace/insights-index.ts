@@ -16,6 +16,7 @@ import { syncToSupabase } from "../supabase/sync.js";
 import { scrubForCloud } from "../storage/content-guard.js";
 import { withLock } from "../storage/filelock.js";
 import { pickFairShareVictim, GLOBAL_OWNER } from "./fair-share.js";
+import { lessonKey, type StoredLessonAction } from "./awareness.js";
 import { tokenizeWords, NON_ASCII_RE } from "../helpers/tokenize.js";
 
 // ── Stopwords for title normalization ────────────────────────────────────────
@@ -90,8 +91,51 @@ export function tokenOverlap(a: Set<string>, b: Set<string>): number {
 }
 
 /**
- * Find the most similar existing insight by title.
- * Returns the insight if containment-based overlap >= 0.6, else null.
+ * Index merge rule (false-merge fix, 2026-12-30). Two titles are the same
+ * lesson when their normalized token sets are equal, or when they share at
+ * least MIN_SHARED_TOKENS tokens that make up at least MIN_CONTAINMENT of the
+ * SHORTER set (tokenOverlap, the old rule) AND at least MIN_COVERAGE of the
+ * LONGER set.
+ *
+ * Containment alone let a few generic words decide: "Hosted data must stay
+ * private" (5 tokens) merged into "Hosted token/usage metrics must stay
+ * aggregate unless PRIVACY.md changes" (10 tokens) on "hosted / must / stay"
+ * (3/5 = 0.6), and a 1-token title merged into any title holding that token
+ * (1/1 = 1.0). The coverage floor keeps those apart (3/10 = 0.3) while every
+ * paraphrase pinned in lesson-false-merge.test.mjs and
+ * cjk-insights-promotion.test.mjs still merges (lowest coverage 0.67). A
+ * short generalisation of a long lesson ("Run migrations before deploy",
+ * 3 of 8 tokens) is now kept apart: a duplicate loses nothing, a false merge
+ * discards the new title.
+ */
+const MIN_SHARED_TOKENS = 2;
+const MIN_CONTAINMENT = 0.6;
+const MIN_COVERAGE = 0.4;
+
+/**
+ * The merge score of two normalized title sets: 0 when they fail the index
+ * merge rule above, else containment + coverage (up to 2, equal sets score
+ * 2). The sum ranks candidates, so of two titles that both contain a short
+ * query the closer-sized one wins instead of the first in the list. Every
+ * "same title?" decision on index titles goes through this (findSimilarInsight
+ * and dream-admission's ledger and promotion checks). Pure.
+ */
+export function titleMatchScore(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const token of a) {
+    if (b.has(token)) shared++;
+  }
+  if (shared === a.size && shared === b.size) return 2;
+  if (shared < MIN_SHARED_TOKENS) return 0;
+  const containment = shared / Math.min(a.size, b.size);
+  const coverage = shared / Math.max(a.size, b.size);
+  return containment >= MIN_CONTAINMENT && coverage >= MIN_COVERAGE ? containment + coverage : 0;
+}
+
+/**
+ * Find the most similar existing insight by title: the highest
+ * titleMatchScore above 0 (see the index merge rule above), else null.
  */
 export function findSimilarInsight(
   title: string,
@@ -105,8 +149,8 @@ export function findSimilarInsight(
 
   for (const insight of insights) {
     const existing = normalizeTitle(insight.title);
-    const score = tokenOverlap(incoming, existing);
-    if (score >= 0.6 && score > bestScore) {
+    const score = titleMatchScore(incoming, existing);
+    if (score > 0 && score > bestScore) {
       bestScore = score;
       bestInsight = insight;
     }
@@ -198,7 +242,7 @@ export function writeInsightsIndex(index: InsightsIndex): void {
 /**
  * Add or update an insight in the index.
  *
- * Confirm-first: if a similar insight already exists (containment overlap >= 0.6),
+ * Confirm-first: if a similar insight already exists (findSimilarInsight's merge rule),
  * strengthen it instead of creating a new entry. This is the primary mechanism
  * that drives the confirmation rate above 1%.
  *
@@ -210,6 +254,11 @@ export function writeInsightsIndex(index: InsightsIndex): void {
  */
 export interface AddIndexedInsightOptions {
   onEvict?: (evicted: IndexedInsight) => void;
+  /** As in AddInsightOptions: only an equal title matches; "update" / "replace" act on `target`. */
+  action?: StoredLessonAction;
+  target?: string;
+  /** Called inside the lock when `target` was here and was updated or removed. */
+  onTarget?: () => void;
 }
 
 export async function addIndexedInsight(
@@ -220,8 +269,26 @@ export async function addIndexedInsight(
   const index = readInsightsIndex();
   const now = new Date().toISOString();
 
-  // Confirm-first: use containment-based overlap at 0.6 threshold
-  const existing = findSimilarInsight(insight.title, index.insights);
+  const byTitle = (t: string) => {
+    const key = lessonKey(t);
+    return key === "" ? undefined : index.insights.find((i) => lessonKey(i.title) === key);
+  };
+  if ((opts.action === "update" || opts.action === "replace") && opts.target) {
+    const old = byTitle(opts.target);
+    if (old) opts.onTarget?.();
+    if (old && opts.action === "update" && [undefined, old].includes(byTitle(insight.title))) {
+      // The same entry reworded: the confirm branch below bumps its count.
+      old.title = insight.title;
+      old.source = insight.source;
+      old.severity = insight.severity;
+      old.applies_when = [];
+    } else if (old) {
+      index.insights.splice(index.insights.indexOf(old), 1);
+    }
+  }
+
+  // Confirm-first: the index merge rule (titleMatchScore), or an equal title when the saver stated the relation
+  const existing = opts.action ? byTitle(insight.title) : findSimilarInsight(insight.title, index.insights);
 
   if (existing) {
     existing.confirmed_count++;

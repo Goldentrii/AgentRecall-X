@@ -77,6 +77,13 @@ export interface HumanCorrectionStructured {
    * when the store has the user scope disabled (userScopeEnabled). Any other value is invalid.
    */
   scope?: "user" | "project";
+  /**
+   * Optional rule kind: "correction" (default, authoritative behavioral rule) or
+   * "principle" (durable decision principle used to resolve trade-offs).
+   */
+  kind?: "correction" | "principle";
+  /** Optional trade-off polarity for principles (e.g. "prefer A over B when C"). */
+  tradeoff?: string;
 }
 
 export interface CheckInput {
@@ -236,13 +243,16 @@ export const PROPOSAL_WHY_MAX = 600;
 /** applies_when becomes tags and context keys on activation, so it is capped as well: entries, and characters per entry. */
 export const PROPOSAL_WHEN_MAX_ITEMS = 8;
 export const PROPOSAL_WHEN_ITEM_MAX = 60;
+export const PROPOSAL_TRADEOFF_MAX = 400;
+const PRINCIPLE_BAN_RE = /^\s*(?:never|do\s+not|don'?t|must\s+not|forbidden|禁止|不得|切勿|绝不)\b/i;
 
-function overCaps(rule: string, why: string, appliesWhen: readonly string[]): string {
+function overCaps(rule: string, why: string, appliesWhen: readonly string[], tradeoff?: string): string {
   return [
     rule.length > PROPOSAL_RULE_MAX ? `rule: longer than ${PROPOSAL_RULE_MAX} characters` : "",
     why.length > PROPOSAL_WHY_MAX ? `why: longer than ${PROPOSAL_WHY_MAX} characters` : "",
     appliesWhen.length > PROPOSAL_WHEN_MAX_ITEMS ? `applies_when: more than ${PROPOSAL_WHEN_MAX_ITEMS} entries` : "",
     appliesWhen.some((w) => w.length > PROPOSAL_WHEN_ITEM_MAX) ? `applies_when: an entry longer than ${PROPOSAL_WHEN_ITEM_MAX} characters` : "",
+    tradeoff && tradeoff.length > PROPOSAL_TRADEOFF_MAX ? `tradeoff: longer than ${PROPOSAL_TRADEOFF_MAX} characters` : "",
   ].filter(Boolean).join("; ");
 }
 
@@ -263,6 +273,8 @@ export interface StagedProposal {
   why: string;
   applies_when: string[];
   digest: string;
+  rule_kind?: "correction" | "principle";
+  tradeoff?: string;
 }
 
 /**
@@ -281,11 +293,18 @@ export function readStagedProposal(row: PendingRecord): StagedProposal | null {
   const why = row.context.slice(cut + WHY_SEPARATOR.length).trim();
   if (!rule || !why) return null;
   // Over the caps (older code, or edited): the owner could not read all of it, so it is not approvable.
-  if (overCaps(rule, why, row.applies_when)) return null;
-  const digest = proposalDigest(row.context, row.applies_when);
+  if (overCaps(rule, why, row.applies_when, row.tradeoff)) return null;
+  const digest = proposalDigest(row.context, row.applies_when, row.rule_kind, row.tradeoff);
   // The stored digest AND the id must both name this exact content: the owner approves by id.
   if (row.digest !== digest || !proposalIdMatchesDigest(row.id, digest)) return null;
-  return { rule, why, applies_when: row.applies_when, digest };
+  return {
+    rule,
+    why,
+    applies_when: row.applies_when,
+    digest,
+    ...(row.rule_kind === "principle" ? { rule_kind: "principle" as const } : {}),
+    ...(row.tradeoff ? { tradeoff: row.tradeoff } : {}),
+  };
 }
 
 /** Partial captures an agent may still discard or complete; a proposal awaiting the owner is not one. */
@@ -349,7 +368,7 @@ export async function confirmPendingCorrection(project: string, id: string): Pro
         "have the agent re-submit it in the structured form, or reject it",
     };
   }
-  const { rule, why, applies_when } = proposal;
+  const { rule, why, applies_when, rule_kind, tradeoff } = proposal;
   // Counted, not matched by id: stores written before 3.5.4 can hold two records with one id (date + rule slug).
   const before = readCorrections(slug);
   const beforeIds = new Set(before.map((c) => c.id));
@@ -364,7 +383,15 @@ export async function confirmPendingCorrection(project: string, id: string): Pro
       confidence: "high",
       // User scope: no project — check() never resolves one under userScopeOnly.
       ...(userScope ? {} : { project: slug }),
-      human_correction: { rule, why, applies_when, pending_id: id, ...(userScope ? { scope: "user" as const } : {}) },
+      human_correction: {
+        rule,
+        why,
+        applies_when,
+        pending_id: id,
+        ...(userScope ? { scope: "user" as const } : {}),
+        ...(rule_kind === "principle" ? { kind: "principle" as const } : {}),
+        ...(tradeoff ? { tradeoff } : {}),
+      },
     }, { authoredBy: credentialKeyOf(row.authored_by), skipRecorrection: true, ...(userScope ? { userScopeOnly: true } : {}) });
   } catch (err) {
     // The write may or may not have happened: say which, never a bare failure.
@@ -529,18 +556,44 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
             ...hc,
             rule: typeof hc.rule === "string" ? cleanProposalText(hc.rule) : hc.rule,
             why: typeof hc.why === "string" ? cleanProposalText(hc.why) : hc.why,
+            ...(typeof hc.tradeoff === "string" ? { tradeoff: cleanProposalText(hc.tradeoff) } : {}),
             applies_when: Array.isArray(hc.applies_when) ? hc.applies_when.map((t) => cleanProposalText(String(t))).filter(Boolean) : hc.applies_when,
           }
         : hc;
+      const cleanTradeoff = typeof proposed.tradeoff === "string" && proposed.tradeoff.trim()
+        ? (gated ? proposed.tradeoff.trim() : proposed.tradeoff.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim())
+        : undefined;
       const validation = validateStructuredCorrection(proposed);
+      const principleBanErr = validation.ok && proposed.kind === "principle" && PRINCIPLE_BAN_RE.test(proposed.rule ?? "")
+        ? "principle cannot use hard-ban phrasing (record bans as kind:'correction' so they stay in HARD RULES)"
+        : "";
+      const tradeoffTooLong = !gated && validation.ok && cleanTradeoff && cleanTradeoff.length > PROPOSAL_TRADEOFF_MAX
+        ? `tradeoff: longer than ${PROPOSAL_TRADEOFF_MAX} characters`
+        : "";
       const tooLong = gated && validation.ok
-        ? overCaps(proposed.rule ?? "", proposed.why ?? "", proposed.applies_when ?? [])
+        ? overCaps(proposed.rule ?? "", proposed.why ?? "", proposed.applies_when ?? [], cleanTradeoff)
         : "";
       // Local channel: the rule is stored whole, so an over-long one is refused, never cut.
       const ruleTooLong = !gated && validation.ok && (proposed.rule ?? "").trim().length > RULE_STORE_MAX
         ? `rule: longer than ${RULE_STORE_MAX} characters`
         : "";
-      if (ruleTooLong) {
+      if (principleBanErr) {
+        gateRejection = principleBanErr;
+        correctionPending = {
+          status: "invalid_structured",
+          reason: principleBanErr,
+          agent_instruction:
+            "Hard bans ('Never...', 'Do not...', 'Must not...') belong in HARD RULES as kind:'correction'. " +
+            "Re-call check() with kind:'correction' (or omit kind), or rewrite the principle as a durable trade-off.",
+        };
+      } else if (tradeoffTooLong) {
+        gateRejection = tradeoffTooLong;
+        correctionPending = {
+          status: "invalid_structured",
+          reason: tradeoffTooLong,
+          agent_instruction: `Shorten tradeoff to at most ${PROPOSAL_TRADEOFF_MAX} characters and call check() again. Nothing was stored.`,
+        };
+      } else if (ruleTooLong) {
         gateRejection = ruleTooLong;
         correctionPending = {
           status: "invalid_structured",
@@ -564,6 +617,8 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         gateRejection = reason;
         const stageRes = await stagePendingCorrection(target, {
           kind: "correction",
+          ...(hc.kind === "principle" ? { rule_kind: "principle" as const } : {}),
+          ...(typeof hc.tradeoff === "string" && hc.tradeoff.trim() ? { tradeoff: hc.tradeoff.trim() } : {}),
           channel: "check_structured_incomplete",
           text: [hc.rule?.trim(), hc.why?.trim()].filter(Boolean).join("\n\nWhy: ") || "(empty structured correction)",
           rule: hc.rule,
@@ -584,15 +639,16 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
         const rule = proposed.rule!;
         const stageRes = await stagePendingCorrection(target, {
           kind: "correction",
+          ...(hc.kind === "principle" ? { rule_kind: "principle" as const } : {}),
+          ...(cleanTradeoff ? { tradeoff: cleanTradeoff } : {}),
           channel: "check_structured_unconfirmed",
           text: `${rule}${WHY_SEPARATOR}${proposed.why!}`,
           // The whole rule (already capped at PROPOSAL_RULE_MAX): what the owner reads is what activates.
           rule,
           keepWholeRule: true,
           applies_when: proposed.applies_when,
-          // Same input the active path classifies (the FULL rule, never the why),
-          // so the severity the owner sees is the severity that gets activated.
-          severity: detectSeverity(rule),
+          // Principles are always P1 trade-off guides, never P0 hard rules.
+          severity: hc.kind === "principle" ? "p1" : detectSeverity(rule),
           reason: "structured correction from an agent channel — awaiting the owner's confirmation",
           source: getSessionId(),
           authoredBy: requestCredential(),
@@ -642,7 +698,9 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           // Severity from the RULE sentence ONLY — evidence text must never
           // escalate a p1 preference into a p0 override. Shared classifier
           // (corrections.ts detectSeverity) — see the module-level note above.
-          const severity: "p0" | "p1" = detectSeverity(rule);
+          const corrKind = hc.kind === "principle" ? "principle" : "correction";
+          // Principles are trade-off guides, never P0 HARD RULES.
+          const severity: "p0" | "p1" = corrKind === "principle" ? "p1" : detectSeverity(rule);
           // applies_when tokens fold into tags (the existing p1 context-match
           // mechanism) alongside the auto-generated ones.
           const corrTags = Array.from(new Set([...generateTags(`${rule} ${why}`), ...appliesWhen]));
@@ -656,11 +714,14 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
             : `${corrDate}-r${crypto.createHash("sha256").update(corrRule).digest("hex").slice(0, 8)}`;
           // E3: matched BEFORE the write — on-write consolidation folds a same-identity rule into the
           // existing record, after which "was it already surfaced" can no longer be told apart.
-          const recorrectionTargets = origin.skipRecorrection ? [] : findRecorrectionTargets(target, corrRule);
+          const recorrectionTargets = origin.skipRecorrection || corrKind === "principle" ? [] : findRecorrectionTargets(target, corrRule);
+          const corrTradeoff = cleanTradeoff ? cleanTradeoff.slice(0, PROPOSAL_TRADEOFF_MAX) : undefined;
           const writeResult = await writeCorrection(target, {
             id: corrId,
             date: corrDate,
             severity,
+            kind: corrKind,
+            ...(corrTradeoff ? { tradeoff: corrTradeoff } : {}),
             project: target,
             rule: corrRule,
             context: corrText,

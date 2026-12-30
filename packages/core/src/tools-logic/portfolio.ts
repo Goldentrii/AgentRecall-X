@@ -11,6 +11,8 @@
  *   - the recency index (`recent-sessions.jsonl`), for "touched lately" even without a state card.
  * A project counts as active when it has a state card with content or a recency entry. Ordered by last
  * activity (newest first); the current project, when active, is always kept inside the cap.
+ * A project merged into another (storage/project-aliases.ts) is never listed under its old name, even when that
+ * folder came back; sessions recorded under the old name count for the project it was merged into.
  * Two renderings: the full section (unnamed session_start) and a compact one-line "Other projects" list
  * (a named session_start, whose own state card is already shown above it).
  * Never throws: a broken source yields fewer entries, never a failed session_start.
@@ -18,6 +20,7 @@
 import * as fs from "node:fs";
 import { projectsRootDir } from "../storage/paths.js";
 import { isValidProjectSlug } from "../storage/project.js";
+import { resolveProjectAlias } from "../storage/project-aliases.js";
 import { readStateCard, stateCardHasContent, STATE_CARD_STALE_DAYS, type StateCard } from "../storage/state-card.js";
 import { readRecentSessions } from "../storage/recency-index.js";
 import { truncateUtf8Bytes } from "../storage/fs-utils.js";
@@ -81,6 +84,8 @@ function projectDirs(): string[] {
     return fs.readdirSync(dir, { withFileTypes: true })
       .filter((e) => e.isDirectory() && isValidProjectSlug(e.name))
       .map((e) => e.name)
+      // Same rule as hosted routing: an alias source is not a project, even when its directory reappeared.
+      .filter((slug) => resolveProjectAlias(slug).slug === slug)
       .sort()
       .slice(0, PORTFOLIO_SCAN_MAX);
   } catch {
@@ -148,8 +153,9 @@ export function buildPortfolioView(
     const recentAt = new Map<string, number>();
     for (const e of readRecentSessions(100)) {
       const t = Date.parse(e.ts);
-      if (!known.has(e.slug) || Number.isNaN(t) || t > nowMs) continue;
-      if (t > (recentAt.get(e.slug) ?? -Infinity)) recentAt.set(e.slug, t);
+      const slug = typeof e.slug === "string" ? resolveProjectAlias(e.slug).slug : e.slug;
+      if (!known.has(slug) || Number.isNaN(t) || t > nowMs) continue;
+      if (t > (recentAt.get(slug) ?? -Infinity)) recentAt.set(slug, t);
     }
     const rows: Array<PortfolioEntry & { at: number }> = [];
     for (const slug of dirs) {

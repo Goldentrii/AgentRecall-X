@@ -308,6 +308,44 @@ export function hostedAgentPrompt(b: string): string {
   ].join("\n");
 }
 
+export function starterSkillsPrompt(b: string): string {
+  return [
+    `Help me set up the 3 core skills for this project using AgentRecall (${b}/mcp):`,
+    ``,
+    `1. Design Principles (how we make trade-offs; never hard bans):`,
+    `   Call check with human_correction: { rule, why, applies_when, kind: "principle", tradeoff, scope: "user" | "project" }.`,
+    `   Ask me for 3-5 durable trade-off principles (not "never do X" bans — save bans as default kind: "correction").`,
+    `   Because this server stages proposals, tell me to approve them at ${b}/review.`,
+    `2. Project Goals (measurable targets, not vague wishes):`,
+    `   Call session_end with state.success_metrics: ["metric: baseline -> target; guard: <bound>"].`,
+    `   Ask me for 1-3 measurable success metrics for this project.`,
+    `3. Empirical Research (evidence over opinion before building):`,
+    `   Before starting a new feature or refactor, inspect real files/logs and run at least one concrete check.`,
+    `   If AgentCraft MCP is installed, compile with agent_craft_compile(template="empirical-research").`,
+    `   Otherwise score every principle (ALIGN | TENSION | VIOLATION) and goal (MOVES_METRIC | NEUTRAL | REGRESSES), then emit GO | PIVOT | REJECT.`,
+    ``,
+    `Full starter kit: ${REPO_URL}/blob/main/docs/starter-kit.md`,
+  ].join("\n");
+}
+
+export function gptCodexInstructions(b: string): string {
+  return [
+    `# AgentRecall + 3 Core Skills (ChatGPT / Custom GPT & Codex)`,
+    `MCP server: ${b}/mcp (Streamable HTTP, OAuth sign-in in browser — never paste tokens).`,
+    ``,
+    `Every session:`,
+    `1. Call session_start(project="auto") first and follow loaded rules, design principles, and state.success_metrics.`,
+    `2. Recommended 3 core skills to use in this workspace:`,
+    `   - /design-principles: propose trade-off guides via check({ human_correction: { rule, why, applies_when, kind: "principle", tradeoff } }). Keep hard bans as kind: "correction".`,
+    `   - /project-goals: save measurable targets via session_end({ state: { success_metrics: ["metric: baseline -> target; guard: <bound>"] } }).`,
+    `   - /empirical-research: test proposals against principles and success_metrics with real evidence before coding; if AgentCraft MCP is connected, use agent_craft_compile(template="empirical-research").`,
+    `3. Do not store rules with remember (notes only). Tell the owner to approve staged proposals at ${b}/review.`,
+    `4. Call session_end before finishing so the next agent inherits updated goals and lessons.`,
+    ``,
+    `Setup guide: ${REPO_URL}/blob/main/docs/chatgpt-codex-setup.md`,
+  ].join("\n");
+}
+
 export function localAgentPrompt(): string {
   return [
     `Install AgentRecall locally for me (fully offline; memory is plain markdown in ~/.agent-recall/).`,
@@ -459,6 +497,17 @@ export function connectMarkdown(b: string, hosted: boolean): string {
     `- Loop: session_start first; remember for facts; check for corrections and before risky actions; session_end when done. Saying "noted" is not saving: only a tool call saves.`,
     `- Claude Code (optional): a hook can load the briefing on each session's first prompt with no tool call. Add to ~/.claude/settings.json under hooks.UserPromptSubmit: \`${HOOK_ENTRY}\`, and under hooks.SessionStart: \`${HOOK_ENTRY_COMPACT}\` (reloads it after compaction). Show the human the exact change and get a yes first; never overwrite existing hooks. Details: ${REPO_URL}/blob/main/docs/hosted-server.md#claude-code-load-the-briefing-with-a-hook`,
     ``,
+    `## Recommended first-session setup (3 core skills)`,
+    ``,
+    `To get compounding value from session 1, help the human seed these three skills:`,
+    ``,
+    `1. **Design principles** — save durable trade-off guides (never hard bans) via \`check\` with \`human_correction: { rule, why, applies_when, kind: "principle", tradeoff }\`. Keep hard bans as default \`kind: "correction"\`.`,
+    `2. **Project goals** — save measurable targets via \`session_end\` with \`state.success_metrics: ["metric: baseline -> target; guard: <bound>"]\`.`,
+    `3. **Empirical research** — verify proposals against principles and \`success_metrics\` with at least one concrete check before building (or \`agent_craft_compile(template="empirical-research")\` when AgentCraft MCP is connected).`,
+    ``,
+    `- Starter kit (AgentRecall v3.7.0 + AgentCraft v0.6.0): ${REPO_URL}/blob/main/docs/starter-kit.md`,
+    `- ChatGPT / Custom GPT & Codex setup: ${REPO_URL}/blob/main/docs/chatgpt-codex-setup.md`,
+    ``,
     ...(hosted ? [
       `## Import a local memory`,
       ``,
@@ -529,6 +578,8 @@ export function llmsTxt(b: string): string {
     `## Docs`,
     ``,
     `- [README](${REPO_URL}/blob/main/README.md)`,
+    `- [Starter kit (3 core skills)](${REPO_URL}/blob/main/docs/starter-kit.md)`,
+    `- [ChatGPT / Custom GPT & Codex setup](${REPO_URL}/blob/main/docs/chatgpt-codex-setup.md)`,
     `- [Hosted server](${REPO_URL}/blob/main/docs/hosted-server.md)`,
     `- [Privacy policy](${b}/privacy)`,
     `- [Support](${b}/support)`,
@@ -813,6 +864,12 @@ export function dashboardPage(ctx: SiteCtx, v: DashboardView): string {
     `<div class="agentprompt"><h3>Or let your agent do it</h3>` +
     fold("Show the prompt to paste", `<p class="step-note">Paste this into any agent. It runs the right command for itself and asks you to sign in.</p>${cmd("prompt", hostedAgentPrompt(b))}`) + `</div></section>` +
 
+    `<section class="panel" aria-labelledby="h-starter"><h2 id="h-starter">Starter kit: 3 core skills for new users</h2>` +
+    `<p class="sub">After connecting your first agent, paste this prompt to seed <strong>design principles</strong> (trade-offs, not hard bans), measurable <strong>project goals</strong> (<code>success_metrics</code>), and an <strong>empirical research</strong> workflow before building.</p>` +
+    cmd("s1", starterSkillsPrompt(b)) +
+    fold("ChatGPT / Custom GPT &amp; Codex instructions", `<p class="step-note">Copy into ChatGPT Custom Instructions, a Custom GPT&rsquo;s Instructions field, or a Codex repo&rsquo;s <code>AGENTS.md</code>.</p>${cmd("s2", gptCodexInstructions(b))}`) +
+    `<p class="step-note">Full guides on GitHub: <a href="${REPO_URL}/blob/main/docs/starter-kit.md" rel="noopener">starter-kit.md</a> &middot; <a href="${REPO_URL}/blob/main/docs/chatgpt-codex-setup.md" rel="noopener">chatgpt-codex-setup.md</a></p></section>` +
+
     `<section class="panel" aria-labelledby="h-agents"><h2 id="h-agents">Your agents</h2>` +
     `<p class="sub">${esc(v.agents.length)} ${v.agents.length === 1 ? "agent shares" : "agents share"} this memory. Every agent that signed in or holds a token is listed, with its last activity. Names are what each app calls itself; AgentRecall cannot verify them. Disconnect ends an OAuth sign-in at once; to revoke a token, ask the server operator.</p>` +
     (v.agents.length === 0
@@ -874,6 +931,7 @@ export function importResultPage(ctx: SiteCtx, r: ImportReport): string {
     li(refused, `left out: ${[x.type && `${x.type} not part of a memory (config, telemetry, raw transcripts, other file types)`, x.path && `${x.path} with an unsafe path`, x.size && `${x.size} too large`, x.special && `${x.special} links or special files`, x.duplicate && `${x.duplicate} duplicates or name clashes`, x.secret && `${x.secret} held a secret in a rule file, have a secret-like name, or could not be checked for secrets`].filter(Boolean).map(String).map(esc).join("; ")}`) +
     `<li><strong>${esc(r.alwaysFollow)}</strong> always-follow ${r.alwaysFollow === 1 ? "correction is" : "corrections are"} now active for your agents.</li>${r.rulesSkipped > 0 ? `<li><strong>${esc(r.rulesSkipped)}</strong> always-follow ${r.rulesSkipped === 1 ? "rule was" : "rules were"} not imported. Import again with the box ticked to include them.</li>` : ""}</ul>` +
     (r.renamed.length ? `<p class="small">${esc(r.renamed.length)} project ${r.renamed.length === 1 ? "name was" : "names were"} renamed to fit the project-name rules (lowercase letters, digits, - and _, at most 64 characters): ${r.renamed.slice(0, 20).map((m) => `<code>${esc(m.from)}</code> → <code>${esc(m.to)}</code>${m.merged ? " (merged with a project of that name)" : ""}`).join(", ")}${r.renamed.length > 20 ? ", …" : ""}</p>` : "") +
+    (r.aliasesDropped?.length ? `<p class="small">${esc(r.aliasesDropped.length)} project ${r.aliasesDropped.length === 1 ? "alias was" : "aliases were"} not imported (an imported alias may only name a project that is not in your memory, and point at one that is): ${r.aliasesDropped.slice(0, 10).map((m) => `<code>${esc(m.from)}</code> → <code>${esc(m.to)}</code>`).join(", ")}</p>` : "") +
     (r.samples.length ? `<p class="small">Left out, for example: ${r.samples.map((p) => `<code>${esc(p)}</code>`).join(", ")}</p>` : "") +
     `<p><a class="btn" href="/connect">Back to your dashboard</a></p></section>`, ctx, "none");
 }

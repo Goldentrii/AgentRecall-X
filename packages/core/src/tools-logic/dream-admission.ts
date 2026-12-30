@@ -44,7 +44,7 @@
  * the same pattern in two projects on the same day is TWO.
  */
 
-import { addIndexedInsight, findSimilarInsight, readInsightsIndex, normalizeTitle, tokenOverlap } from "../palace/insights-index.js";
+import { addIndexedInsight, findSimilarInsight, readInsightsIndex, normalizeTitle, titleMatchScore } from "../palace/insights-index.js";
 import { addInsight, readAwarenessState, readAwarenessArchive, findAwarenessTwin, type Insight } from "../palace/awareness.js";
 import {
   promoteConfirmedInsights,
@@ -286,8 +286,8 @@ function findLedgerEntry(ledger: AdmissionLedger, title: string): LedgerEntry | 
   let best: LedgerEntry | null = null;
   let bestScore = 0;
   for (const e of ledger.entries) {
-    const score = tokenOverlap(incoming, normalizeTitle(e.title));
-    if (score >= 0.6 && score > bestScore) {
+    const score = titleMatchScore(incoming, normalizeTitle(e.title));
+    if (score > 0 && score > bestScore) {
       best = e;
       bestScore = score;
     }
@@ -642,7 +642,8 @@ function titleMatches(a: string, b: string): boolean {
   if (a.toLowerCase() === b.toLowerCase()) return true;
   const na = normalizeTitle(a);
   const nb = normalizeTitle(b);
-  return tokenOverlap(na, nb) >= 0.6;
+  // The index's own merge rule, so "promoted" here means the same entry the index kept.
+  return titleMatchScore(na, nb) > 0;
 }
 
 function upsertLedger(

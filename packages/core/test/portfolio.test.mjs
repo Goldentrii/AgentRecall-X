@@ -344,6 +344,25 @@ it("ERROR PATH: corrupt, binary and unreadable state cards and a malformed recen
   }
 });
 
+it("a project merged into another is not listed under its old name; its sessions count for the project it was merged into", async () => {
+  card("agentrecall-x", ago(5), { goal: "ship" });
+  session("agentrecall", ago(1)); // recorded under the old name; its folder is back
+  assert.deepEqual(view().split, [["agentrecall", "agentrecall-x"]], "without an alias they are two projects");
+  const { core } = t;
+  const aliases = path.join(t.root, core.PROJECT_ALIASES_FILE);
+  fs.writeFileSync(aliases, JSON.stringify({ version: 1, aliases: { agentrecall: { to: "agentrecall-x", created: ago(2), merge_id: null } } }));
+  core.resetProjectAliasCache();
+  try {
+    const v = view();
+    assert.deepEqual(v.entries.map((e) => [e.slug, e.age_days, e.card_age_days, e.behind_days]), [["agentrecall-x", 1, 5, 4]]);
+    assert.deepEqual([v.more, v.split], [[], []]);
+    assert.deepEqual(view("agentrecall-x", { othersOnly: true }).entries, []);
+  } finally {
+    fs.rmSync(aliases, { force: true });
+    core.resetProjectAliasCache();
+  }
+});
+
 it("session_start: a named call carries the compact section (others only); an unnamed call keeps the full one", async () => {
   const { core } = t;
   core.writeStateCard("alpha", core.mergeStateCard({ previous: null, session: "s1", state: { goal: "ship alpha" } }).card);

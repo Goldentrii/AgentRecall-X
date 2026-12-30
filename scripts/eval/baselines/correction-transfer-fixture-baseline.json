@@ -2,9 +2,9 @@
   "schema_version": "bench-result/v1",
   "benchmark": "correction-transfer",
   "benchmark_version": "correction-transfer-v1-2026-07-02",
-  "generated_utc": "2026-07-03T10:53:49.975Z",
+  "generated_utc": "2026-12-30T16:29:33.487Z",
   "corpus": {
-    "corpus_hash": "a59af49114e5a8899d7b8c02fbac4486181d271af7f5cad54df1c495d98089f5",
+    "corpus_hash": "3be1a5f88bbd11efc08b26e4b03c94a38e374acda6d5e8615e76b1b54c4f6df6",
     "corpus_hash_basis": "sha256 tree over canonicalJson of corrections-export/v1 records (includeRetracted:true), computed pre-harvest — the §4.1 ingestion projection",
     "n_on_disk": 26,
     "n_on_disk_basis": "exportCorrections({includeRetracted:true}) record count",
@@ -62,132 +62,132 @@
       {
         "project": "alpha-platform",
         "file": "2026-01-10-never-use-sync-db-calls-in-request-handlers.json",
-        "sha256": "42c7fcfd9bdb57aec4f936032de7526db3e68d323847735b70eca0c4397393cf"
+        "sha256": "69d704e93d6449ac4e2cbff63ab7e011a808db0d43bc0510e338f3d904a58c9d"
       },
       {
         "project": "alpha-platform",
         "file": "2026-01-22-always-validate-pagination-cursor-before-db-query.json",
-        "sha256": "ea424f2282e3d54c4e56806547ec5f12a743ec8e470b606f20282b68bf6d861f"
+        "sha256": "7b1923feab1865d2a36195ae94e20fec28647463c4d3f05130e3d4a609421df8"
       },
       {
         "project": "alpha-platform",
         "file": "2026-02-01-retracted-wrong-cache-ttl-advice.json",
-        "sha256": "8b1260d4f9c55a3366e9a71d3a4126c4bdd57edb3f1426ddba9db1f6c1c050a6"
+        "sha256": "4ce24a474362562f2a90b2f3b9994a2d25112c9bf32bed7647deb346e3ae5c8d"
       },
       {
         "project": "alpha-platform",
         "file": "2026-02-14-never-use-sync-db-calls-in-request-handlers-p2.json",
-        "sha256": "4fac8d4f0131bd999713d0554e8506da02464a6fed4eb7239e48bb0eaab60faa"
+        "sha256": "37c657ee6acb9d5e76d7a457d1e9c97b338e48b7d417008d4c4ebe503c8ad5c1"
       },
       {
         "project": "alpha-platform",
         "file": "2026-03-05-always-validate-pagination-cursor-before-db-query-p2.json",
-        "sha256": "f92e4b8b571f78ffd6861f88e1b05844e2811c0ca2df281ba27751d5403af3b1"
+        "sha256": "6d95f58be2edee4204628f20ada3b798b42a5efe6c2e436b0e946a029067130f"
       },
       {
         "project": "alpha-platform",
         "file": "2026-03-15-retracted-only-prior-class-target.json",
-        "sha256": "0defb93f198afd8ad9c9e46e7eb9f7800d7153338418993caadceecba7f4ac71"
+        "sha256": "fcc3b5fb953205ef2bc933849baf5749a67cdb75d7a308b2c79d8b294624fb8e"
       },
       {
         "project": "alpha-platform",
         "file": "2026-03-20-never-use-sync-db-calls-in-request-handlers-p3.json",
-        "sha256": "49fdabb49e5606f8a3160d39ae237326c0ec5a80ca63292f9d1fd5cbe276cdbf"
+        "sha256": "fee26c964e824174d3297008104443b7de528a54a20862a3cea04e8f80caa3c1"
       },
       {
         "project": "alpha-platform",
         "file": "2026-04-01-superseded-old-auth-middleware.json",
-        "sha256": "dfe1d6d2069493b20e5e7495b75b05be6638b60efd018a84c30f105a51c996e1"
+        "sha256": "08f4441b74ebb7e2617b43ef1d1e5ac007852db39c54a61184d51ff741c97b2c"
       },
       {
         "project": "alpha-platform",
         "file": "2026-05-01-use-authmiddleware-v2-for-admin-routes.json",
-        "sha256": "82c672a0c6a6fcfe298ad6cf96a6c69a09c543d119fd68fb1168ab348be47d9f"
+        "sha256": "7df3cf93bd69f4c53def54fad8ee001aa45e3245d2763bdb04919c8e34c36302"
       },
       {
         "project": "beta-api",
         "file": "2026-01-05-always-use-parameterized-queries-for-sql.json",
-        "sha256": "b1665663f69db349aa68194781d0ec096c09a0265b929e1fbcb1adcf9066dbd9"
+        "sha256": "ad102a66acf18d95988b75c19a300748483db68f25d817b8ae31527849444f9e"
       },
       {
         "project": "beta-api",
         "file": "2026-01-20-use-structured-logging-not-print-statements.json",
-        "sha256": "1d5438d16a4a94e1776553162f87d91002f46fdfaf73bff82915dbf8f7d0c70a"
+        "sha256": "a5471bf5664de143c7a426a4f7da77fd9bf08a59f442003970b5f0941db49cf9"
       },
       {
         "project": "beta-api",
         "file": "2026-02-10-always-close-db-connections-in-finally-blocks.json",
-        "sha256": "f5666534a5399428b55bc441ae30f31896ecd1bb763267c57ea2001a8b958c0a"
+        "sha256": "95de1a1a566d527b420d7745fb9b7d8565f691a27cba011de53b9e8bfa02bd2f"
       },
       {
         "project": "beta-api",
         "file": "2026-02-18-always-use-parameterized-queries-for-sql-p2.json",
-        "sha256": "6189437226d334d3430f0d27e8d57388dcee771df026099f2e04b912ac822bbe"
+        "sha256": "51ee05d17827d29719759a6202ac41d0d182bb6579b65647525b066233539ea8"
       },
       {
         "project": "beta-api",
         "file": "2026-03-10-use-structured-logging-not-print-statements-p2.json",
-        "sha256": "ac13d9c2ede1d63a9570f25847e2fabd0349c8751138343a2f4ca29c13dca3a8"
+        "sha256": "e7278b5370c47660439d91c1bc36016d3e21f1af3ee2f274362679a97a8ddebc"
       },
       {
         "project": "beta-api",
         "file": "2026-04-05-redaction-kills-leadin-case.json",
-        "sha256": "c82c0bdd9867bf3a73fec878ae29ac1c46bd108ff0840b7fee591e2d04e1a2a8"
+        "sha256": "bf0b576de3791ab48637caad5e1258c4d73b25b1041892e97d9a42cd0bf2fe8b"
       },
       {
         "project": "delta-infra",
         "file": "2026-01-08-always-use-iam-roles-not-access-keys.json",
-        "sha256": "8829553609fd675d4af1714f7058015b7e0e3e9ba8f27f8bfdd83b82dc5ab6c8"
+        "sha256": "120d1ee18951fa83d98823ba2adfa540795d274926ed8c390c33d5605dd59a00"
       },
       {
         "project": "delta-infra",
         "file": "2026-02-20-always-use-iam-roles-not-access-keys-p2.json",
-        "sha256": "09d36659344daf233a1acdcf183fdc9fbc4c86afc7602ed940a9229a286619a2"
+        "sha256": "bb7b7148400b3d44c5fe27cb02b9b56d5fa3800521dad57064d08d5681cf5dc5"
       },
       {
         "project": "delta-infra",
         "file": "2026-03-18-always-set-resource-limits-on-containers.json",
-        "sha256": "8d91743a206dbd325e350e842cfe86c28dc049d834ebf6b6c5f3058a94fd0cb6"
+        "sha256": "f04b546b2a404b8c974ebe2fb5df5b28d3ccf6be627fe8a11b85d8c3b5b20bb5"
       },
       {
         "project": "delta-infra",
         "file": "2026-05-10-always-set-resource-limits-on-containers-p2.json",
-        "sha256": "52b5f552be64d58d5a5f2405560926b90ccdc02e999bae7e4660e6fe3992759f"
+        "sha256": "afafbd9273b228085b745ea323b6a52823dce9491c7d0ed0b772053518d3e305"
       },
       {
         "project": "delta-infra",
         "file": "missing-both-excluded-case.json",
-        "sha256": "8c9a3fe06ccfcf92de9da3cc8df664ab2ac9d5dab9094c6c943acc24cb863640"
+        "sha256": "4793d97915c1e47407e658e8c43fcbe2961eb3d0bf999a0f3e50fbcb0a5f8994"
       },
       {
         "project": "gamma-cli",
         "file": "2026-01-15-always-add-help-text-to-every-cli-flag.json",
-        "sha256": "d0450333049209846a915957cd0d2cce78d28bc08c7af9b6680b4d63f1f43820"
+        "sha256": "5a648dd2554ae8df4645a1e4d36c1b5a3d40521a877decd8151555084c367ff6"
       },
       {
         "project": "gamma-cli",
         "file": "2026-02-25-always-add-help-text-to-every-cli-flag-p2.json",
-        "sha256": "eb0fd34ec30c6aa7625490feef7312208156424699c7a52b99217e28a2d7f443"
+        "sha256": "1fcdb3e368f122fcf893422d2b1baa68469b99ff24672dbf9d5b3191047c16cd"
       },
       {
         "project": "gamma-cli",
         "file": "2026-03-12-never-call-os-exit-in-library-functions.json",
-        "sha256": "ee552e35b40b1ddfa3ca329e76756905bbf190089bc37e90573ba07b734e4608"
+        "sha256": "9e5f6d2080ae78b68e3103c6b9c78760abf5324d46684d58a26825da0d497ad2"
       },
       {
         "project": "gamma-cli",
         "file": "2026-04-20-never-call-os-exit-in-library-functions-p2.json",
-        "sha256": "919e7a3cff41cd25443889b57f65be9bb8708dfa2e523136970eae865aca1fd8"
+        "sha256": "782b84866779b3294901781e9149b3fb9dcfe467c2b0230158eeee5024050b80"
       },
       {
         "project": "gamma-cli",
         "file": "missing-date-excluded-case.json",
-        "sha256": "a482ff683ec1a6b6f8747e8c649deec29c76f1c9abe184697a8b104fcba71e30"
+        "sha256": "8941d4cb9e6ee9b278b9c9c209e97069b3e3a47f3b489c431ea3e4ad6291addf"
       },
       {
         "project": "gamma-cli",
         "file": "missing-rule-excluded-case.json",
-        "sha256": "d466993f13e737291704b1c9b85f1d3d8d485ac4d468b671c299b05e27f5eaf8"
+        "sha256": "7cac841c9fed9f8625b7484f0145d3cccac656d4416b3cf4d97692b722c0ebb8"
       }
     ]
   },
@@ -204,11 +204,11 @@
     "matchFn": "keyword-default"
   },
   "environment": {
-    "node": "v24.18.0",
-    "platform": "darwin-arm64",
+    "node": "v24.22.3",
+    "platform": "linux-x64",
     "tz": "UTC",
-    "repo_commit": "abf8e0b",
-    "core_version": "3.4.35"
+    "repo_commit": "2dd3c14",
+    "core_version": "3.7.0"
   },
   "denominators": {
     "theoretical": 15,

@@ -15,7 +15,12 @@ import { withLock, LockContentionError } from "./filelock.js";
 import { scrubForCloud } from "./content-guard.js";
 import { tokenizeWords, HAN_RUN_RE } from "../helpers/tokenize.js";
 import { credentialKeyOf, type Confidence, type CredentialRef, type DecayClass } from "../types.js";
-import { OWNER_RECORRECTION_PREFIX as OWNER_RECORRECTION_PREFIX_LOCAL } from "./heed-tiers.js";
+import {
+  OWNER_RECORRECTION_PREFIX as OWNER_RECORRECTION_PREFIX_LOCAL,
+  CRAFT_DISPATCH_PREFIX as CRAFT_DISPATCH_PREFIX_LOCAL,
+  CRAFT_SELF_REPORT_PREFIX as CRAFT_SELF_REPORT_PREFIX_LOCAL,
+  CRAFT_INDEPENDENT_VERIFIER_PREFIX as CRAFT_INDEPENDENT_VERIFIER_PREFIX_LOCAL,
+} from "./heed-tiers.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -72,7 +77,13 @@ export interface CorrectionRecord {
   holder?: string;  // Who recorded this — defaults to date/session proxy
   /** Hosted server: the credential (an opaque id, never a token) of the agent that proposed this rule; set when the owner approved it. Absent on older rules. */
   authored_by?: CredentialRef;
-  kind?: "correction" | "insight" | "hunch" | "fact";
+  kind?: "correction" | "insight" | "hunch" | "fact" | "principle";
+  /**
+   * Optional durable decision trade-off for `kind: "principle"` records
+   * (e.g. "prefer mechanical checks over prose rules when enforcing invariants").
+   * Scrubbed on write and on export; omitted when unset.
+   */
+  tradeoff?: string;
   weight?: number;  // Confidence 0-1, defaults from severity
   active?: boolean; // false = archived/superseded
   /**
@@ -83,6 +94,12 @@ export interface CorrectionRecord {
   retrieved_count?: number;   // How many times this was surfaced via check/recall
   heeded_count?: number;      // How many times the agent's next action honored it
   recurrence_count?: number;  // How many times the same bug recurred AFTER retrieval
+  /**
+   * Number of ADJUDICATED overrides recorded against a `kind: "principle"`
+   * record. Strictly separate from `recurrence_count` / `heeded_count` so
+   * principle trade-off overrides never pollute `heed_rate` or `precision`.
+   */
+  overridden_count?: number;
   /**
    * Heed-rate credit model, Option A (2026-08-29 design decision, see
    * reports/2026-08-29-heed-design.md). A SEPARATE, weaker-evidence counter —
@@ -280,7 +297,7 @@ export interface CorrectionOutcome {
    * intended) and is NOT gated — session-end and check-action already
    * produce "recurred" from other evidence.
    */
-  kind: "retrieved" | "heeded" | "recurred" | "predicted" | "predict_hit"
+  kind: "retrieved" | "heeded" | "recurred" | "overridden" | "predicted" | "predict_hit"
       | "triggered" | "not_triggered" | "unknown" | "not_violated"
       | "cited" | "ignored";
   /**
@@ -1487,6 +1504,11 @@ export async function writeCorrection(
   // content write are all derived from the SAME already-clean value.
   record.rule = scrubForCloud(record.rule);
   record.context = scrubForCloud(record.context);
+  if (typeof record.tradeoff === "string" && record.tradeoff.trim()) {
+    record.tradeoff = scrubForCloud(record.tradeoff.trim());
+  } else {
+    delete record.tradeoff;
+  }
 
   // ── LOCKED critical section (P0 data-loss fix, 2026-07-25) ────────────────
   // From here on this is an unlocked read-all→find→mutate→atomic-rewrite→
@@ -1544,6 +1566,9 @@ export async function writeCorrection(
         // field when at least one side carries it (old records stay untouched).
         ...(existing.applies_when || record.applies_when
           ? { applies_when: Array.from(new Set([...(existing.applies_when ?? []), ...(record.applies_when ?? [])])) }
+          : {}),
+        ...(record.tradeoff || existing.tradeoff
+          ? { tradeoff: record.tradeoff || existing.tradeoff }
           : {}),
         // keep the STRONGER signal on every axis
         severity: existing.severity === "p0" || record.severity === "p0" ? "p0" : "p1",
@@ -1724,7 +1749,14 @@ export function readP0Corrections(project: string, preloaded?: CorrectionRecord[
  * `recurred` outcome carrying it is classified ADJUDICATED (recurred_verified)
  * by heed-tiers.ts's classifyEvent, exactly like a dream-audit verdict.
  */
-export { OWNER_RECORRECTION_PREFIX, isAdjudicatedEvidence } from "./heed-tiers.js";
+export {
+  OWNER_RECORRECTION_PREFIX,
+  isAdjudicatedEvidence,
+  CRAFT_DISPATCH_PREFIX,
+  CRAFT_SELF_REPORT_PREFIX,
+  CRAFT_INDEPENDENT_VERIFIER_PREFIX,
+  isCraftWeakEvidence,
+} from "./heed-tiers.js";
 
 export interface RetractCorrectionResult {
   success: boolean;
@@ -1843,6 +1875,26 @@ export async function recordOutcome(outcome: CorrectionOutcome): Promise<void> {
     );
   }
 
+  // v3.6.1 craft-synergy single-producer gates (same shape as the E3 gate
+  // above). The craft prefixes carry tier meaning in heed-tiers.ts, so each
+  // may only ride on its one legal kind:
+  //   "craft-dispatch:"             → retrieved only (delivery record, weak)
+  //   "craft-self-report:"          → recurred only  (LOOSE violation)
+  //   "craft-independent-verifier:" → recurred only  (ADJUDICATED violation)
+  const evidenceLc = (outcome.evidence ?? "").toLowerCase();
+  if (evidenceLc.startsWith(CRAFT_DISPATCH_PREFIX_LOCAL) && outcome.kind !== "retrieved") {
+    throw new Error(
+      `recordOutcome: evidence prefix "${CRAFT_DISPATCH_PREFIX_LOCAL}" is only valid on kind "retrieved" (got "${outcome.kind}").`,
+    );
+  }
+  for (const prefix of [CRAFT_SELF_REPORT_PREFIX_LOCAL, CRAFT_INDEPENDENT_VERIFIER_PREFIX_LOCAL]) {
+    if (evidenceLc.startsWith(prefix) && outcome.kind !== "recurred" && outcome.kind !== "overridden") {
+      throw new Error(
+        `recordOutcome: evidence prefix "${prefix}" is only valid on kind "recurred" or "overridden" (got "${outcome.kind}").`,
+      );
+    }
+  }
+
   const dir = correctionsDir(outcome.project);
   ensureDir(dir);
 
@@ -1933,6 +1985,7 @@ export async function recordOutcome(outcome: CorrectionOutcome): Promise<void> {
       retrieved_count: counters.retrieved_count,
       heeded_count: counters.heeded_count,
       recurrence_count: counters.recurrence_count,
+      overridden_count: counters.overridden_count,
       predicted_count: counters.predicted_count,
       predict_hits: counters.predict_hits,
       not_violated_count: counters.not_violated_count,
@@ -2077,6 +2130,7 @@ export interface RecomputedCounters {
   retrieved_count?: number;
   heeded_count?: number;
   recurrence_count?: number;
+  overridden_count?: number;
   predicted_count?: number;
   predict_hits?: number;
   /** Heed-rate credit model Option A (2026-08-29) — see CorrectionRecord.not_violated_count. */
@@ -2101,6 +2155,7 @@ const COUNTER_KINDS = new Set<CorrectionOutcome["kind"]>([
   "retrieved",
   "heeded",
   "recurred",
+  "overridden",
   "predicted",
   "predict_hit",
   "not_violated",
@@ -2170,6 +2225,7 @@ export function recomputeCorrectionCounters(
   let retrieved: number | undefined;
   let heeded: number | undefined;
   let recurrence: number | undefined;
+  let overridden: number | undefined;
   let predicted: number | undefined;
   let predictHits: number | undefined;
   let notViolated: number | undefined;
@@ -2199,6 +2255,12 @@ export function recomputeCorrectionCounters(
       lastPredicted = evt.at;
     } else if (evt.kind === "predict_hit") {
       predictHits = (predictHits ?? 0) + 1;
+    } else if (evt.kind === "overridden") {
+      const ev = (evt.evidence ?? "").toLowerCase();
+      if (ev.startsWith(CRAFT_INDEPENDENT_VERIFIER_PREFIX_LOCAL) || ev.startsWith("owner-")) {
+        overridden = (overridden ?? 0) + 1;
+      }
+      lastOutcome = evt.at;
     } else if (evt.kind === "not_violated") {
       // Own counter, seeded only on its own event (mirrors predicted/predict_hit's
       // pattern) — see recordOutcome's matching branch for the same asymmetry.
@@ -2231,6 +2293,7 @@ export function recomputeCorrectionCounters(
     retrieved_count: retrieved,
     heeded_count: heeded,
     recurrence_count: recurrence,
+    ...(overridden !== undefined ? { overridden_count: overridden } : {}),
     predicted_count: predicted,
     predict_hits: predictHits,
     not_violated_count: notViolated,
@@ -2412,6 +2475,30 @@ export function computeLedgerDivergence(project: string): {
   }
 
   return { malformedRows, entries };
+}
+
+/**
+ * Replay one correction's ledger events (any order; non-counter kinds ignored) exactly as computeLedgerDivergence
+ * does. Null when none of the events is a counter event. Used by project-merge to keep a consolidated record equal
+ * to the replay of its combined ledger (so a merge never introduces divergence).
+ */
+export function replayCorrectionCounters(
+  events: CorrectionOutcome[],
+  record: Pick<CorrectionRecord, "weight" | "severity">,
+): RecomputedCounters | null {
+  const relevant = events.filter((e) => COUNTER_KINDS.has(e.kind));
+  if (relevant.length === 0) return null;
+  return recomputeCorrectionCounters(sortForReplay(relevant), record);
+}
+
+/** A record's materialized counter fields (the ones a ledger replay recomputes). */
+export function correctionCountersOf(r: CorrectionRecord): RecomputedCounters {
+  return currentCountersOf(r);
+}
+
+/** Field-by-field equality of two counter snapshots (the divergence test computeLedgerDivergence applies). */
+export function correctionCountersEqual(a: RecomputedCounters, b: RecomputedCounters): boolean {
+  return countersEqual(a, b);
 }
 
 export interface OutcomesRebuildOptions {

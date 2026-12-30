@@ -37,9 +37,9 @@ const openPhaseSchema = z
 export const STATE_HARD_LIMITS = { text: 1200, item: 640, pointer: 800, items: 20 } as const;
 const stateList = (max: number) => z.array(z.string().max(max)).max(STATE_HARD_LIMITS.items).optional();
 export const stateInputSchema = z
-  .object({ goal: z.string().max(STATE_HARD_LIMITS.text).optional(), open_decisions: stateList(STATE_HARD_LIMITS.item), blockers: stateList(STATE_HARD_LIMITS.item), next: z.string().max(STATE_HARD_LIMITS.text).optional(), pointers: stateList(STATE_HARD_LIMITS.pointer) })
+  .object({ goal: z.string().max(STATE_HARD_LIMITS.text).optional(), success_metrics: stateList(STATE_HARD_LIMITS.item), open_decisions: stateList(STATE_HARD_LIMITS.item), blockers: stateList(STATE_HARD_LIMITS.item), next: z.string().max(STATE_HARD_LIMITS.text).optional(), pointers: stateList(STATE_HARD_LIMITS.pointer) })
   .optional()
-  .describe("Project state card, REWRITTEN every save and loaded by the next session_start. Omitted fields carry forward; [] clears a list. Soft caps (overflow truncated with … and listed in state_card.truncated): goal ≤300 chars, open_decisions ≤5×160, blockers ≤5×160, next ≤300 (defaults to trajectory), pointers ≤8×200 (paths/URLs). Hard limits (beyond these the whole save is rejected): goal and next ≤1200 chars; open_decisions and blockers ≤20 items × 640 chars; pointers ≤20 items × 800 chars.");
+  .describe("Project state card, REWRITTEN every save and loaded by the next session_start. Omitted fields carry forward; [] clears a list. success_metrics format hint: 'metric: baseline → target; guard: <bound>'. Soft caps (overflow truncated with … and listed in state_card.truncated): goal ≤300 chars, success_metrics ≤6×160, open_decisions ≤5×160, blockers ≤5×160, next ≤300 (defaults to trajectory), pointers ≤8×200 (paths/URLs). Hard limits (beyond these the whole save is rejected): goal and next ≤1200 chars; success_metrics, open_decisions and blockers ≤20 items × 640 chars; pointers ≤20 items × 800 chars.");
 
 export function register(server: McpServer): void {
   server.registerTool(
@@ -63,6 +63,12 @@ export function register(server: McpServer): void {
               evidence: z.string(),
               applies_when: z.array(z.string()),
               severity: z.enum(["critical", "important", "minor"]).default("important"),
+              action: z.enum(["new", "confirm", "update", "replace"]).optional().describe(
+                "Set it when you know how this lesson relates to a stored one (recall shows them); omit it otherwise. " +
+                "confirm: target held again (its own title is kept, yours is ignored). update: target is the same lesson, now worded or corrected as given here. " +
+                "replace: target is no longer true, this takes its place. new: a separate lesson although the titles look alike.",
+              ),
+              target: z.string().max(500).optional().describe("confirm / update / replace: the stored lesson's title. update and replace work only on this project's own or global lessons."),
             }),
           )
           .optional()

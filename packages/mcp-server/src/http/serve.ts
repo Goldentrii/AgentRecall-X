@@ -19,7 +19,7 @@ import * as http from "node:http";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { VERSION, withTenant, enableStrictTenantMode } from "agent-recall-core";
+import { VERSION, withTenant, enableStrictTenantMode, resolveProjectAlias } from "agent-recall-core";
 import { buildServer } from "../build-server.js";
 import { resolveTokenRecord, TokenStoreUnavailableError } from "./tokens.js";
 import { ActivityStore, observe, type ActivityOptions } from "./activity.js";
@@ -276,14 +276,17 @@ export function createRequestHandler(opts: ServeOptions): RequestHandler {
         return;
       }
 
-      // memory only; flushed in the background
-      const obs = observe(body);
+      const root = tenantRoot(dataDir, uid);
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+
+      // memory only; flushed in the background. A project the owner merged away (project-aliases.json in this tenant's
+      // root) is recorded and routed under its target; activity rows written before the merge are mapped on read
+      // (lastProject below), never rewritten.
+      const observed = observe(body);
+      const obs = observed.project !== undefined ? { ...observed, project: resolveProjectAlias(observed.project, root).slug } : observed;
       if (activity.record(uid, who.key, obs)) counts.newAgent();
       counts.activeUser(uid);
       counts.toolCalls(toolNamesOf(body));
-
-      const root = tenantRoot(dataDir, uid);
-      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
 
       const writes = usage !== null && isWriteCall(body);
       if (usage && writes && (await usage.isOver(uid, root))) {
@@ -304,7 +307,8 @@ export function createRequestHandler(opts: ServeOptions): RequestHandler {
       const session = derived !== null ? { sid: derived, sessionRef: derived } : { sid: randomUUID() };
       // Project routing evidence (v3.6 Wave 3): the project this credential last named explicitly. Server-derived, never
       // from tool input; core uses it only when that project exists in this tenant (routeTenantProject).
-      const lastProject = activity.lastProjectOf(uid, who.key);
+      const lastSeen = activity.lastProjectOf(uid, who.key);
+      const lastProject = lastSeen !== undefined ? resolveProjectAlias(lastSeen, root).slug : undefined;
       await withTenant({ root, ...session, defaultProject: HOSTED_DEFAULT_PROJECT, stageAgentCorrections: true, reviewUrl, credential: who.key, ...(lastProject !== undefined ? { lastProject } : {}) }, async () => {
         const server = buildServer({ tier: "B", full: opts.full, extras: false, ambientCapture: false, redactPaths: true, localFilesystem: false });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

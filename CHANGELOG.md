@@ -6,17 +6,69 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## Unreleased
+## [Unreleased]
+
+### Added
+
+- **Merge one project into another, and keep the old name working (`ar project merge`).**
+  - `ar project merge <from> <into>` prints what it would do and changes nothing. Add `--apply` to merge. Every operation is listed: move, append, merge, rewrite, rebuild, keep-aside, skip. So are collisions, renamed correction ids, anything that blocks the merge, and the size of the backup (bytes and file count; on a hosted server it counts toward the user's storage quota). File names are printed with control and invisible characters escaped.
+  - `--apply` first copies both projects and every top-level file it will rewrite to `<root>/_merge-backups/<merge-id>/`, and checks the copy byte for byte (one retry; a second mismatch deletes that copy and stops with nothing changed). Then it writes the alias `<from>` → `<into>`, waits two alias-cache periods, and merges in phases (journal, palace, corrections, pending, state card, digest, other files, top-level files, index rebuilds). Each phase holds the locks the normal writers of those files take, so a write that arrives during the merge waits instead of being lost. Files whose writers take no lock (palace `graph.json`, `behavior-policies.json`, `cwd-allowlist.json`, the state card, room topic files, skills, pipeline) are re-checked right before they are replaced: if one changed since the merge read it, the merge recomputes it from the new content (3 tries, then the step fails and a re-run resumes it), so the write is kept; only a write in the instant between that check and the rename can be lost.
+  - Writes that land in the target while the merge runs (an agent saving through the alias) are detected: at the end every file in `projects/<into>` the merge did not produce is listed as `concurrent_writes` (in the result, the warnings, the text output and `merge-log.json`). They stay where they are; they are not in the backup.
+  - Nothing is overwritten. An item that collides and has no merge rule goes to `projects/<into>/_merged-from/<from>/<path>`.
+  - Specific rules:
+    - a journal file with the same name gets the other body appended, under a provenance line;
+    - palace entries are appended only when not already present;
+    - a correction with the same rule is folded into the existing one (counters summed, outcome ledger mapped, so the merge adds no ledger divergence);
+    - a correction or staged row whose id is taken gets the lowest free `-N`;
+    - with two state cards, the newer one wins (`--state-card newer|from|into`);
+    - the top-level files are updated: insights index, awareness, recency index, habits (including correction cites through the id map).
+  - A failed phase is logged in `merge-log.json` before the error is raised. Re-running the same command resumes the merge. Every write and move is recorded before and after it happens (`ops-done.jsonl` in the backup folder), so a step that completed is never applied again, even when the target was written to in between; a source file is removed only while it is unchanged, otherwise it stays and is listed. If `projects/<from>` comes back later, `ar doctor` reports `alias_source_reappeared` and a re-run sweeps it in.
+  - `ar project merge-undo <merge-id>` restores both projects byte for byte only when both project folders still hold exactly the files recorded when the merge finished (names and SHA-256) and the rewritten top-level files are unchanged; otherwise it refuses and lists what changed. With `--force` it restores them anyway: the current files move into the backup folder and are never deleted, and top-level files are left as they are and listed. If the merge recorded `concurrent_writes`, a strict undo refuses and names them (it would drop them); `--force` keeps them in the backup folder and lists their new path. Undo goes in reverse order: while a later merge of either project is in place, or stopped after its backup and can still resume, it refuses, even with `--force`. A `merge-log.json` that was edited is refused before anything moves. `ar project aliases` lists aliases and merges.
+  - Hosted operators run the same commands as `agent-recall-server project merge|merge-undo|alias|unalias|aliases <uid> ...` inside one user's memory.
+- **Extra project names without a merge (`ar project alias <name> <target>`, `ar project unalias <name>`).** Points a name at an existing project (for example `robotmem` → `agentrecall`) without moving anything; `session_start` tells an agent that names it the real project once. Refused when the name is itself a project (merge it instead), the target is not a project, or the name already points elsewhere; adding it again is a no-op. Removing an alias left by a merge needs `--force`; only `merge_id: null` counts as manual, any other value (even a malformed one) as left by a merge. `ar project aliases` lists manual and merge-created aliases separately.
+- **Project aliases (`<root>/project-aliases.json`).** Every reader follows them:
+  - an explicitly named project, at the slug level;
+  - project paths, at the directory level;
+  - hosted routing by last project and by recency;
+  - the hosted activity records (mapped on read, never rewritten).
+
+  `session_start` adds one line when the caller named an old project. The file is read defensively: an entry with an invalid slug is ignored, and a cycle, or a chain longer than 8, resolves to the name as given.
+- `session_end` lessons accept `action` (`new`, `confirm`, `update`, `replace`) and `target`, so the saving agent states how a lesson relates to a stored one instead of leaving it to title similarity. The old text of an updated or replaced lesson is kept in `previous`. Only the project that saved a lesson can update or replace it. Without `action`, matching is unchanged.
 
 ### Changed
 
+- **Memory archive (download and import).** The download leaves out `_merge-backups/`. The import accepts `project-aliases.json`, but keeps an alias only when its source is not a project in the resulting memory and its target is one; dropped aliases are listed on the result page. A kept-aside file is judged by its path inside the old project (digests and raw transcripts stay out, corrections count as always-follow rules); a path with a second `_merged-from` level is refused.
+- **Memory import: path gates ignore letter case.** On a case-insensitive file system `Digest/` is the same folder as `digest/`, so the import now refuses or gates every case variant exactly like the lower-case name: digests, raw transcripts (`journal/archive/raw/`), kept-aside folders (`_merged-from/`), the always-follow rule paths (`corrections/`, `personal/`, `palace/behavior-policies.json`, which need the rules opt-in), and secret folders such as `gh/`. An archive folder whose name only differs in case from one of these (for example `projects/<p>/Digest/` or `projects/<p>/Corrections/`), imported as an ordinary folder until now, is now refused or put behind the opt-in. Paths are stored exactly as written; the allowlists (`projects/`, `user/`, the top-level files) still match exact names only. The download leaves out the merge-backup folder in any letter case.
 - **The `session_start` Portfolio tells you how far each project's state card can be trusted, and no project drops out of it.**
   - Who sees what: with the default `project: "auto"` (and on hosted auto-routing, which is not an explicit choice) the Portfolio is the full multi-line section as before: one line per active project, the current one marked ▶, with goal, next step and blockers. Only an explicitly named project gets the new compact variant (below).
   - Each project line now says when its state card is old: ` · ⚠ state Nd old` from 7 days (the same threshold as the State section), ` · ⚠ state Nd behind activity` when the latest session was saved 24 hours or more after the card was written (N = whole days of that gap), ` · no state card` when the project has sessions but no card. `Nd` after the slug still means days since the last activity. Sessions dated in the future are ignored. When any line or tail name carries ⚠, one line follows: verify the state card before relying on it. `PortfolioEntry` gains `card_age_days`, `stale`, `behind` and `behind_days`.
   - Past the 6-project cap, one line names the rest with their activity age and ⚠ where it applies (oldest last, at most 12 names, then `+M`), and the header counts every active project. New optional result field `portfolio_more`.
   - An explicitly named `session_start` used to drop the section entirely; it now gets one compact line, `🗂  Other projects (N): [slug] Nd · [slug] Nd ⚠ · …`, listing the other active projects only (the named one's own state card is already shown), at most 400 bytes. It appears when at least one other project is active. New optional result field `portfolio_compact`.
   - When two active slugs look like one project under two names (`agentrecall` / `agentrecall-x`, `akada` / `akada-web`, `agent-recall` / `agentrecall`; not `site` / `sitemap` or `novada` / `novada-proxy`), a line says so and asks the agent to read both before trusting either state (at most 2 such lines; in the compact variant they are the first thing dropped to stay within 400 bytes). New optional result field `portfolio_split_slugs`; the rule is exported as `looksLikeOneProject`.
+  - A project merged into another is never listed under its old name, even when that folder came back, and sessions recorded under the old name count for the project it was merged into.
   - `buildPortfolio` keeps its signature; `buildPortfolioView` returns the shown entries, the overflow and the split pairs. Equal activity times are ordered by plain code-unit order. `STATE_CARD_STALE_DAYS` is exported from core. `lite` and `resume` modes are unchanged, and `session_start` still leaves the store byte-identical.
+
+### Fixed
+
+- **The export scrub no longer redacts the fraction of a `0.…` decimal as a card number.** A fraction that looks like one (for example `0.34237195288961925`) became `0.[REDACTED:pan]`, which is not valid JSON. 13 or more unbroken digits right after a lone `0.` are now left alone, so a card number written exactly there is no longer redacted. Not fixed: numbers of magnitude 1 or more, exponent forms and long integers can still be redacted, which breaks the JSON.
+- **The fixture bench is green again.** 3.7.0 added `scope` to every exported correction, which changes the corpus hash, but the lock was not renewed. `corpus-v1.lock.json` and the pinned fixture baseline are re-pinned with `--update-baselines`. The fixture files, metrics and per-item results are unchanged, so the corpus stays `corpus-v1`.
+
+---
+
+## [3.7.0] — 2026-12-30
+
+Native support for durable **Design Principles** (`kind: "principle"` + `tradeoff`), **Project Goals** (`StateCard.success_metrics`), **Agent Craft synergy** (user-scope export, `ingest-craft` outbox consumer, `hook-end` auto-ingest, weak-evidence trust gate), and the Phase 2 **overridden-principle** closed loop. All four packages 3.7.0 in lockstep.
+
+### Added
+- `CorrectionRecord.kind` now accepts `"principle"` with optional scrubbed `tradeoff`; principles are forced to `p1`, never block hard rules, reject hard-ban phrasing, and render under `📐 Design principles` with an independent 10-item / 1,200-char budget (`principles_more`).
+- `StateCard.success_metrics` (`/project-goals`): durable per-project metrics (cap 6×160, carried forward across `session_end`, trimmed last under `STATE_CARD_FILE_CAP`, rendered immediately below `Goal`).
+- Integrated `feat/v3.6.1-craft-synergy` (wave-3 + wave-4): `exportCorrections` all-projects export includes user-scope rules with `scope: "user" | "project"` and scrubbed `tradeoff`; `ingestCraftOutbox`, `ar corrections ingest-craft`, and Windows/POSIX `hook-end` safe-mode auto-ingest.
+- Phase 2 closed loop: `CorrectionOutcome.kind = "overridden"` + `overridden_count` (never pollutes `recurrence_count`/`heed_rate`); `ingest-craft` supports `principle_override` and routes violated principles into `"overridden"`; `diagnosePhantomRules` flags `overridden_principle` only on ≥2 adjudicated overrides across distinct `(day, target)` pairs and surfaces them on hosted `/review`.
+
+### Fixed
+- **Owner approval gate integrity**: `proposalDigest` now binds `rule_kind` and `tradeoff` (legacy 2-tuple preserved for ordinary corrections); `cleanProposalText` + 400-char cap sanitize `tradeoff` on the agent path; hosted `/review` and operator CLI display `[Design Principle]` and `Trade-off:`.
+- **`checkAction` blocking separation**: evaluates authoritative P0 matches across ALL hits before display capping and includes user-scope rules, so high-overlap non-authoritative principles can never displace a blocking P0 correction.
+- **`habit-induction` collision**: skips `kind: "principle"` so principles are never flattened into project-wide habits without their trade-off.
 
 ---
 
