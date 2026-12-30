@@ -16,7 +16,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -42,18 +43,35 @@ function cleanEnv(extra = {}) {
   return { ...env, HOME: fakeHome, USERPROFILE: fakeHome, AR_SERVER_DATA: dataDir, ...extra };
 }
 
-function cli(...args) {
-  const r = spawnSync(process.execPath, [CLI, ...args], { env: cleanEnv(), encoding: "utf-8" });
-  assert.equal(r.status, 0, `cli ${args.join(" ")} failed: ${r.stderr}`);
-  return r.stdout;
+/**
+ * Run the admin CLI without blocking this process (connect() below is what makes the requests deterministic; this
+ * keeps the client's own keep-alive housekeeping running too). Measured with the old spawnSync helper: when the
+ * freezes pushed a pooled socket's idle time past the server's keep-alive timeout (5 s + 1 s buffer, i.e. ~6 s), the
+ * client wrote its next request onto that already-closed socket and the request failed with "SocketError: other side
+ * closed": the busy-machine flake of "a revoked token stops working immediately". Why undici reuses that socket after
+ * a freeze (instead of retiring it first) is not confirmed. A hung CLI fails after 60 s instead of hanging.
+ */
+async function cli(...args) {
+  const child = spawn(process.execPath, [CLI, ...args], { env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf-8").on("data", (d) => { stdout += d; });
+  child.stderr.setEncoding("utf-8").on("data", (d) => { stderr += d; });
+  const [status, signal] = await once(child, "close"); // rejects instead if the spawn itself fails ('error' first)
+  assert.equal(status, 0, `cli ${args.join(" ")} failed (signal ${signal}): ${stderr}`);
+  return stdout;
 }
 
 const tokenFrom = (out) => out.match(/\b(ar_[A-Za-z0-9_-]{43})\b/)[1];
 
+/**
+ * `connection: close` gives every MCP request its own socket (same convention as hosted-corrections/-review/-oauth):
+ * no request can land on a pooled keep-alive socket the server is closing, whatever stalls this process.
+ */
 async function connect(token, name) {
   const client = new Client({ name, version: "0.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(baseUrl + "/mcp"), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    requestInit: { headers: { Authorization: `Bearer ${token}`, Connection: "close" } },
   });
   await client.connect(transport);
   return client;
@@ -73,10 +91,11 @@ function isTransportError(err) {
 }
 
 /**
- * connect() for use right after a synchronous cli() call. spawnSync blocks this
- * process's event loop, so the HTTP client cannot see that the server already
+ * connect() for use right after a cli() call. cli() is async now and connect() sends `connection: close`, so this
+ * is a second guard, kept from the fix that predates those two. When cli() was synchronous, spawnSync blocked this
+ * process's event loop, so the HTTP client could not see that the server already
  * closed an idle keep-alive socket (Node's default 5 s keepAliveTimeout); the
- * next POST can reuse that dead socket and fail with fetch failed / ECONNRESET
+ * next POST could reuse that dead socket and fail with fetch failed / ECONNRESET
  * before it ever reaches the server. First yield the event loop so the pool
  * drops closed sockets, then retry ONLY transport errors, at most 3 attempts in
  * total. Any HTTP-level error (e.g. 401) is rethrown untouched on the first try;
@@ -116,8 +135,8 @@ before(async () => {
   fs.mkdirSync(legacyJournal, { recursive: true });
   fs.writeFileSync(path.join(legacyJournal, "2026-01-01.md"), "# Operator note\nlegacy-operator-secret-77 main\n");
 
-  tokenAlice = tokenFrom(cli("token", "create", "--uid", "alice", "--label", "alice laptop"));
-  tokenBob = tokenFrom(cli("token", "create", "--uid", "bob"));
+  tokenAlice = tokenFrom(await cli("token", "create", "--uid", "alice", "--label", "alice laptop"));
+  tokenBob = tokenFrom(await cli("token", "create", "--uid", "bob"));
 
   port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
@@ -350,17 +369,18 @@ describe("hosted server — success benchmark", () => {
   });
 
   // Root cause of the old full-suite flake (fetch failed / read ECONNRESET, ~6.5 s): both cli() calls
-  // are spawnSync, which blocks this event loop for seconds under load. serve.ts uses a default
-  // http.createServer (5 s idle keep-alive), so the server closes the pooled socket while we are
-  // blocked, and the next connect() reuses the dead socket. connectAfterSyncCli yields first and
-  // retries transport errors only (≤ 3 attempts); the final assertion is unchanged: rejected with 401.
+  // were spawnSync, which blocked this event loop for seconds under load. serve.ts uses a default
+  // http.createServer (5 s idle keep-alive), so the server closed the pooled socket while we were
+  // blocked, and the next connect() reused the dead socket. Now cli() does not block and connect()
+  // sends `connection: close` (see both above); connectAfterSyncCli stays as a second guard: it yields
+  // first and retries transport errors only (≤ 3 attempts). The final assertion is unchanged: 401.
   it("a revoked token stops working immediately", async () => {
-    const out = cli("token", "create", "--uid", "carol");
+    const out = await cli("token", "create", "--uid", "carol");
     const token = tokenFrom(out);
     const id = out.match(/Created token ([a-f0-9]{12})/)[1];
     const c = await connectAfterSyncCli(token, "carol-agent");
     await c.close();
-    cli("token", "revoke", id);
+    await cli("token", "revoke", id);
     await assert.rejects(async () => {
       const unexpected = await connectAfterSyncCli(token, "carol-agent");
       // Must not happen: close it, then resolving makes assert.rejects fail ("Missing expected rejection").
