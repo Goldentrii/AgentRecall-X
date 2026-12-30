@@ -39,6 +39,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Memory archive (download and import).** The download leaves out `_merge-backups/`. The import accepts `project-aliases.json`, but keeps an alias only when its source is not a project in the resulting memory and its target is one; dropped aliases are listed on the result page. A kept-aside file is judged by its path inside the old project (digests and raw transcripts stay out, corrections count as always-follow rules); a path with a second `_merged-from` level is refused.
 - **Memory import: path gates ignore letter case.** On a case-insensitive file system `Digest/` is the same folder as `digest/`, so the import now refuses or gates every case variant exactly like the lower-case name: digests, raw transcripts (`journal/archive/raw/`), kept-aside folders (`_merged-from/`), the always-follow rule paths (`corrections/`, `personal/`, `palace/behavior-policies.json`, which need the rules opt-in), and secret folders such as `gh/`. An archive folder whose name only differs in case from one of these (for example `projects/<p>/Digest/` or `projects/<p>/Corrections/`), imported as an ordinary folder until now, is now refused or put behind the opt-in. Paths are stored exactly as written; the allowlists (`projects/`, `user/`, the top-level files) still match exact names only. The download leaves out the merge-backup folder in any letter case.
 
+### Fixed
+
+- **The export scrub no longer redacts the fraction of a `0.…` decimal as a card number.** A fraction that looks like one (for example `0.34237195288961925`) became `0.[REDACTED:pan]`, which is not valid JSON. 13 or more unbroken digits right after a lone `0.` are now left alone, so a card number written exactly there is no longer redacted. Not fixed: numbers of magnitude 1 or more, exponent forms and long integers can still be redacted, which breaks the JSON.
+- **The fixture bench is green again.** 3.7.0 added `scope` to every exported correction, which changes the corpus hash, but the lock was not renewed. `corpus-v1.lock.json` and the pinned fixture baseline are re-pinned with `--update-baselines`. The fixture files, metrics and per-item results are unchanged, so the corpus stays `corpus-v1`.
+
 ---
 
 ## [3.7.0] — 2026-12-30
