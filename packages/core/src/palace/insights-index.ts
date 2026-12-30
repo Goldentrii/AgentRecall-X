@@ -112,8 +112,12 @@ const MIN_CONTAINMENT = 0.6;
 const MIN_COVERAGE = 0.4;
 
 /**
- * The merge score of two normalized title sets: their containment
- * (tokenOverlap) when they pass the index merge rule above, else 0. Pure.
+ * The merge score of two normalized title sets: 0 when they fail the index
+ * merge rule above, else containment + coverage (up to 2, equal sets score
+ * 2). The sum ranks candidates, so of two titles that both contain a short
+ * query the closer-sized one wins instead of the first in the list. Every
+ * "same title?" decision on index titles goes through this (findSimilarInsight
+ * and dream-admission's ledger and promotion checks). Pure.
  */
 export function titleMatchScore(a: Set<string>, b: Set<string>): number {
   if (a.size === 0 || b.size === 0) return 0;
@@ -121,11 +125,11 @@ export function titleMatchScore(a: Set<string>, b: Set<string>): number {
   for (const token of a) {
     if (b.has(token)) shared++;
   }
-  if (shared === a.size && shared === b.size) return 1;
+  if (shared === a.size && shared === b.size) return 2;
   if (shared < MIN_SHARED_TOKENS) return 0;
   const containment = shared / Math.min(a.size, b.size);
   const coverage = shared / Math.max(a.size, b.size);
-  return containment >= MIN_CONTAINMENT && coverage >= MIN_COVERAGE ? containment : 0;
+  return containment >= MIN_CONTAINMENT && coverage >= MIN_COVERAGE ? containment + coverage : 0;
 }
 
 /**

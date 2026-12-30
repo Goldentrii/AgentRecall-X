@@ -11,10 +11,13 @@
 // unrelated one, so lesson memory degrades on every save.
 //
 // Awareness: the 3.5.x rule (archive title cut to 3 keywords, any 2 shared →
-// resurrect) produced exactly these two; findAwarenessTwin (3.6.3) keeps them
-// apart. Index: findSimilarInsight's containment rule (shared / shorter >= 0.6)
-// still merged a short title into a long one on generic words; the coverage
-// floor in titleMatchScore fixes that. Genuine paraphrases still merge.
+// resurrect) produced exactly these two (the awareness tests below fail on
+// v3.5.4); findAwarenessTwin (3.6.3) already keeps them apart, so here they
+// are regression guards. Index: the observed pairs never merged there (0.25 /
+// 0.11 containment), but findSimilarInsight's containment rule (shared /
+// shorter >= 0.6) merged a short title into a long one on generic words. The
+// synthetic "apart" cases below fail on main and pass with titleMatchScore's
+// coverage floor. Genuine paraphrases still merge.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -204,6 +207,13 @@ describe("insights index: a few generic shared words never merge", () => {
       assert.equal(findSimilarInsight(b, [indexEntry(a)])?.title, a);
     });
   }
+
+  it("of two titles containing the query, the closer-sized one wins (not list order)", () => {
+    const far = indexEntry("Use pnpm workspaces for every package in the monorepo build");
+    const near = indexEntry("Use pnpm workspaces everywhere");
+    assert.equal(findSimilarInsight("Use pnpm workspaces", [far, near])?.title, near.title);
+    assert.equal(findSimilarInsight("Use pnpm workspaces", [near, far])?.title, near.title);
+  });
 
   it("addIndexedInsight keeps the short generic title as its own entry", async () => {
     await addIndexedInsight({ title: OLD_PRIVACY.title, source: "t", applies_when: [], projects: ["agentrecall"], severity: "important" });
