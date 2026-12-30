@@ -14,7 +14,7 @@ description: >-
   search — same API, semantic understanding. Gracefully degrades to local search
   if not configured.
 origin: community
-version: 3.4.30
+version: 3.7.0
 author: Goldentrii
 platform: clawhub
 install:
@@ -64,7 +64,7 @@ skip:
   - "算了"
 ---
 
-# AgentRecall v3.6.4 — Usage Guide
+# AgentRecall v3.7.0 — Usage Guide
 
 AgentRecall is a persistent memory system. Default surface: **5 tools** (two verbs + three essentials). Full surface: 7 tools via `npx agent-recall-mcp --full` (adds `check_action` and the local-only `session_usage_report`); 14 tools with `AR_EXTRAS=1 npx agent-recall-mcp --full`. This guide describes how and when to use them.
 
@@ -468,6 +468,35 @@ The Automaticity Law (measured on the live corpus — 44 projects, 221 journals,
 Every extra tool in the default surface burns tool-definition tokens every session for zero behavioral return. The two-verb model (inhale = `session_start`, exhale = `session_end`) carries all compounding memory value. Everything else is available via `--full` for agents and workflows that explicitly need it.
 
 Corollary: wire before write — a primitive without an automatic trigger will not be used.
+
+---
+
+## Design Principles, Project Goals & Empirical Research (v3.7.0)
+
+AgentRecall v3.7.0 separates **durable trade-off principles** from hard behavioral bans and stores measurable **project goals** directly on the state card:
+
+1. **Design Principles (`kind: "principle"`)** — pass inside `check`'s structured `human_correction`:
+   ```json
+   {
+     "rule": "Prefer mechanical checks over prose rules when enforcing invariants.",
+     "why": "Prose rules drift across sessions and sub-agents.",
+     "applies_when": ["architecture", "validation"],
+     "scope": "user",
+     "kind": "principle",
+     "tradeoff": "Higher upfront script/test cost in exchange for reliable cross-agent enforcement."
+   }
+   ```
+   Principles are forced to `severity: "p1"` and reject hard-ban wording (use default `kind: "correction"` for P0 bans). On hosted servers, proposals wait on `/review` with a `[Design Principle]` badge.
+
+2. **Project Goals (`state.success_metrics`)** — pass inside `session_end`:
+   ```json
+   { "state": { "success_metrics": ["first-try CI pass: 62% -> >=85%; guard: 0 skipped tests"] } }
+   ```
+   Up to 6 items × 160 chars (soft cap), loaded on every `session_start`.
+
+3. **Empirical Research (`AgentCraft v0.6.0` pairing)** — compile proposals with `agent_craft_compile(template="empirical-research")` to auto-wire inherited principles (`ar:<id>` tags) and produce a `GO | PIVOT | REJECT` record backed by measured evidence. Intentional principle overrides flow back via `principle_override` outbox events (`overridden_count`, kept separate from `recurrence_count`).
+
+Guides: `docs/starter-kit.md` and `docs/chatgpt-codex-setup.md`.
 
 ---
 

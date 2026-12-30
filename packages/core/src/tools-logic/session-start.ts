@@ -151,11 +151,11 @@ export function continuityHeaderText(allCrossProject: boolean | undefined): stri
  */
 export function hostedEmptyState(slug: string, staged: boolean = agentCorrectionsStaged(), hasMemory: boolean = false): string {
   const how = staged
-    ? "then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it."
-    : "then record each one with check, passing a structured human_correction {rule, why, applies_when}.";
+    ? "then propose each with check using human_correction {rule, why, applies_when} (kind:'principle' + tradeoff for principles); each activates once the owner approves."
+    : "then record each with check using human_correction {rule, why, applies_when} (kind:'principle' + tradeoff for principles).";
   // 2026-11-28: a project with journals or palace notes but no rules/cards is not a new memory (cards mode reads neither).
-  if (hasMemory) return `No rules or state card yet for ${slug}: it already has memory (journals or palace notes), so use recall to search it. To add rules, ask the user which rules every agent should follow, ${how} session_end before you stop writes the state card.`;
-  return `No memory yet for ${slug}: this is a new AgentRecall memory. Ask the user which rules every agent should follow, ${how} Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.`;
+  if (hasMemory) return `No rules or state card yet for ${slug}: memory exists (use recall). Ask the user which rules every agent should follow, ${how} session_end writes the state card (with success_metrics).`;
+  return `No memory yet for ${slug}: new AgentRecall memory. Ask the user which rules every agent should follow, ${how} Do not save rules with remember (notes only). session_end writes the first state card (with success_metrics).`;
 }
 
 /**
