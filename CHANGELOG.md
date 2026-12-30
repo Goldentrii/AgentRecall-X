@@ -6,6 +6,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- `session_end` lessons accept `action` (`new`, `confirm`, `update`, `replace`) and `target`, so the saving agent states how a lesson relates to a stored one instead of leaving it to title similarity. The old text of an updated or replaced lesson is kept in `previous`. Only the project that saved a lesson can update or replace it. Without `action`, matching is unchanged.
+
+---
+
 ## [3.7.0] — 2026-12-30
 
 Native support for durable **Design Principles** (`kind: "principle"` + `tradeoff`), **Project Goals** (`StateCard.success_metrics`), **Agent Craft synergy** (user-scope export, `ingest-craft` outbox consumer, `hook-end` auto-ingest, weak-evidence trust gate), and the Phase 2 **overridden-principle** closed loop. All four packages 3.7.0 in lockstep.
