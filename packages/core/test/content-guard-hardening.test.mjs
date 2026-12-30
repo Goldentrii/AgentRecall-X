@@ -46,10 +46,10 @@
 
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { assertLinearScaling } from "./helpers/linear-scaling.mjs";
 
 let guard;
 before(async () => {
@@ -409,52 +409,10 @@ describe("regex safety: no catastrophic backtracking", () => {
     { name: "authorization keyword flood (digit-free values)", make: (m) => "authorization:".repeat(7_000 * m) },
   ];
 
-  // SCALING assertion, not a wall-clock budget (review LOW-5 + rv-correct
-  // addendum: the former absolute bounds — 50 ms, then 250 ms — measured
-  // 50.1 ms and 174–206 ms under merged-suite load while passing standalone;
-  // any absolute number is a bet on machine load). What the test must catch
-  // is the CLASS regression: super-linear backtracking. Linear patterns give
-  // time(8x)/time(1x) ≈ 8 (plus noise); quadratic gives ≈ 64; catastrophic
-  // is unbounded. Assert ratio < 40 on min-of-5 — the minimum is the run least
-  // disturbed by GC/scheduler noise, and 40 sits between the worst linear
-  // ratio observed on a loaded 2-vCPU windows-latest runner (28.3, PR #43 CI)
-  // and the quadratic signature (≈ 64). Locally, every fixture doubles
-  // cleanly 1x→32x. A very generous
-  // 2 s absolute ceiling on the 8x run stays as a backstop that only true
-  // catastrophic blowup (or a hung engine) can hit.
-  const RATIO_MAX = 40;
-  const CEILING_8X_MS = 2_000;
-
-  function minScrubMs(input) {
-    let best = Infinity;
-    for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      guard.scrubForExport(input);
-      best = Math.min(best, performance.now() - t0);
-    }
-    return best;
-  }
-
+  // The filters must stay linear; helpers/linear-scaling.mjs says how that is measured.
   for (const t of ADVERSARIAL) {
-    it(`${t.name}: 1x→8x scaling ratio < ${RATIO_MAX} (linear), 8x < ${CEILING_8X_MS} ms`, () => {
-      const in1 = t.make(1);
-      const in8 = t.make(8);
-      guard.scrubForExport(in1); // warm-up: shed first-run JIT/regex-compile cost
-      guard.scrubForExport(in8); // warm-up: first large-string allocation/GC
-      const t1 = minScrubMs(in1);
-      const t8 = minScrubMs(in8);
-      // Floor the denominator at 0.5 ms: timer jitter on a sub-ms base run
-      // must not explode the ratio. A real quadratic still fails — 8x of a
-      // quadratic sub-ms 100 KB run lands ≥ tens of ms → ratio ≥ 60.
-      const ratio = t8 / Math.max(t1, 0.5);
-      assert.ok(
-        t8 < CEILING_8X_MS,
-        `8x input (${Math.round(in8.length / 1024)} KB) took ${t8.toFixed(1)} ms — catastrophic-backtracking ceiling`,
-      );
-      assert.ok(
-        ratio < RATIO_MAX,
-        `scaling ratio ${ratio.toFixed(1)} (1x: ${t1.toFixed(2)} ms, 8x: ${t8.toFixed(1)} ms) — super-linear growth`,
-      );
+    it(`${t.name}: 1x → 8x stays linear`, (ctx) => {
+      assertLinearScaling(ctx, guard.scrubForExport, t.make);
     });
   }
 });
