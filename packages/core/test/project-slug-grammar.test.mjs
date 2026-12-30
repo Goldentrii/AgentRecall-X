@@ -372,6 +372,7 @@ describe("drift guard — the slug grammar is defined in exactly one source plac
     ["packages/core/src/storage/content-guard.ts", "([A-Za-z0-9._%+-]{1,64})@", "e-mail local part (RFC 5321 limit)"],
     ["packages/mcp-server/src/http/legal.ts", "[A-Za-z0-9._%+-]{1,64}@", "e-mail local part (RFC 5321 limit)"],
     ["packages/mcp-server/src/http/tar-import.ts", "WRAPPER_RE = /^agentrecall-[A-Za-z0-9_-]{1,64}$/", "download wrapper dir agentrecall-<uid>"],
+    ["packages/core/src/tools-logic/ingest-craft.ts", "SOP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;", "agent-craft SOP id (not a project slug)"],
   ];
   it("every {0,63} / {1,64} quantifier outside sanitize.ts is an allowlisted non-slug use", () => {
     const unknown = [];

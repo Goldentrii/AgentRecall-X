@@ -103,6 +103,8 @@ export async function listTenantProposals(dataDir: string, uid: string): Promise
           id: row.id, scope: target.scope, project: target.scope === "user" ? "" : target.project,
           severity: row.severity, seenCount: row.seen_count, firstSeen: row.ts, lastSeen: row.last_seen,
           rule: p.rule, why: p.why, appliesWhen: p.applies_when,
+          ...(p.rule_kind === "principle" ? { ruleKind: "principle" as const } : {}),
+          ...(p.tradeoff ? { tradeoff: p.tradeoff } : {}),
         });
       }
     }
@@ -133,7 +135,7 @@ export async function listTenantFlaggedRules(dataDir: string, uid: string): Prom
   const root = tenantRoot(dataDir, uid);
   if (!fs.existsSync(root)) return [];
   return asOwner(dataDir, uid, async () => diagnosePhantomRules().phantoms
-    .filter((p) => RULE_QUALITY_FLAGS.some((r) => r.kind === p.kind))
+    .filter((p) => p.kind === "overridden_principle" || RULE_QUALITY_FLAGS.some((r) => r.kind === p.kind))
     .slice(0, MAX_SHOWN)
     .map((p) => ({
       id: p.id, scope: p.scope, project: p.scope === "user" ? "" : p.project, severity: p.severity,

@@ -23,7 +23,7 @@ export const SESSION_START_MAX_BYTES_MIN = 1024;
 
 export type SectionId =
   | "dream_health" | "store_doctor" | "owner" | "alignment" | "continuity" | "header" | "behavior_rules" | "hard_rules"
-  | "advisory_rules" | "state" | "watch_for" | "pending" | "recent" | "insights" | "rooms" | "cross_project" | "captures" | "mirror"
+  | "advisory_rules" | "principles" | "state" | "watch_for" | "pending" | "recent" | "insights" | "rooms" | "cross_project" | "captures" | "mirror"
   | "unclaimed" | "empty_state" | "extra" | "routing" | "portfolio" | "habits";
 
 /** `lines` include the section's own blank separators (exactly as formatTerse pushed them); [] when the section is absent. `rank` 0 = never dropped whole. */
@@ -57,6 +57,8 @@ export interface RenderSessionStartOptions {
 
 /** v3.6 Wave 2A — header of the advisory (P1) rules block. The tray (apps/tray/src/view.ts) recognises it. */
 export const ADVISORY_HEADER = "📎 Advisory rules (P1: follow unless the owner says otherwise):";
+/** Header of the design principles block (rendered only when active `kind: "principle"` records exist). */
+export const PRINCIPLES_HEADER = "📐 Design principles (use these to decide trade-offs):";
 /** An advisory rule line is bounded to this many characters (a P0 keeps RULE_RENDER_MAX). */
 const ADVISORY_RULE_MAX = 160;
 /** "(all projects) " before a user-scope rule, nothing before a project rule. */
@@ -193,6 +195,20 @@ export function sessionStartSections(result: SessionStartResult, extraLines: str
     if (result.rules_more && result.rules_more > 0) advisory.push(`  … +${result.rules_more} more advisory rules not shown`);
   }
   add("advisory_rules", 2, advisory);
+
+  // ── Design principles (kind: "principle") — rendered only when non-empty ─
+  const principleLines: string[] = [];
+  if (result.principles && result.principles.length > 0) {
+    principleLines.push("", PRINCIPLES_HEADER);
+    for (const p of result.principles) {
+      const tradeoff = p.tradeoff ? ` (${trunc(p.tradeoff, 80)})` : "";
+      principleLines.push(`  [${p.severity.toUpperCase()}] ${scopeMarker(p)}${boundRule(p.rule, ADVISORY_RULE_MAX)}${tradeoff}`);
+    }
+    if (result.principles_more && result.principles_more > 0) {
+      principleLines.push(`  … +${result.principles_more} more design principles not shown`);
+    }
+  }
+  add("principles", 2, principleLines);
 
   // ── Habits (v3.6 Wave 4) — both modes; owner-activated imperative sentences only. Rank 4: dropped after the
   // portfolio (5) and before advisory rules (2), so rules are never lost to make room for habits.

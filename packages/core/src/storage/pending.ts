@@ -90,7 +90,12 @@ export type PendingChannel =
   | "check_structured_incomplete" // structured form that failed completeness
   | "check_structured_unconfirmed" // COMPLETE structured form from an agent channel, awaiting the owner (owner gate)
   | "hook"                        // CLI hook-correction channel
-  | "session_end_insight";        // session_end insight that failed completeness
+  | "session_end_insight"         // session_end insight that failed completeness
+  // v3.6.1: an agent-craft outbox `premise_error` lesson (ar corrections ingest-craft).
+  // A PARTIAL capture like "hook": approved only through the normal owner review
+  // (check() structured form + pending_id) — never the by-id approval semantics
+  // of `check_structured_unconfirmed`.
+  | "craft_premise";
 
 export interface PendingRecord {
   id: string;
@@ -99,6 +104,10 @@ export interface PendingRecord {
   seen_count: number;  // visibility counter; NEVER proof_count
   project: string;
   kind: PendingKind;
+  /** Optional rule subtype carried onto CorrectionRecord.kind on activation (defaults to "correction"). */
+  rule_kind?: "correction" | "principle";
+  /** Optional decision trade-off carried onto CorrectionRecord.tradeoff on activation. */
+  tradeoff?: string;
   channel: PendingChannel;
   rule: string;        // title/rule slice (scrubbed)
   context: string;     // full captured text / evidence (scrubbed)
@@ -124,6 +133,10 @@ export interface PendingRecord {
 
 export interface StagePendingInput {
   kind: PendingKind;
+  /** Optional rule subtype carried onto CorrectionRecord.kind on activation (defaults to "correction"). */
+  rule_kind?: "correction" | "principle";
+  /** Optional decision trade-off carried onto CorrectionRecord.tradeoff on activation. */
+  tradeoff?: string;
   channel: PendingChannel;
   /** Full captured text (becomes `context`; `rule` derives from it unless given). */
   text: string;
@@ -321,8 +334,19 @@ export const PROPOSAL_DIGEST_HEX = 32;
  * AND is the tail of the row's id (proposalIdMatchesDigest), so the id the
  * owner approves names that content and nothing else.
  */
-export function proposalDigest(context: string, appliesWhen: string[] | undefined): string {
-  return crypto.createHash("sha256").update(JSON.stringify([context, appliesWhen ?? []])).digest("hex").slice(0, PROPOSAL_DIGEST_HEX);
+export function proposalDigest(
+  context: string,
+  appliesWhen: string[] | undefined,
+  ruleKind?: "correction" | "principle",
+  tradeoff?: string,
+): string {
+  const rk = ruleKind === "principle" ? "principle" : undefined;
+  const tr = typeof tradeoff === "string" && tradeoff.length > 0 ? tradeoff : undefined;
+  // Backward compatible: ordinary corrections with no tradeoff hash the exact legacy 2-tuple.
+  const payload = rk || tr
+    ? [context, appliesWhen ?? [], rk ?? "correction", tr ?? ""]
+    : [context, appliesWhen ?? []];
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, PROPOSAL_DIGEST_HEX);
 }
 
 /** True when `id` is an owner-gate proposal id carrying exactly `digest`. */
@@ -399,7 +423,11 @@ export async function stagePendingCorrection(project: string, input: StagePendin
       const appliesWhen = input.applies_when && input.applies_when.length > 0
         ? input.applies_when.map((t) => scrubForCloud(t))
         : undefined;
-      const digest = complete ? proposalDigest(context, appliesWhen) : undefined;
+      const tradeoff = typeof input.tradeoff === "string" && input.tradeoff.trim()
+        ? scrubForCloud(input.tradeoff.trim())
+        : undefined;
+      const ruleKind = input.rule_kind === "principle" ? "principle" : undefined;
+      const digest = complete ? proposalDigest(context, appliesWhen, ruleKind, tradeoff) : undefined;
       const retire: Array<{ file: string; record: PendingRecord }> = [];
       for (const entry of identity ? readPendingRaw(project) : []) {
         if (entry.record.kind !== input.kind) continue;
@@ -447,6 +475,8 @@ export async function stagePendingCorrection(project: string, input: StagePendin
         seen_count: 1,
         project,
         kind: input.kind,
+        ...(ruleKind ? { rule_kind: ruleKind } : {}),
+        ...(tradeoff ? { tradeoff } : {}),
         channel: input.channel,
         rule,
         context,

@@ -346,6 +346,30 @@ export async function hookEnd361(core: Core, project: string | undefined): Promi
     process.stderr.write(`[AgentRecall hook-end archive] ${String(e)}\n`);
   }
 
+  // ---- Wave 4: agent-craft outbox auto-consumption (safe mode, Windows) ----
+  try {
+    const craft = await core.autoIngestCraftOutbox(process.env);
+    if (craft.status === "ingested" && craft.summary) {
+      const s = craft.summary;
+      const newWrites = s.delivered + s.violated_weak + s.violated_adjudicated + s.pending_proposals;
+      if (newWrites > 0 || s.independent_downgraded > 0 || s.deferred_budget > 0) {
+        process.stderr.write(
+          `[AgentRecall hook-end craft-ingest] delivered=${s.delivered} weak=${s.violated_weak} ` +
+          `pending=${s.pending_proposals} downgraded=${s.independent_downgraded} deferred=${s.deferred_budget} ` +
+          `duplicates=${s.duplicates} invalid=${s.invalid}\n`,
+        );
+      }
+    } else if (craft.status === "busy") {
+      process.stderr.write(`[AgentRecall hook-end craft-ingest] busy: craft-ingest lock held by another process — retried next session\n`);
+    } else if (craft.status === "error") {
+      core.recordHookFailure("hook-end-craft-ingest", new Error(craft.error ?? "unknown error"));
+      process.stderr.write(`[AgentRecall hook-end craft-ingest] error: ${craft.error ?? "unknown error"}\n`);
+    }
+  } catch (e) {
+    core.recordHookFailure("hook-end-craft-ingest", e);
+    try { process.stderr.write(`[AgentRecall hook-end craft-ingest] ${String(e)}\n`); } catch { /* never surface */ }
+  }
+
   // ---- existing capture→summary path (now deferred + stub dropped) ----
   try {
     const today = endToday;

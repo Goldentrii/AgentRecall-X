@@ -4,8 +4,10 @@
  * Without local hooks (hosted MCP), "silence = heeded" is not valid evidence (C3).
  * What IS human-grounded and falsifiable is the re-correction rate R(n): how often
  * a surfaced session (at least one active rule retrieved) incurs an adjudicated
- * re-correction event (E3 `owner-recorrection:` or `dream-audit:` `recurred`),
- * alongside N(n), the new-rule arrival rate per session bucket.
+ * re-correction event (E3 `owner-recorrection:`, `dream-audit:`, or v3.6.1
+ * `craft-independent-verifier:` `recurred`), alongside N(n), the new-rule
+ * arrival rate per session bucket. agent-craft weak evidence (`craft-dispatch:`
+ * / `craft-self-report:`) is excluded entirely (see the event loop).
  *
  * Convergence requires BOTH R(n) decreasing AND N(n) non-increasing (if N drops
  * while R stays high, the owner stopped teaching rules rather than agents learning).
@@ -24,7 +26,7 @@ import {
   readOutcomeEventsByCorrection,
   type CorrectionOutcome,
 } from "../storage/corrections.js";
-import { isAdjudicatedEvidence } from "../storage/heed-tiers.js";
+import { isAdjudicatedEvidence, isCraftWeakEvidence } from "../storage/heed-tiers.js";
 
 export const LEARNING_CURVE_BUCKET_SIZE = 5;
 export const MIN_SURFACED_SESSIONS = 5;
@@ -139,6 +141,18 @@ export function computeLearningCurve(opts: ComputeLearningCurveOptions = {}): Le
       const byCorr: Map<string, CorrectionOutcome[]> = readOutcomeEventsByCorrection(target);
       for (const events of byCorr.values()) {
         for (const ev of events) {
+          // v3.6.1 craft synergy — anti-pollution: agent-craft WEAK evidence
+          // ("craft-dispatch:" deliveries, "craft-self-report:" violations) is
+          // skipped WHOLESALE, before any session aggregate is created or
+          // extended. This loop counts every session holding a `retrieved`
+          // event in the denominator, so default-path SOP delivery records
+          // would otherwise mint "surfaced sessions" with no human-grounded
+          // signal and dilute R(n). A craft self-report is not adjudicated
+          // and never counted here anyway; skipping it also keeps it from
+          // stretching a session's day span. "craft-independent-verifier:"
+          // recurred events are NOT skipped: isAdjudicatedEvidence() accepts
+          // them, so they count via the adjudicated-recurrence branch below.
+          if (isCraftWeakEvidence(ev.evidence)) continue;
           const ts = ev.recorded_at ?? ev.at;
           const ms = Date.parse(ts);
           if (Number.isNaN(ms)) continue;

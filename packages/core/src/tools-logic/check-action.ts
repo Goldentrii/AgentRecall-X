@@ -16,7 +16,8 @@
  */
 
 import { resolveProject } from "../storage/project.js";
-import { readActiveCorrections, recordOutcome, readOutcomesForToday, displayRule, type CorrectionRecord, type FailureClass } from "./../storage/corrections.js";
+import { USER_SCOPE_PROJECT, userScopeEnabled } from "../storage/paths.js";
+import { readActiveCorrections, readCorrections, recordOutcome, readOutcomesForToday, displayRule, distillRuleIdentity, fullRuleOf, type CorrectionRecord, type FailureClass } from "./../storage/corrections.js";
 import { readBehaviorPolicies, type BehaviorRule } from "../storage/behavior-policies.js";
 import { readAwarenessState } from "../palace/awareness.js";
 import { tokenize as sharedTokenize } from "../helpers/tokenize.js";
@@ -311,12 +312,23 @@ export async function checkAction(input: CheckActionInput): Promise<CheckActionR
     }
   }
 
-  // 2. Corrections — match on rule + context
+  // 2. Corrections — match on rule + context (user-scope + project-scope, user wins on duplicate identity)
   const correctionMatches: CorrectionMatch[] = [];
   // Wave 5: keep the full matched records (authoritative + precision/retrieved)
   // so the override gate can decide `blocked` vs `advisory` without re-reading.
   const matchedRecords = new Map<string, CorrectionRecord>();
-  const corrections: CorrectionRecord[] = readActiveCorrections(slug);
+  const seenActionIds = new Set<string>();
+  const corrections: CorrectionRecord[] = [];
+  const rawPool: CorrectionRecord[] = [
+    ...(userScopeEnabled() ? readActiveCorrections(USER_SCOPE_PROJECT, readCorrections(USER_SCOPE_PROJECT)) : []),
+    ...readActiveCorrections(slug),
+  ];
+  for (const c of rawPool) {
+    const key = distillRuleIdentity(fullRuleOf(c));
+    if (key && seenActionIds.has(key)) continue;
+    if (key) seenActionIds.add(key);
+    corrections.push(c);
+  }
   for (const c of corrections) {
     const cTokens = tokenize(`${c.rule} ${c.context} ${(c.tags ?? []).join(" ")}`);
     const matched = overlap(actionTokens, cTokens);
@@ -348,9 +360,14 @@ export async function checkAction(input: CheckActionInput): Promise<CheckActionR
     }
   }
 
-  // Sort each by relevance (matched_tokens.length DESC, then severity)
+  // Sort each by relevance (authoritative P0 before non-authoritative, then severity, then overlap)
   ruleMatches.sort((a, b) => b.matched_tokens.length - a.matched_tokens.length);
   correctionMatches.sort((a, b) => {
+    const recA = matchedRecords.get(a.id);
+    const recB = matchedRecords.get(b.id);
+    const authA = recA?.authoritative !== false && recA?.severity === "p0" ? 1 : 0;
+    const authB = recB?.authoritative !== false && recB?.severity === "p0" ? 1 : 0;
+    if (authA !== authB) return authB - authA;
     if (a.severity !== b.severity) return a.severity === "p0" ? -1 : 1;
     return b.matched_tokens.length - a.matched_tokens.length;
   });
@@ -361,26 +378,27 @@ export async function checkAction(input: CheckActionInput): Promise<CheckActionR
     return b.confirmations - a.confirmations;
   });
 
-  // Cap to keep output small
-  const topRules = ruleMatches.slice(0, 5);
-  const topCorrections = correctionMatches.slice(0, 5);
-  const topInsights = insightMatches.slice(0, 3);
-
-  // Wave 5: authoritative override. A matched correction `blocks` the plan ONLY
-  // when it is authoritative (authoritative!==false), P0, and NOT a noise
-  // candidate. Noise = the existing getCorrectionKPIs signal: precision<0.3 with
-  // retrieved>=3 (a low-signal P0 that keeps firing without being heeded). Gating
-  // on noise prevents stale P0s from vetoing legitimate plans (Risk #6).
+  // Wave 5: authoritative override. Evaluate across ALL matches BEFORE capping
+  // so non-authoritative principles can NEVER displace a blocking P0 correction.
   const isNoiseCandidate = (rec: CorrectionRecord): boolean => {
     const ret = rec.retrieved_count ?? 0;
     const p = rec.precision;
     return p !== undefined && p !== null && ret >= 3 && p < 0.3;
   };
-  const authoritativeP0 = topCorrections.find((c) => {
+  const authoritativeP0 = correctionMatches.find((c) => {
     const rec = matchedRecords.get(c.id);
     if (!rec) return false;
     return rec.authoritative !== false && rec.severity === "p0" && !isNoiseCandidate(rec);
   });
+
+  // Cap to keep output small, while guaranteeing a blocking P0 stays visible at slot 0.
+  const topRules = ruleMatches.slice(0, 5);
+  const topCorrections = correctionMatches.slice(0, 5);
+  if (authoritativeP0 && !topCorrections.some((c) => c.id === authoritativeP0.id)) {
+    topCorrections.pop();
+    topCorrections.unshift(authoritativeP0);
+  }
+  const topInsights = insightMatches.slice(0, 3);
   const verdict: "advisory" | "blocked" = authoritativeP0 ? "blocked" : "advisory";
 
   // Build human-readable warning if anything matched
@@ -391,7 +409,12 @@ export async function checkAction(input: CheckActionInput): Promise<CheckActionR
       parts.push(`  📜 RULE [${r.name}] WHEN ${r.when} → DO ${r.do}`);
     }
     for (const c of topCorrections) {
-      parts.push(`  ⛔ ${c.severity.toUpperCase()} (${c.date}): ${c.rule}`);
+      const rec = matchedRecords.get(c.id);
+      if (rec?.kind === "principle") {
+        parts.push(`  📐 PRINCIPLE (${c.date}): ${c.rule}`);
+      } else {
+        parts.push(`  ⛔ ${c.severity.toUpperCase()} (${c.date}): ${c.rule}`);
+      }
     }
     for (const i of topInsights) {
       parts.push(`  💡 [${i.confirmations}×] ${i.title}`);

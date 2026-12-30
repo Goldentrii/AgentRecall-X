@@ -39,6 +39,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Memory archive (download and import).** The download leaves out `_merge-backups/`. The import accepts `project-aliases.json`, but keeps an alias only when its source is not a project in the resulting memory and its target is one; dropped aliases are listed on the result page. A kept-aside file is judged by its path inside the old project (digests and raw transcripts stay out, corrections count as always-follow rules); a path with a second `_merged-from` level is refused.
 - **Memory import: path gates ignore letter case.** On a case-insensitive file system `Digest/` is the same folder as `digest/`, so the import now refuses or gates every case variant exactly like the lower-case name: digests, raw transcripts (`journal/archive/raw/`), kept-aside folders (`_merged-from/`), the always-follow rule paths (`corrections/`, `personal/`, `palace/behavior-policies.json`, which need the rules opt-in), and secret folders such as `gh/`. An archive folder whose name only differs in case from one of these (for example `projects/<p>/Digest/` or `projects/<p>/Corrections/`), imported as an ordinary folder until now, is now refused or put behind the opt-in. Paths are stored exactly as written; the allowlists (`projects/`, `user/`, the top-level files) still match exact names only. The download leaves out the merge-backup folder in any letter case.
 
+---
+
+## [3.7.0] — 2026-12-30
+
+Native support for durable **Design Principles** (`kind: "principle"` + `tradeoff`), **Project Goals** (`StateCard.success_metrics`), **Agent Craft synergy** (user-scope export, `ingest-craft` outbox consumer, `hook-end` auto-ingest, weak-evidence trust gate), and the Phase 2 **overridden-principle** closed loop. All four packages 3.7.0 in lockstep.
+
+### Added
+- `CorrectionRecord.kind` now accepts `"principle"` with optional scrubbed `tradeoff`; principles are forced to `p1`, never block hard rules, reject hard-ban phrasing, and render under `📐 Design principles` with an independent 10-item / 1,200-char budget (`principles_more`).
+- `StateCard.success_metrics` (`/project-goals`): durable per-project metrics (cap 6×160, carried forward across `session_end`, trimmed last under `STATE_CARD_FILE_CAP`, rendered immediately below `Goal`).
+- Integrated `feat/v3.6.1-craft-synergy` (wave-3 + wave-4): `exportCorrections` all-projects export includes user-scope rules with `scope: "user" | "project"` and scrubbed `tradeoff`; `ingestCraftOutbox`, `ar corrections ingest-craft`, and Windows/POSIX `hook-end` safe-mode auto-ingest.
+- Phase 2 closed loop: `CorrectionOutcome.kind = "overridden"` + `overridden_count` (never pollutes `recurrence_count`/`heed_rate`); `ingest-craft` supports `principle_override` and routes violated principles into `"overridden"`; `diagnosePhantomRules` flags `overridden_principle` only on ≥2 adjudicated overrides across distinct `(day, target)` pairs and surfaces them on hosted `/review`.
+
+### Fixed
+- **Owner approval gate integrity**: `proposalDigest` now binds `rule_kind` and `tradeoff` (legacy 2-tuple preserved for ordinary corrections); `cleanProposalText` + 400-char cap sanitize `tradeoff` on the agent path; hosted `/review` and operator CLI display `[Design Principle]` and `Trade-off:`.
+- **`checkAction` blocking separation**: evaluates authoritative P0 matches across ALL hits before display capping and includes user-scope rules, so high-overlap non-authoritative principles can never displace a blocking P0 correction.
+- **`habit-induction` collision**: skips `kind: "principle"` so principles are never flattened into project-wide habits without their trade-off.
+
+---
+
 ## [3.6.4] — 2026-12-14
 
 Agents on hosts without hooks load memory in every session; one project's saves no longer push out other projects' lessons. All four packages 3.6.4 in lockstep.
