@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { journalWrite } from "./journal-write.js";
-import { awarenessUpdate, formatLessonWarnings, LessonSaveError, type LessonSaveReport } from "./awareness-update.js";
+import { awarenessUpdate, formatLessonWarnings, LessonSaveError, type LessonAction, type LessonSaveReport } from "./awareness-update.js";
 import { promoteConfirmedInsights } from "./insight-promotion.js";
 import { fenceMemory } from "../storage/content-guard.js";
 import { consolidateJournalToPalace } from "../palace/consolidate.js";
@@ -46,6 +46,10 @@ export interface SessionEndInput {
     applies_when: string[];
     source?: string;
     severity?: "critical" | "important" | "minor";
+    /** How this lesson relates to a stored one; omitted: decided by title similarity. */
+    action?: LessonAction;
+    /** Title of that stored lesson (confirm / update / replace). */
+    target?: string;
   }>;
   trajectory?: string;
   project?: string;
@@ -150,6 +154,14 @@ export interface SessionEndResult {
   insights_not_indexed?: string[];
   /** Lessons the awareness quality gate rejected. */
   insights_rejected?: Array<{ title: string; reason: string }>;
+  /** action "update": stored lessons that were reworded. */
+  insights_updated?: Array<{ title: string; from: string }>;
+  /** action "replace": stored lessons that were retired. */
+  insights_replaced?: Array<{ title: string; replaced: string }>;
+  /** The action's target is not a stored lesson: saved as new. */
+  insights_target_not_found?: Array<{ title: string; target: string }>;
+  /** update / replace named another project's lesson: left alone, this one saved as new. */
+  insights_target_not_owned?: Array<{ title: string; target: string; project: string }>;
   /**
    * Fix #2 (dual-channel capture gate, 2026-09-11) — insights that failed
    * completeness validation (validateInsightCompleteness: full-sentence
@@ -741,7 +753,7 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
         await stagePendingCorrection(slug, {
           kind: "insight",
           channel: "session_end_insight",
-          text: `${insight.title}\n\nEvidence: ${insight.evidence ?? ""}`,
+          text: `${insight.title}\n\nEvidence: ${insight.evidence ?? ""}${insight.action ? `\n\nNot applied: action "${insight.action}"${insight.target ? ` on "${insight.target}"` : ""}` : ""}`,
           rule: insight.title,
           applies_when: insight.applies_when,
           reason: completeness.failures.map((f) => `${f.field}: ${f.reason}`).join("; "),
@@ -771,6 +783,8 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
           source: i.source ?? `session_end ${new Date().toISOString().slice(0, 10)}`,
           source_project: slug ?? "_global",
           severity: i.severity,
+          action: i.action,
+          target: i.target,
         })),
         project: slug,
         trajectory: scopedTrajectory,
@@ -1163,6 +1177,10 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
     ...(lessonReport?.evicted.length ? { insights_evicted: lessonReport.evicted } : {}),
     ...(lessonReport?.not_indexed.length ? { insights_not_indexed: lessonReport.not_indexed } : {}),
     ...(lessonReport?.rejected.length ? { insights_rejected: lessonReport.rejected } : {}),
+    ...(lessonReport?.updated ? { insights_updated: lessonReport.updated } : {}),
+    ...(lessonReport?.replaced ? { insights_replaced: lessonReport.replaced } : {}),
+    ...(lessonReport?.target_not_found ? { insights_target_not_found: lessonReport.target_not_found } : {}),
+    ...(lessonReport?.target_not_owned ? { insights_target_not_owned: lessonReport.target_not_owned } : {}),
     ...(insightsPending > 0 ? { insights_pending: insightsPending } : {}),
     awareness_updated: awarenessUpdated,
     ...(awarenessError ? { awareness_error: awarenessError } : {}),
