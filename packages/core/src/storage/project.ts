@@ -10,6 +10,7 @@ import { getLegacyRoot, getTenantContext, isTenantScoped } from "../types.js";
 import { projectsRootDir, UNCLAIMED_PROJECT, isUnclaimedProject, isUserScopeProject } from "./paths.js";
 import { normalizeProjectSlug, PROJECT_SLUG_MAX_BYTES, PROJECT_SLUG_ONE_ONLY, PROJECT_SLUG_RE, projectSlugSuggestion } from "./sanitize.js";
 import { bookkeep, inReadScope } from "./deferred-bookkeeping.js";
+import { resolveProjectAlias } from "./project-aliases.js";
 import type { ProjectInfo } from "../types.js";
 
 const execFileAsync = promisify(execFile);
@@ -422,6 +423,12 @@ export async function resolveProject(project: string | undefined): Promise<strin
     return slug;
   }
 
+  // Owner-created project alias (storage/project-aliases.ts): a slug merged into another project resolves to that
+  // project, BEFORE the existence probes and the "valid slug returned as-is" return below — otherwise the next write
+  // under the old name would re-create its directory. Read-only lookup.
+  const aliased = resolveProjectAlias(project);
+  if (aliased.via !== undefined) project = aliased.slug;
+
   // Explicit slug: validate before allowing new directory creation
   if (!isValidProjectSlug(project)) {
     // See comment above — deliberately raw, not routed through resolveProjectDirName.
@@ -495,7 +502,9 @@ export interface ProjectRoute { slug: string; routed_by: RoutedBy }
 /**
  * The hosted spelling of an explicit project argument: trimmed and lowercased. Empty (after trimming) stays empty,
  * which resolveProject treats as "auto". Throws, with the slug the caller probably meant, when the folded value is
- * still not a hosted slug — never maps it silently, so two different names can never merge into one project.
+ * still not a hosted slug — never maps it silently, so two different names can never merge into one project by
+ * accident. The one exception is explicit: an alias the OWNER created (`project merge`, storage/project-aliases.ts),
+ * which resolveProject follows after this fold.
  * The shape is the one shared PROJECT_SLUG_RE (storage/sanitize.ts); the explicit-slug rules of isValidProjectSlug
  * (deny-list, UUIDs, at least one letter) still run after it in resolveProject.
  */
@@ -535,7 +544,8 @@ export function significantWords(text: string): Set<string> {
 /**
  * The tenant's own project slugs on disk (valid hosted slugs only, `_`-namespace excluded). Never throws.
  * Hosted slug shape = the one shared PROJECT_SLUG_RE (storage/sanitize.ts, also the server's PROJECT_RE); a tenant
- * directory not matching it (a legacy AgentRecall / foo.md / >64-byte name) is never a routing target.
+ * directory not matching it (a legacy AgentRecall / foo.md / >64-byte name) is never a routing target, and neither is
+ * the source of a project alias (a merged-away project whose directory came back).
  */
 export function tenantProjectSlugs(): string[] {
   try {
@@ -544,6 +554,8 @@ export function tenantProjectSlugs(): string[] {
     return fs.readdirSync(dir, { withFileTypes: true })
       .filter((e) => e.isDirectory() && PROJECT_SLUG_RE.test(e.name) && isValidProjectSlug(e.name))
       .map((e) => e.name)
+      // An alias source is never a routing target, even when its directory reappeared (`ar project merge` sweeps it).
+      .filter((slug) => resolveProjectAlias(slug).slug === slug)
       .sort()
       .slice(0, ROUTE_SCAN_MAX);
   } catch {
@@ -574,7 +586,11 @@ async function routeByContext(context: string | undefined, slugs: string[]): Pro
 async function routeByRecency(slugs: string[]): Promise<string | null> {
   const { readRecentSessions } = await import("./recency-index.js");
   const known = new Set(slugs);
-  for (const e of readRecentSessions(50)) if (known.has(e.slug)) return e.slug;
+  for (const e of readRecentSessions(50)) {
+    // An entry written under a slug that was later merged away names the project it was merged into.
+    const slug = typeof e.slug === "string" ? resolveProjectAlias(e.slug).slug : e.slug;
+    if (known.has(slug)) return slug;
+  }
   return null;
 }
 
@@ -603,7 +619,9 @@ export async function routeTenantProject(project: string | undefined, context?: 
     const byContext = await routeByContext(context, slugs);
     if (byContext) return { slug: byContext, routed_by: "context" };
   } catch { /* a weak signal that fails is no signal */ }
-  if (tenant.lastProject && slugs.includes(tenant.lastProject)) return { slug: tenant.lastProject, routed_by: "last_project" };
+  // The credential's last project may name a slug that was merged away since: follow the owner's alias.
+  const lastProject = tenant.lastProject ? resolveProjectAlias(tenant.lastProject).slug : undefined;
+  if (lastProject && slugs.includes(lastProject)) return { slug: lastProject, routed_by: "last_project" };
   try {
     const byRecency = await routeByRecency(slugs);
     if (byRecency) return { slug: byRecency, routed_by: "recency" };

@@ -63,6 +63,12 @@ export function register(server: McpServer): void {
               evidence: z.string(),
               applies_when: z.array(z.string()),
               severity: z.enum(["critical", "important", "minor"]).default("important"),
+              action: z.enum(["new", "confirm", "update", "replace"]).optional().describe(
+                "Set it when you know how this lesson relates to a stored one (recall shows them); omit it otherwise. " +
+                "confirm: target held again (its own title is kept, yours is ignored). update: target is the same lesson, now worded or corrected as given here. " +
+                "replace: target is no longer true, this takes its place. new: a separate lesson although the titles look alike.",
+              ),
+              target: z.string().max(500).optional().describe("confirm / update / replace: the stored lesson's title. update and replace work only on this project's own or global lessons."),
             }),
           )
           .optional()

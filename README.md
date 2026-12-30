@@ -381,6 +381,14 @@ ar bootstrap --import       # import what it found (secrets are skipped)
 - The outbox file itself is never modified. Symlinks and directories are skipped, and hook-end's stdout and exit code do not change. Set `AGENT_RECALL_CRAFT_AUTO_INGEST=0` to turn automatic reading off.
 - Known limit: an agent that can run shell commands can still run this command with the flag itself. This layer only closes the MCP-tool path and the automatic path.
 
+**Merge or rename a project.** `ar project merge old-name new-name` shows what would change and changes nothing; add `--apply` to merge.
+- Before the merge it takes a verified backup (the dry-run shows its size).
+- Afterwards the old name is an alias, so agents that still say `old-name` land in `new-name`.
+- Nothing is overwritten: collisions are kept aside under `projects/new-name/_merged-from/old-name/`.
+- An interrupted merge resumes with the same command and never applies a step twice.
+- `ar project merge-undo <merge-id>` restores both projects exactly if nothing changed since the merge; otherwise it refuses, or with `--force` moves the newer files into the backup folder. Undo the newest merge first. See [docs/commands.md](docs/commands.md#ar-project--merge-projects-and-aliases).
+- `ar project alias robotmem agentrecall` gives an existing project an extra name without merging anything; `ar project unalias robotmem` removes it.
+
 ---
 
 <p align="center">

@@ -33,6 +33,8 @@ import { getDreamHealth } from "../storage/dream-health.js";
 import { resolveRetentionDays } from "../storage/retention.js";
 import { computeLedgerDivergence } from "../storage/corrections.js";
 import { inspectStoreManifest } from "../storage/store-manifest.js";
+import { readProjectAliases, resolveProjectAlias } from "../storage/project-aliases.js";
+import { rawProjectDirExists } from "../storage/paths.js";
 import type { PalaceIndex } from "../types.js";
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -74,7 +76,8 @@ export interface DoctorCheck {
     | "dreaming_stale"
     | "orphaned_consume_marker"
     | "outcomes_ledger_divergence"
-    | "manifest_lesson_files";
+    | "manifest_lesson_files"
+    | "alias_source_reappeared";
   /** Worst level this check found. */
   level: DoctorLevel;
   /** Human-readable detail of what was (or wasn't) found. */
@@ -533,6 +536,38 @@ function checkManifestLessonFiles(): DoctorCheck {
   }
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// Check 7 — A MERGED-AWAY PROJECT'S DIRECTORY CAME BACK (project aliases)
+// ───────────────────────────────────────────────────────────────────────────
+
+/**
+ * Present ONLY when the store has at least one project alias (storage/project-aliases.ts), so a store that never
+ * merged a project reports exactly the six checks above. An alias source is a project merged into another one;
+ * resolveProject routes every new write of it to the target, so its directory reappearing means something wrote
+ * around the alias (an old process, a restore, a copy). WARN, naming each one and the merge to re-run, which sweeps
+ * the directory into the target. READ-ONLY: a stat per alias source.
+ */
+function checkAliasSources(): DoctorCheck | null {
+  try {
+    const sources = Object.keys(readProjectAliases(getRoot()).aliases);
+    if (sources.length === 0) return null;
+    const back = sources.filter((s) => rawProjectDirExists(s));
+    if (back.length === 0) {
+      return { name: "alias_source_reappeared", level: "ok", detail: `${sources.length} project alias(es); no merged-away directory is back.`, fix_hint: "" };
+    }
+    const shown = back.slice(0, 8).map((s) => `${s} → ${resolveProjectAlias(s).slug}`);
+    const first = back[0];
+    return {
+      name: "alias_source_reappeared",
+      level: "warn",
+      detail: `The directory of ${back.length} merged-away project(s) exists again: ${shown.join("; ")}.`,
+      fix_hint: `Re-run the merge to sweep it into its target, e.g. \`ar project merge ${first} ${resolveProjectAlias(first).slug}\` (dry-run), then add --apply.`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Run all integrity checks. READ-ONLY, lock-free, never throws.
  * `status` is the worst level across checks ('ok' | 'warn' | 'red').
@@ -546,6 +581,8 @@ export function runStoreDoctor(): StoreDoctorResult {
     checkOutcomesDivergence(),
     checkManifestLessonFiles(),
   ];
+  const aliases = checkAliasSources();
+  if (aliases) checks.push(aliases);
   return { status: rollupStatus(checks), checks };
 }
 

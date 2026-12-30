@@ -49,6 +49,19 @@
  *   "awareness-state" → "awareness"
  *   "dream-admission" → "insights-index"
  *   "dream-admission" → "awareness-state" → "awareness"
+ *   "project-merge" → "project-aliases"
+ *   "project-merge" → "corrections-<into>" → "corrections-<from>"   (and pending-/digest-/pipeline- likewise)
+ *   "project-merge" → "journal-day-<into>" → "journal-day-<from>" → "journal-capture-day-<into>" → "journal-capture-day-<from>"
+ *   "project-merge" → "room-<into>-<room>" | "palace-index-<into>" | "insights-index" | "user-habits"
+ *   "project-merge" → "awareness-state" → "awareness"
+ *   "project-merge" (undo) → for P in [<into>, <from>]: "journal-day-P" → "journal-capture-day-P" → "corrections-P"
+ *        → "pending-P" → "digest-P" → "pipeline-P" → "palace-index-P" → "lexical-index-P" → "alignment-P"
+ *        → "project-aliases"
+ * project-merge.ts holds "project-merge" for a whole apply/undo (single acquirer, always outermost, like
+ * "dream-admission"; its critical sections are async by design). Apply takes one inner lock kind at a time, except
+ * the journal phase (the four journal locks above); undo holds every per-project lock of both projects while it
+ * swaps the directories. No other code holds two of these project locks at once (journal-write.ts and
+ * journal-capture.ts each take one), so these chains cannot form a cycle.
  * awareness.ts acquires "awareness" (awareness.md render) while holding
  * "awareness-state" (awareness-state.json + awareness-archive.json RMW).
  * fix10: dream-admission.ts wraps its whole nightly run (a long async

@@ -12,10 +12,10 @@
  */
 import { describe, it, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { assertLinearScaling } from "./helpers/linear-scaling.mjs";
 
 // ---- synthetic secrets (one per class) ------------------------------------
 const SK = "sk-" + "testA1b2C3d4E5f6G7h8I9j0K";
@@ -212,17 +212,7 @@ describe("B2 — scrubJsonlSecrets (pure)", () => {
 });
 
 describe("B2 — regex safety of the new rows (linear scaling)", () => {
-  // Same SCALING contract as content-guard-hardening.test.mjs (ratio < 40 on
-  // the min of several runs; linear ≈ 8, quadratic ≈ 64). Sizes are chosen so
-  // the 1x run is not a few-ms blip (a tiny t1 makes the ratio noise-bound on
-  // a loaded runner), and repetitions are kept low so this file does not
-  // starve the suite's other timing tests of CPU.
-  const RATIO_MAX = 40;
-  function minMs(fn, reps = 3) {
-    let best = Infinity;
-    for (let i = 0; i < reps; i++) { const t0 = performance.now(); fn(); best = Math.min(best, performance.now() - t0); }
-    return best;
-  }
+  // Measured like the rows in content-guard-hardening.test.mjs: helpers/linear-scaling.mjs.
   const ADVERSARIAL = [
     // 1 MB of base64 that DECODES TO PRINTABLE TEXT (forces the decoded-text scan) — the worst case for the base64 row.
     { name: "1 MB base64 decoding to text", make: (m) => Buffer.from("A".repeat(96_000 * m)).toString("base64") },
@@ -233,14 +223,8 @@ describe("B2 — regex safety of the new rows (linear scaling)", () => {
     { name: "unterminated PEM bait", make: (m) => "-----BEGIN PRIVATE KEY-----".repeat(12_000 * m) },
   ];
   for (const a of ADVERSARIAL) {
-    it(`${a.name}: 1x → 8x stays linear`, () => {
-      const small = a.make(1);
-      const big = a.make(8);
-      guard.scrubJsonlSecrets(small); // warm up
-      const t1 = Math.max(minMs(() => guard.scrubJsonlSecrets(small), 5), 0.5);
-      const t8 = minMs(() => guard.scrubJsonlSecrets(big));
-      assert.ok(t8 / t1 < RATIO_MAX, `${a.name}: ratio ${(t8 / t1).toFixed(1)} (t1=${t1.toFixed(1)}ms t8=${t8.toFixed(1)}ms)`);
-      assert.ok(t8 < 4_000, `${a.name}: 8x run took ${t8.toFixed(0)} ms`);
+    it(`${a.name}: 1x → 8x stays linear`, (ctx) => {
+      assertLinearScaling(ctx, guard.scrubJsonlSecrets, a.make);
     });
   }
 });

@@ -35,6 +35,9 @@ import * as os from "node:os";
 
 const TEST_ROOT = path.join(os.tmpdir(), "ar-twin-edge-" + process.pid + "-" + Date.now());
 const OLD_DATE = "2026-09-01T00:00:00.000Z";
+// One stamp for all index entries: promotion takes the later one first, so two
+// entries stamped in different milliseconds would swap places.
+const INDEX_DATE = new Date().toISOString();
 
 // Evidence used by the five-path pair checks (same strings as the matcher
 // design's pair table): "same" pairs carry overlapping evidence, "diff"
@@ -121,7 +124,7 @@ describe("insight twin matching and promotion bounds (3.6.3 review fixes)", () =
       applies_when: [],
       severity: "important",
       confirmed_count,
-      last_confirmed: new Date().toISOString(),
+      last_confirmed: INDEX_DATE,
     };
   }
 

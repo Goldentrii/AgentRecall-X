@@ -32,6 +32,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Writable } from "node:stream";
+import { MERGE_BACKUP_DIRNAME } from "agent-recall-core";
 
 const BLOCK = 512;
 const CHUNK = 64 * 1024;
@@ -141,7 +142,7 @@ export async function streamTenantTar(root: string, top: string, out: Writable, 
     try { return inside(await fs.promises.realpath(abs)); } catch { return false; }
   };
 
-  async function dir(abs: string, rel: string): Promise<void> {
+  async function dir(abs: string, rel: string, atRoot = false): Promise<void> {
     // Re-check at the moment of entering: still a real directory (not a link now), and still inside the tenant root.
     try {
       if (!(await fs.promises.lstat(abs)).isDirectory() || !(await stillInside(abs))) { stats.skipped++; return; }
@@ -160,6 +161,11 @@ export async function streamTenantTar(root: string, top: string, out: Writable, 
       if (out.destroyed) throw new TarAbort("client went away");
       if (++entries > MAX_ENTRIES) { stats.skipped++; return; }
       if (!SAFE_NAME(e.name)) { stats.skipped++; continue; }
+      // `ar project merge` backups (<root>/_merge-backups/) are full copies of the store's projects: never exported
+      // (an import would refuse the folder anyway), and never counted as skipped.
+      // Any letter case: on a case-insensitive file system "_Merge-Backups" IS that folder (readdir returns the case it
+      // was created with), and an import refuses every case variant at the root anyway.
+      if (atRoot && e.name.toLowerCase() === MERGE_BACKUP_DIRNAME) continue;
       const childAbs = path.join(abs, e.name);
       const childRel = `${rel}/${e.name}`;
       if (e.isSymbolicLink()) { stats.skipped++; continue; }
@@ -219,7 +225,7 @@ export async function streamTenantTar(root: string, top: string, out: Writable, 
 
   const top0 = header(top + "/", 0, Date.now() / 1000, "5");
   if (top0) await send(top0);
-  if (rootReal !== null) await dir(root, top);
+  if (rootReal !== null) await dir(root, top, true);
   await send(Buffer.alloc(BLOCK * 2));
   return stats;
 }

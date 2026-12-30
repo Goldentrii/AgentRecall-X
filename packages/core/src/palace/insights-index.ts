@@ -16,6 +16,7 @@ import { syncToSupabase } from "../supabase/sync.js";
 import { scrubForCloud } from "../storage/content-guard.js";
 import { withLock } from "../storage/filelock.js";
 import { pickFairShareVictim, GLOBAL_OWNER } from "./fair-share.js";
+import { lessonKey, type StoredLessonAction } from "./awareness.js";
 import { tokenizeWords, NON_ASCII_RE } from "../helpers/tokenize.js";
 
 // ── Stopwords for title normalization ────────────────────────────────────────
@@ -253,6 +254,11 @@ export function writeInsightsIndex(index: InsightsIndex): void {
  */
 export interface AddIndexedInsightOptions {
   onEvict?: (evicted: IndexedInsight) => void;
+  /** As in AddInsightOptions: only an equal title matches; "update" / "replace" act on `target`. */
+  action?: StoredLessonAction;
+  target?: string;
+  /** Called inside the lock when `target` was here and was updated or removed. */
+  onTarget?: () => void;
 }
 
 export async function addIndexedInsight(
@@ -263,8 +269,26 @@ export async function addIndexedInsight(
   const index = readInsightsIndex();
   const now = new Date().toISOString();
 
-  // Confirm-first: the index merge rule (titleMatchScore)
-  const existing = findSimilarInsight(insight.title, index.insights);
+  const byTitle = (t: string) => {
+    const key = lessonKey(t);
+    return key === "" ? undefined : index.insights.find((i) => lessonKey(i.title) === key);
+  };
+  if ((opts.action === "update" || opts.action === "replace") && opts.target) {
+    const old = byTitle(opts.target);
+    if (old) opts.onTarget?.();
+    if (old && opts.action === "update" && [undefined, old].includes(byTitle(insight.title))) {
+      // The same entry reworded: the confirm branch below bumps its count.
+      old.title = insight.title;
+      old.source = insight.source;
+      old.severity = insight.severity;
+      old.applies_when = [];
+    } else if (old) {
+      index.insights.splice(index.insights.indexOf(old), 1);
+    }
+  }
+
+  // Confirm-first: the index merge rule (titleMatchScore), or an equal title when the saver stated the relation
+  const existing = opts.action ? byTitle(insight.title) : findSimilarInsight(insight.title, index.insights);
 
   if (existing) {
     existing.confirmed_count++;
