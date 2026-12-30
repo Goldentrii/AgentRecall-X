@@ -90,8 +90,47 @@ export function tokenOverlap(a: Set<string>, b: Set<string>): number {
 }
 
 /**
- * Find the most similar existing insight by title.
- * Returns the insight if containment-based overlap >= 0.6, else null.
+ * Index merge rule (false-merge fix, 2026-12-30). Two titles are the same
+ * lesson when their normalized token sets are equal, or when they share at
+ * least MIN_SHARED_TOKENS tokens that make up at least MIN_CONTAINMENT of the
+ * SHORTER set (tokenOverlap, the old rule) AND at least MIN_COVERAGE of the
+ * LONGER set.
+ *
+ * Containment alone let a few generic words decide: "Hosted data must stay
+ * private" (5 tokens) merged into "Hosted token/usage metrics must stay
+ * aggregate unless PRIVACY.md changes" (10 tokens) on "hosted / must / stay"
+ * (3/5 = 0.6), and a 1-token title merged into any title holding that token
+ * (1/1 = 1.0). The coverage floor keeps those apart (3/10 = 0.3) while every
+ * paraphrase pinned in lesson-false-merge.test.mjs and
+ * cjk-insights-promotion.test.mjs still merges (lowest coverage 0.67). A
+ * short generalisation of a long lesson ("Run migrations before deploy",
+ * 3 of 8 tokens) is now kept apart: a duplicate loses nothing, a false merge
+ * discards the new title.
+ */
+const MIN_SHARED_TOKENS = 2;
+const MIN_CONTAINMENT = 0.6;
+const MIN_COVERAGE = 0.4;
+
+/**
+ * The merge score of two normalized title sets: their containment
+ * (tokenOverlap) when they pass the index merge rule above, else 0. Pure.
+ */
+export function titleMatchScore(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const token of a) {
+    if (b.has(token)) shared++;
+  }
+  if (shared === a.size && shared === b.size) return 1;
+  if (shared < MIN_SHARED_TOKENS) return 0;
+  const containment = shared / Math.min(a.size, b.size);
+  const coverage = shared / Math.max(a.size, b.size);
+  return containment >= MIN_CONTAINMENT && coverage >= MIN_COVERAGE ? containment : 0;
+}
+
+/**
+ * Find the most similar existing insight by title: the highest
+ * titleMatchScore above 0 (see the index merge rule above), else null.
  */
 export function findSimilarInsight(
   title: string,
@@ -105,8 +144,8 @@ export function findSimilarInsight(
 
   for (const insight of insights) {
     const existing = normalizeTitle(insight.title);
-    const score = tokenOverlap(incoming, existing);
-    if (score >= 0.6 && score > bestScore) {
+    const score = titleMatchScore(incoming, existing);
+    if (score > 0 && score > bestScore) {
       bestScore = score;
       bestInsight = insight;
     }
@@ -198,7 +237,7 @@ export function writeInsightsIndex(index: InsightsIndex): void {
 /**
  * Add or update an insight in the index.
  *
- * Confirm-first: if a similar insight already exists (containment overlap >= 0.6),
+ * Confirm-first: if a similar insight already exists (findSimilarInsight's merge rule),
  * strengthen it instead of creating a new entry. This is the primary mechanism
  * that drives the confirmation rate above 1%.
  *
@@ -220,7 +259,7 @@ export async function addIndexedInsight(
   const index = readInsightsIndex();
   const now = new Date().toISOString();
 
-  // Confirm-first: use containment-based overlap at 0.6 threshold
+  // Confirm-first: the index merge rule (titleMatchScore)
   const existing = findSimilarInsight(insight.title, index.insights);
 
   if (existing) {
