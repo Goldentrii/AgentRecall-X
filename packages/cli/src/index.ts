@@ -175,6 +175,14 @@ DIAGNOSTICS:
       Soft-constraint ladder (gate/nudge/watch) — cross-project. Dry-run by DEFAULT (reports the full
       tier table + proposal lists, writes nothing); --write persists via the locked record-write path.
       Demotion is automatic; archive/promote-to-gate stay proposal lists ONLY (never applied/deleted).
+  ar corrections ingest-craft <outbox-path> [--json] [--trust-independent-verifier]
+      Consume an agent-craft outbox (craft-outbox/v1 JSONL, ≤5MB, read-only): delivered → retrieved
+      (craft-dispatch:), violated → recurred as WEAK craft-self-report: by default, premise_error →
+      pending pool only (owner review). craft-independent-verifier: (adjudicated) only for lines with
+      independent===true AND --trust-independent-verifier — trusts the WHOLE file; use only on an outbox
+      you (or your own eval script) trust. Idempotent via <root>/craft-ingest/consumed.jsonl; prints
+      delivered/weak/adjudicated/downgraded/pending/duplicate/invalid/unknown counts.
+      ar hook-end also auto-consumes the outbox in safe mode (never trusted; AGENT_RECALL_CRAFT_AUTO_INGEST=0 disables).
   ar embeddings setup|rebuild|status   OPT-IN local semantic recall (fix7). \`setup\` installs the local ONNX
       runtime + downloads the model once (nothing ships in this package; zero cloud inference, no telemetry);
       \`rebuild\` (re)builds the content-hash-keyed vector index incrementally (--project <slug>, --force);
@@ -1275,8 +1283,62 @@ async function main(): Promise<void> {
           }
           break;
         }
+        case "ingest-craft": {
+          // v3.6.1 craft synergy — consume an agent-craft outbox (craft-outbox/v1
+          // JSONL). Core does all validation/ledger work (ingestCraftOutbox);
+          // this branch only parses arguments and renders the summary. Output is
+          // counts + structural fields only (no memory-derived prose) → unfenced.
+          // Wave 4 trust gate: --trust-independent-verifier is the ONLY way to
+          // honour an outbox line's `independent: true` (no env var / config).
+          const icRest = rest.slice(1);
+          // Positional = first arg that is not a flag (flags all start with "--",
+          // so --trust-independent-verifier / --json can never be taken as the path).
+          const outboxPath = icRest.find((a) => !a.startsWith("--"));
+          const asJson = hasFlag("--json", icRest);
+          const trustIndependent = hasFlag("--trust-independent-verifier", icRest);
+          if (!outboxPath) {
+            process.stderr.write(
+              `Usage: ar corrections ingest-craft <outbox-path> [--json] [--trust-independent-verifier]\n` +
+              `agent_instruction: pass the path of an agent-craft outbox file (craft-outbox/v1 JSONL, ≤5MB)\n`,
+            );
+            process.exitCode = 1;
+            break;
+          }
+          try {
+            const summary = await core.ingestCraftOutbox(outboxPath, { trustIndependentVerifier: trustIndependent });
+            if (asJson) {
+              output(summary);
+            } else {
+              const lines = [
+                `ar corrections ingest-craft — ${summary.outbox}`,
+                `trust mode: ${summary.trust_independent_verifier ? "TRUSTED (--trust-independent-verifier: independent===true lines are adjudicated)" : "untrusted (default: every violation is weak self-report evidence)"}`,
+                `delivered: ${summary.delivered}`,
+                `violated (weak / self-report): ${summary.violated_weak}`,
+                `violated (adjudicated / independent verifier): ${summary.violated_adjudicated}`,
+                `independent claims downgraded to self-report: ${summary.independent_downgraded}`,
+                `pending proposals (premise_error, awaiting owner review): ${summary.pending_proposals}`,
+                `duplicates: ${summary.duplicates}`,
+                `invalid: ${summary.invalid}`,
+                `unknown rule: ${summary.unknown_rule}`,
+              ];
+              if (summary.rejected_noise > 0) lines.push(`rejected as noise: ${summary.rejected_noise}`);
+              if (summary.failed > 0) lines.push(`failed (retried next run): ${summary.failed}`);
+              const reasons = Object.entries(summary.invalid_reasons);
+              if (reasons.length > 0) lines.push(`invalid reasons: ${reasons.map(([r, n]) => `${r}=${n}`).join(", ")}`);
+              for (const e of summary.errors) lines.push(`  error: ${e}`);
+              lines.push(`consumed keys: ${summary.consumed_path}`);
+              output(lines.join("\n"));
+            }
+            if (summary.failed > 0) process.exitCode = 1;
+          } catch (e: unknown) {
+            const msg = e instanceof Error ? e.message : String(e);
+            process.stderr.write(`Error running ingest-craft: ${msg}\n`);
+            process.exitCode = 1;
+          }
+          break;
+        }
         default:
-          process.stderr.write(`Unknown corrections subcommand: ${sub ?? "(none)"}\nUsage:\n  ar corrections rejected [--stats] [--json]\n  ar corrections export [--all-projects] [--include-retracted] [--since YYYY-MM-DD] [--to-backend]\n  ar corrections conflicts [--project <slug>]\n  ar corrections retract <id> --superseded-by <newer-id> [--project <slug>]\n  ar corrections harvest-implicit --date YYYY-MM-DD [--project <slug>] [--claude-dir <path>] [--write] [--experimental-signals]\n  ar corrections retier [--write] [--store <path>] [--as-of YYYY-MM-DD] [--proposals-out <path>] [--json]\n`);
+          process.stderr.write(`Unknown corrections subcommand: ${sub ?? "(none)"}\nUsage:\n  ar corrections rejected [--stats] [--json]\n  ar corrections export [--all-projects] [--include-retracted] [--since YYYY-MM-DD] [--to-backend]\n  ar corrections conflicts [--project <slug>]\n  ar corrections retract <id> --superseded-by <newer-id> [--project <slug>]\n  ar corrections harvest-implicit --date YYYY-MM-DD [--project <slug>] [--claude-dir <path>] [--write] [--experimental-signals]\n  ar corrections retier [--write] [--store <path>] [--as-of YYYY-MM-DD] [--proposals-out <path>] [--json]\n  ar corrections ingest-craft <outbox-path> [--json] [--trust-independent-verifier]\n`);
           process.exitCode = 1;
       }
       break;
@@ -1932,6 +1994,34 @@ async function main(): Promise<void> {
         fs.mkdirSync(path.dirname(endLockFile), { recursive: true, mode: 0o700 });
         fs.writeFileSync(endLockFile, `${sid}-end`, "utf-8");
       } catch { /* non-blocking */ }
+
+      // ---- Wave 4: agent-craft outbox auto-consumption (safe mode) ----
+      // Placed AFTER the mechanical archive and endLockFile guard, and BEFORE
+      // the capture→summary exit path ON PURPOSE: autoIngestCraftOutbox never
+      // throws, never trusts `independent: true` (weak evidence only) and is
+      // bounded (1 MiB tail, 4000 lines, 200 writes, 3 s, 1.5 s lock wait).
+      try {
+        const craft = await core.autoIngestCraftOutbox(process.env);
+        if (craft.status === "ingested" && craft.summary) {
+          const s = craft.summary;
+          const newWrites = s.delivered + s.violated_weak + s.violated_adjudicated + s.pending_proposals;
+          if (newWrites > 0 || s.independent_downgraded > 0 || s.deferred_budget > 0) {
+            process.stderr.write(
+              `[AgentRecall hook-end craft-ingest] delivered=${s.delivered} weak=${s.violated_weak} ` +
+              `pending=${s.pending_proposals} downgraded=${s.independent_downgraded} deferred=${s.deferred_budget} ` +
+              `duplicates=${s.duplicates} invalid=${s.invalid}\n`,
+            );
+          }
+        } else if (craft.status === "busy") {
+          process.stderr.write(`[AgentRecall hook-end craft-ingest] busy: craft-ingest lock held by another process — retried next session\n`);
+        } else if (craft.status === "error") {
+          core.recordHookFailure("hook-end-craft-ingest", new Error(craft.error ?? "unknown error"));
+          process.stderr.write(`[AgentRecall hook-end craft-ingest] error: ${craft.error ?? "unknown error"}\n`);
+        }
+      } catch (e) {
+        core.recordHookFailure("hook-end-craft-ingest", e);
+        try { process.stderr.write(`[AgentRecall hook-end craft-ingest] ${String(e)}\n`); } catch { /* never surface */ }
+      }
 
       // ---- existing capture→summary path (now deferred + stub dropped) ----
       try {

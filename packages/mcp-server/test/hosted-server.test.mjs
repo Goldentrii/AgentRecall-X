@@ -79,6 +79,46 @@ async function connect(token, name) {
 
 const textOf = (res) => (res.content ?? []).map((c) => c.text ?? "").join("\n");
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Transport-level failures only (never an HTTP status): the message or any cause in the chain. */
+const TRANSPORT_ERROR = /fetch failed|ECONNRESET|socket hang up/i;
+function isTransportError(err) {
+  for (let e = err, depth = 0; e && depth < 5; e = e.cause, depth++) {
+    if (TRANSPORT_ERROR.test(String(e.message ?? "")) || TRANSPORT_ERROR.test(String(e.code ?? ""))) return true;
+  }
+  return false;
+}
+
+/**
+ * connect() for use right after a cli() call. cli() is async now and connect() sends `connection: close`, so this
+ * is a second guard, kept from the fix that predates those two. When cli() was synchronous, spawnSync blocked this
+ * process's event loop, so the HTTP client could not see that the server already
+ * closed an idle keep-alive socket (Node's default 5 s keepAliveTimeout); the
+ * next POST could reuse that dead socket and fail with fetch failed / ECONNRESET
+ * before it ever reaches the server. First yield the event loop so the pool
+ * drops closed sockets, then retry ONLY transport errors, at most 3 attempts in
+ * total. Any HTTP-level error (e.g. 401) is rethrown untouched on the first try;
+ * a transport error that persists is rethrown with a message that cannot match
+ * an auth assertion.
+ */
+async function connectAfterSyncCli(token, name, maxAttempts = 3) {
+  await sleep(100);
+  let last;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await connect(token, name);
+    } catch (err) {
+      if (!isTransportError(err)) throw err;
+      last = err;
+      await sleep(50);
+    }
+  }
+  // Fixed message (the original error is kept as `cause`): a host:port inside a transport
+  // message could otherwise contain "401" and be mistaken for an auth rejection.
+  throw new Error(`transport error persisted after ${maxAttempts} attempts`, { cause: last });
+}
+
 function walkFiles(d) {
   if (!fs.existsSync(d)) return [];
   return fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -328,14 +368,24 @@ describe("hosted server — success benchmark", () => {
     }
   });
 
+  // Root cause of the old full-suite flake (fetch failed / read ECONNRESET, ~6.5 s): both cli() calls
+  // were spawnSync, which blocked this event loop for seconds under load. serve.ts uses a default
+  // http.createServer (5 s idle keep-alive), so the server closed the pooled socket while we were
+  // blocked, and the next connect() reused the dead socket. Now cli() does not block and connect()
+  // sends `connection: close` (see both above); connectAfterSyncCli stays as a second guard: it yields
+  // first and retries transport errors only (≤ 3 attempts). The final assertion is unchanged: 401.
   it("a revoked token stops working immediately", async () => {
     const out = await cli("token", "create", "--uid", "carol");
     const token = tokenFrom(out);
     const id = out.match(/Created token ([a-f0-9]{12})/)[1];
-    const c = await connect(token, "carol-agent");
+    const c = await connectAfterSyncCli(token, "carol-agent");
     await c.close();
     await cli("token", "revoke", id);
-    await assert.rejects(connect(token, "carol-agent"), /401|nauthorized/);
+    await assert.rejects(async () => {
+      const unexpected = await connectAfterSyncCli(token, "carol-agent");
+      // Must not happen: close it, then resolving makes assert.rejects fail ("Missing expected rejection").
+      await unexpected.close();
+    }, /401|nauthorized/);
   });
 
   it("tool responses never expose the server's filesystem layout or a local ~/.agent-recall path", async () => {

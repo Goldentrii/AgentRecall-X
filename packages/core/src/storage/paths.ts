@@ -548,6 +548,25 @@ export function personalDir(project: string): string {
 }
 
 /**
+ * v3.6.1 craft synergy — `<AR_ROOT>/craft-ingest`, the bookkeeping directory of
+ * `ar corrections ingest-craft`. A sibling of `projects/` (never inside it), so
+ * no project enumeration ever sees it.
+ */
+export const CRAFT_INGEST_DIRNAME = "craft-ingest";
+
+export function craftIngestDir(): string {
+  return path.join(getRoot(), CRAFT_INGEST_DIRNAME);
+}
+
+/**
+ * `<AR_ROOT>/craft-ingest/consumed.jsonl` — append-only log of consumed
+ * agent-craft outbox semantic keys (the ingest idempotency ledger).
+ */
+export function craftIngestConsumedPath(): string {
+  return path.join(craftIngestDir(), "consumed.jsonl");
+}
+
+/**
  * Resolve the global (cross-project) digest directory.
  */
 export function digestGlobalDir(): string {

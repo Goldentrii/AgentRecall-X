@@ -25,6 +25,8 @@ export function register(server: McpServer): void {
           pending_id: z.string().optional().describe("Id of a staged pending correction (from session_start's pending_corrections or a prior check result) — resolves it: promoted with a valid {rule,why,applies_when}, or discarded with resolution:'reject'."),
           resolution: z.enum(["promote", "reject"]).optional().describe("With pending_id: 'promote' (default; requires valid rule/why/applies_when) or 'reject' (discards the staged item; `why` doubles as the reject reason)."),
           scope: z.enum(["user", "project"]).optional().describe("'project' (default): the rule applies to this project only. 'user': a rule for EVERY project of this memory (e.g. a personal preference that holds everywhere); pending_id then refers to a staged user rule."),
+          kind: z.enum(["correction", "principle"]).optional().describe("'correction' (default): hard behavioral rule or ban (e.g. 'Never push without approval'). 'principle': durable trade-off guide (never a ban; forced to P1). Do not use 'principle' for hard bans."),
+          tradeoff: z.string().max(400).optional().describe("Optional decision trade-off for principles (e.g. \"prefer mechanical checks over prose rules when enforcing invariants\")."),
         }).describe("STRUCTURED correction — the ONLY form that reaches the active corrections ledger. Incomplete input is rejected with an agent_instruction explaining the fix."),
       ]).optional().describe("After human responds: what they actually wanted. Pass the OBJECT form {rule, why, applies_when} to activate a durable correction; a plain string is only staged for review."),
       delta: z.string().optional().describe("The gap between your understanding and reality (or 'none')."),

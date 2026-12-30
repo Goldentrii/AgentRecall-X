@@ -193,6 +193,11 @@ export const MANIFEST = [
   // corrections.harvest-implicit's dry-run candidate listing above, which
   // is what backs this "fenced" classification.
   { channel: "cli_subaction", id: "corrections.retier", status: "fenced", file: "packages/cli/src/index.ts" },
+  // v3.6.1 craft synergy: ingest summary = integer counts, fixed enum reason labels
+  // (bad-json/bad-schema/...), the outbox + consumed-file paths and write-error
+  // messages. No rule/context/lesson prose is ever read back — same class as
+  // corrections.retract's structural write confirmation.
+  { channel: "cli_subaction", id: "corrections.ingest-craft", status: "allowlisted", reason: "write summary only — integer counts, fixed enum invalid-reason labels and file paths; never reads back rule/context/lesson prose. Same class as corrections.retract." },
   // Evolution p2 (2026-09-17): `ar assoc rebuild` / `ar assoc stats`.
   { channel: "cli_subaction", id: "assoc.--help", status: "allowlisted", reason: "static, hardcoded help text — not retrieved content." },
   { channel: "cli_subaction", id: "assoc.-h", status: "allowlisted", reason: "alias of assoc --help — same static help text." },

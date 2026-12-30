@@ -64,8 +64,13 @@ export type HeedEventTier =
  *                       marker). Credits heed on ABSENCE of evidence — loose
  *                       tier only.
  *   recurred_verified   kind=recurred, dream-audit prefix — audited violation.
+ *                       Also "owner-recorrection:" (v3.6 E3) and, since v3.6.1,
+ *                       "craft-independent-verifier:" (agent-craft independent
+ *                       verifier verdict, outbox independent === true).
  *   recurred_selfreport kind=recurred, otherwise — session-summary recurrence
- *                       markers. Loose tier only: primary-evidence review
+ *                       markers, and (v3.6.1) "craft-self-report:" violations
+ *                       reported by the craft worker itself. Loose tier only
+ *                       (summary markers): primary-evidence review
  *                       (2026-09-12) showed session_end FANS one summary's
  *                       marker out onto every correction with ≥2-3 topical
  *                       content words, so these over-count violations from
@@ -73,7 +78,10 @@ export type HeedEventTier =
  *                       verdicts were such fan-out artifacts).
  *   not_violated        weak non-violation (topical overlap, no marker) — own
  *                       counter by design, NEVER blended into heed_rate.
- *   surfaced            kind=retrieved — the correction was injected.
+ *   surfaced            kind=retrieved — the correction was injected (including
+ *                       v3.6.1 "craft-dispatch:" SOP deliveries — still a
+ *                       surfacing for heed tiers, but WEAK evidence that
+ *                       learning-curve.ts excludes from its session denominator).
  *   no_signal           unknown / not_triggered — no compliance information.
  *   prediction          predicted / predict_hit — prediction loop, not heed.
  *   other               unrecognized kind (forward-compat).
@@ -94,10 +102,51 @@ export type HeedEventTier =
  */
 export const OWNER_RECORRECTION_PREFIX = "owner-recorrection:";
 
-/** True when an evidence string comes from an adjudicating producer (dream audit / owner re-correction). */
+/**
+ * v3.6.1 craft synergy — evidence prefixes written ONLY by `ingestCraftOutbox`
+ * (tools-logic/ingest-craft.ts, `ar corrections ingest-craft`). Three tiers:
+ *
+ *   CRAFT_DISPATCH_PREFIX              "craft-dispatch:<sop_id>" on a `retrieved`
+ *                                      event — agent-craft injected the rule into a
+ *                                      SOP dispatch. Delivery evidence only; WEAK
+ *                                      (learning-curve.ts skips it so default-path
+ *                                      deliveries cannot dilute R(n)).
+ *   CRAFT_SELF_REPORT_PREFIX           "craft-self-report:<sop_id>" on a `recurred`
+ *                                      event — the worker (or its orchestrator)
+ *                                      reported a violation of the rule itself.
+ *                                      WEAK: classified recurred_selfreport (LOOSE).
+ *   CRAFT_INDEPENDENT_VERIFIER_PREFIX  "craft-independent-verifier:<sop_id>" on a
+ *                                      `recurred` event — an independent verifier
+ *                                      (outbox `independent === true`, strictly the
+ *                                      boolean) adjudicated the violation.
+ *                                      ADJUDICATED: classified recurred_verified.
+ *
+ * recordOutcome (corrections.ts) gates each prefix to its one legal kind.
+ */
+export const CRAFT_DISPATCH_PREFIX = "craft-dispatch:";
+export const CRAFT_SELF_REPORT_PREFIX = "craft-self-report:";
+export const CRAFT_INDEPENDENT_VERIFIER_PREFIX = "craft-independent-verifier:";
+
+/**
+ * True when an evidence string comes from an adjudicating producer (dream audit /
+ * owner re-correction / craft independent verifier). The craft SELF-REPORT and
+ * DISPATCH prefixes are deliberately NOT adjudicated.
+ */
 export function isAdjudicatedEvidence(evidence: string | undefined): boolean {
   const e = (evidence ?? "").toLowerCase();
-  return e.startsWith("dream-audit:") || e.startsWith(OWNER_RECORRECTION_PREFIX);
+  return e.startsWith("dream-audit:") ||
+    e.startsWith(OWNER_RECORRECTION_PREFIX) ||
+    e.startsWith(CRAFT_INDEPENDENT_VERIFIER_PREFIX);
+}
+
+/**
+ * True when an evidence string is agent-craft WEAK evidence: a dispatch
+ * (delivery) record or a self-reported violation. Consumers that need
+ * human-grounded / adjudicated signal only (learning-curve.ts) skip these.
+ */
+export function isCraftWeakEvidence(evidence: string | undefined): boolean {
+  const e = (evidence ?? "").toLowerCase();
+  return e.startsWith(CRAFT_DISPATCH_PREFIX) || e.startsWith(CRAFT_SELF_REPORT_PREFIX);
 }
 
 export function classifyEvent(evt: HeedTierEvent | null | undefined): HeedEventTier {
@@ -143,13 +192,14 @@ export function classifyEvent(evt: HeedTierEvent | null | undefined): HeedEventT
  *     heed:      heeded_verified (dream-audit verbatim) + heeded_checkaction
  *                (C3 authoritative trigger; zero instances to date)
  *     violation: recurred_verified (dream-audit verbatim, or the v3.6 E3
- *                "owner-recorrection:" human re-correction of a surfaced rule)
+ *                "owner-recorrection:" human re-correction of a surfaced rule,
+ *                or the v3.6.1 "craft-independent-verifier:" verdict)
  *
  *   LOOSE — heuristic channels included, both directions:
  *     heed:      adjudicated heeds + heeded_default (pre-C3 absence-of-
  *                evidence credit)
  *     violation: adjudicated violations + recurred_selfreport (summary
- *                marker fan-out)
+ *                marker fan-out; v3.6.1 "craft-self-report:" violations)
  *
  * At event level the LOOSE rate is by construction the shipped KPI formula
  * heeded/(heeded+recurred). `not_violated` stays outside BOTH tiers (its own

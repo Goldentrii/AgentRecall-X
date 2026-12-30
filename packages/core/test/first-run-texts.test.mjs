@@ -60,6 +60,8 @@ describe("empty memory", () => {
       assert.doesNotMatch(text, /save each with remember/, mode);
       assert.match(text, /Do not save rules with remember/, mode);
       assert.match(text, /owner approves/, `${mode}: behind the owner gate it says who activates`);
+      assert.match(text, /kind:'principle'/, `${mode}: mentions principle rules`);
+      assert.match(text, /success_metrics/, `${mode}: mentions project success metrics`);
       assert.match(text, /Ask the user which rules/, mode);
       assert.ok(text.startsWith("No memory yet for main: "), `${mode}: the tray parses this prefix`);
       assert.doesNotMatch(text, /\n/, `${mode}: one line`);
@@ -70,14 +72,14 @@ describe("empty memory", () => {
   it("hosted without the owner gate: records rules with check, no approval wording", async () => {
     const run = tenant({ stageAgentCorrections: false });
     const res = await run(() => core.sessionStart({ project: "main", mode: "cards" }));
-    assert.equal(res.empty_state, "No memory yet for main: this is a new AgentRecall memory. Ask the user which rules every agent should follow, then record each one with check, passing a structured human_correction {rule, why, applies_when}. Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.");
+    assert.equal(res.empty_state, "No memory yet for main: new AgentRecall memory. Ask the user which rules every agent should follow, then record each with check using human_correction {rule, why, applies_when} (kind:'principle' + tradeoff for principles). Do not save rules with remember (notes only). session_end writes the first state card (with success_metrics).");
     assert.ok(Buffer.byteLength(res.empty_state) <= 420);
   });
 
   it("hosted behind the owner gate: the exact staged wording", async () => {
     const run = tenant();
     const res = await run(() => core.sessionStart({ project: "main", mode: "cards" }));
-    assert.equal(res.empty_state, "No memory yet for main: this is a new AgentRecall memory. Ask the user which rules every agent should follow, then propose each one with check, passing a structured human_correction {rule, why, applies_when}; each becomes a HARD RULE once the owner approves it. Do not save rules with remember (it stores notes, never rules). session_end before you stop writes the first state card.");
+    assert.equal(res.empty_state, "No memory yet for main: new AgentRecall memory. Ask the user which rules every agent should follow, then propose each with check using human_correction {rule, why, applies_when} (kind:'principle' + tradeoff for principles); each activates once the owner approves. Do not save rules with remember (notes only). session_end writes the first state card (with success_metrics).");
   });
 
   // 2026-11-28 (hosted 3.6.0): a project with ~600 journal/palace files but no rules or cards was told in cards mode

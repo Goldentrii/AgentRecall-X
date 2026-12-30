@@ -452,6 +452,35 @@ export type { SecretScanResult, SecretScrubFormat } from "./storage/content-guar
 export { exportCorrections, CORRECTION_EXPORT_SCHEMA_VERSION } from "./tools-logic/export-corrections.js";
 export type { CorrectionExport, ExportCorrectionsOptions } from "./tools-logic/export-corrections.js";
 
+// Tools-logic — v3.6.1 agent-craft outbox ingest (`ar corrections ingest-craft`)
+export {
+  ingestCraftOutbox,
+  validateCraftOutboxLine,
+  craftSemanticKey,
+  CRAFT_OUTBOX_SCHEMA,
+  CRAFT_INGEST_SUMMARY_SCHEMA,
+  CRAFT_OUTBOX_MAX_BYTES,
+  CRAFT_LESSON_MAX_CHARS,
+  // Wave 4 — safe-mode automatic consumption (ar hook-end)
+  resolveCraftOutboxPath,
+  autoIngestCraftOutbox,
+  CRAFT_AR_OUTBOX_FILENAME,
+  CRAFT_AUTO_INGEST_MAX_TAIL_BYTES,
+  CRAFT_AUTO_INGEST_MAX_LINES,
+  CRAFT_AUTO_INGEST_MAX_NEW_WRITES,
+  CRAFT_AUTO_INGEST_DEADLINE_MS,
+  CRAFT_AUTO_INGEST_LOCK_MAX_WAIT_MS,
+} from "./tools-logic/ingest-craft.js";
+export type {
+  IngestCraftSummary,
+  IngestCraftOptions,
+  CraftOutboxType,
+  CraftEnv,
+  CraftAutoIngestStatus,
+  CraftAutoIngestResult,
+} from "./tools-logic/ingest-craft.js";
+export { craftIngestDir, craftIngestConsumedPath, CRAFT_INGEST_DIRNAME } from "./storage/paths.js";
+
 // Helpers
 export {
   listJournalFiles,
@@ -596,7 +625,7 @@ export {
   type SessionStartMode,
   type SlimCorrection,
 } from "./tools-logic/session-start.js";
-export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN, ADVISORY_HEADER, HABITS_HEADER, imperativeLine, scopeMarker } from "./tools-logic/session-start-render.js";
+export { renderSessionStart, sessionStartSections, sessionStartMaxBytes, SESSION_START_MAX_BYTES_DEFAULT, SESSION_START_MAX_BYTES_ENV, SESSION_START_MAX_BYTES_MIN, ADVISORY_HEADER, PRINCIPLES_HEADER, HABITS_HEADER, imperativeLine, scopeMarker } from "./tools-logic/session-start-render.js";
 export type { RenderSessionStartOptions, RenderedSection, SectionId } from "./tools-logic/session-start-render.js";
 export {
   buildRecognition,
@@ -848,6 +877,11 @@ export {
   LOOSE_VIOLATION,
   OWNER_RECORRECTION_PREFIX,
   isAdjudicatedEvidence,
+  // v3.6.1 craft synergy — evidence-prefix tiers for agent-craft outbox ingest.
+  CRAFT_DISPATCH_PREFIX,
+  CRAFT_SELF_REPORT_PREFIX,
+  CRAFT_INDEPENDENT_VERIFIER_PREFIX,
+  isCraftWeakEvidence,
 } from "./storage/heed-tiers.js";
 export type {
   HeedTierEvent,
