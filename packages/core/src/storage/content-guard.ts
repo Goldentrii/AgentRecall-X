@@ -979,8 +979,12 @@ const PII_PATTERNS: ReadonlyArray<ContentPattern> = [
     // Card PAN — 13-19 digits, single space/dash separators allowed,
     // validated by IIN prefix + Luhn. The lookarounds refuse digits embedded
     // in longer digit runs: a PAN hidden inside a longer ID is a documented
-    // false negative (never split someone's serial number apart).
-    re: /(?<![\d-])((?:\d[ -]?){12,18}\d)(?![\d-])/g,
+    // false negative (never split someone's serial number apart). 13 or more
+    // unbroken digits after a lone "0." are the fraction of a decimal, not a
+    // card: redacting them turned a JSON number into `0.[REDACTED:pan]`, which
+    // does not parse. Not covered: numbers of magnitude 1 or more, exponent
+    // forms, long integers.
+    re: /(?<![\d-]|(?<![\w.])0\.(?=\d{13}))((?:\d[ -]?){12,18}\d)(?![\d-])/g,
     label: "card PAN",
     decide: (_m, groups) => {
       const compact = (groups[0] ?? "").replace(/[ -]/g, "");

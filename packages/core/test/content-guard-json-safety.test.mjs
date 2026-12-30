@@ -133,6 +133,16 @@ describe("JSON safety — every scrub row keeps serialised JSON parseable", () =
     assert.equal(broken.length, 0, `${broken.length} scrubbed serialisations no longer parse:\n${broken.slice(0, 12).join("\n")}`);
   });
 
+  it("a 0.… JSON number survives even when its fraction is card-shaped", () => {
+    // 34237195288961925 has a card prefix (34) and a valid Luhn sum. Redacting it wrote
+    // `0.[REDACTED:pan]`, which is not JSON and broke `run-bench --update-baselines`.
+    for (const doc of [{ v: 0.34237195288961925 }, { ci: [0.34237195288961925, 1] }, { d: -0.34237195288961925 }]) {
+      for (const json of [JSON.stringify(doc), JSON.stringify(doc, null, 2)]) {
+        assert.deepEqual(JSON.parse(guard.scrubForExport(json)), doc);
+      }
+    }
+  });
+
   it("the secrets are still removed (the property is not met by scrubbing nothing)", () => {
     const missed = [];
     for (const [row, ex] of Object.entries(ROW_EXAMPLES)) {
