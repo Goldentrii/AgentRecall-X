@@ -144,7 +144,17 @@ export interface Insight {
   source_project?: string;
   severity?: "critical" | "important" | "minor";
   trend?: InsightTrend;
+  /** What this lesson said before an explicit update, or the lesson it replaced (last one only). */
+  previous?: { title: string; evidence: string };
 }
+
+/**
+ * How a saved lesson relates to a stored one, stated by the saver instead of
+ * guessed from the titles. "new": its own lesson, whatever it resembles.
+ * "update": the target reworded or corrected; it keeps its id and count.
+ * "replace": the target no longer holds; the new lesson starts at 1.
+ */
+export type StoredLessonAction = "new" | "update" | "replace";
 
 export interface CompoundInsight {
   id: string;
@@ -462,7 +472,7 @@ const OPERATOR_CHARS = "<>=!";
  * So "🔥 Always run…", "Don’t…" and "…en production." key the same as their
  * plain copies, while "C++" and "C#" stay different.
  */
-function titleKey(title: string): string {
+export function titleKey(title: string): string {
   const t = String(title ?? "")
     .normalize("NFKC")
     .toLowerCase()
@@ -750,11 +760,8 @@ export function findAwarenessTwin(
   archive: ReadonlyArray<Pick<Insight, "title" | "evidence">>,
 ): { where: "top" | "archive"; idx: number } | null {
   // 1. Exact normalized key: top list first, then the archive.
-  const key = titleKey(title);
-  const exactTop = exactKeyIndex(key, topInsights);
-  if (exactTop !== null) return { where: "top", idx: exactTop };
-  const exactArchive = exactKeyIndex(key, archive);
-  if (exactArchive !== null) return { where: "archive", idx: exactArchive };
+  const exact = findExactLesson(title, topInsights, archive);
+  if (exact !== null) return exact;
   // 2. Fuzzy: archive before top (resurrection was always tried first).
   const archiveIdx = fuzzyArchiveTwin(title, evidence, archive);
   if (archiveIdx !== null) return { where: "archive", idx: archiveIdx };
@@ -799,6 +806,42 @@ export function isRepresentedInAwareness(
   evidence = "",
 ): boolean {
   return findAwarenessTwin(title, evidence, topInsights, archive) !== null;
+}
+
+/** The lesson with the same normalized title: top list first, then the archive. Pure. */
+function findExactLesson(
+  title: string,
+  topInsights: ReadonlyArray<Pick<Insight, "title">>,
+  archive: ReadonlyArray<Pick<Insight, "title">>,
+): { where: "top" | "archive"; idx: number } | null {
+  const key = titleKey(title);
+  const top = exactKeyIndex(key, topInsights);
+  if (top !== null) return { where: "top", idx: top };
+  const archived = exactKeyIndex(key, archive);
+  return archived !== null ? { where: "archive", idx: archived } : null;
+}
+
+/**
+ * A lesson's title without the "CRYSTALLIZED: " mark safety consolidation puts
+ * on it in awareness only (the index keeps the plain title).
+ */
+export function plainTitle(title: string): string {
+  return String(title ?? "").replace(/^\s*CRYSTALLIZED:\s*/, "");
+}
+
+/** The key explicit lesson actions match on: the same lesson in every store, marked or not. */
+export function lessonKey(title: string): string {
+  return titleKey(plainTitle(title));
+}
+
+/** findExactLesson for explicit actions: also sees through the CRYSTALLIZED mark. */
+function findStatedLesson(title: string, topInsights: Insight[], archive: Insight[]): { where: "top" | "archive"; idx: number } | null {
+  const key = lessonKey(title);
+  if (key === "") return null;
+  const top = topInsights.findIndex((i) => lessonKey(i.title) === key);
+  if (top !== -1) return { where: "top", idx: top };
+  const archived = archive.findIndex((i) => lessonKey(i.title) === key);
+  return archived !== -1 ? { where: "archive", idx: archived } : null;
 }
 
 /** Pop `archive[idx]`, bump its confirmations by 1 (rediscovery boost), and
@@ -880,6 +923,8 @@ export interface AddInsightOutcome {
    * (`action` stays "added" for compatibility).
    */
   resurrected?: true;
+  /** `opts.target` was here and was updated or retired. */
+  target_hit?: true;
   /** A lesson moved from the top list to the archive to make room. */
   demoted?: LessonRef & { archived_into?: string };
   /** Lessons that fell off the end of the archive (cap 50) as a result. */
@@ -924,6 +969,14 @@ export interface AddInsightOptions {
    * it is an integer >= 1; never applied to a merge or resurrection.
    */
   initialConfirmations?: number;
+  /**
+   * The saver says how this lesson relates to a stored one, so no title
+   * similarity is used: only an equal normalized title still matches. For
+   * "update" / "replace", `target` is the stored lesson's title; when this
+   * store does not have it, the lesson is stored as "new".
+   */
+  action?: StoredLessonAction;
+  target?: string;
 }
 
 export async function addInsight(
@@ -967,7 +1020,47 @@ export async function addInsight(
   // ONE decision (findAwarenessTwin), the same one promotion uses: exact
   // normalized key in the top list, then in the archive, then the fuzzy
   // archive twin, then the fuzzy top twin.
-  const twin = findAwarenessTwin(title, newInsight.evidence, state.topInsights, archive);
+  let previous: Insight["previous"];
+  if ((opts.action === "update" || opts.action === "replace") && opts.target) {
+    const hit = findStatedLesson(opts.target, state.topInsights, archive);
+    if (hit !== null) {
+      // Taken out of its list either way: "update" puts the same lesson back
+      // reworded, "replace" lets the new lesson take over. A retired lesson is
+      // not archived, or a later save would resurrect it; its text stays in
+      // `previous`.
+      const [old] = (hit.where === "top" ? state.topInsights : archive).splice(hit.idx, 1);
+      if (hit.where === "archive") writeAwarenessArchiveUnlocked(archive);
+      previous = { title: plainTitle(old.title), evidence: old.evidence };
+      // Reworded into a title another lesson already has: fall through and
+      // join that lesson instead of keeping two rows with one title.
+      if (opts.action === "update" && findStatedLesson(title, state.topInsights, archive) === null) {
+        const updated: Insight = {
+          ...old,
+          title: newInsight.title,
+          evidence: newInsight.evidence,
+          confirmations: old.confirmations + 1,
+          lastConfirmed: now,
+          appliesWhen: newInsight.appliesWhen,
+          source: newInsight.source,
+          severity: newInsight.severity ?? old.severity,
+          previous,
+        };
+        updated.trend = computeTrend(updated);
+        const out: AddInsightOutcome = { action: "merged" as const, insight: updated, target_hit: true };
+        if (state.topInsights.length < AWARENESS_TOP_INSIGHTS_CAP) {
+          state.topInsights.push(updated);
+          return { state, result: out };
+        }
+        const demoted = takeDemoted(state.topInsights, updated.source_project);
+        state.topInsights.push(updated);
+        return { state, result: withDemotion(out, demoted, archiveInsight(demoted)) };
+      }
+    }
+  }
+  const hitTarget = previous ? { target_hit: true as const } : {};
+  const twin = opts.action
+    ? findStatedLesson(title, state.topInsights, archive)
+    : findAwarenessTwin(title, newInsight.evidence, state.topInsights, archive);
 
   // Add-only mode (promotion): any twin, top or archive, means "already
   // represented" — no merge, no resurrection, no write. For titles mostly in
@@ -1004,8 +1097,10 @@ export async function addInsight(
           resurrected.appliesWhen.push(aw);
         }
       }
+      // The target's text survives in the lesson that took its place.
+      if (previous) resurrected.previous = previous;
       resurrected.trend = computeTrend(resurrected);
-      const out: AddInsightOutcome = { action: "added" as const, insight: resurrected, resurrected: true };
+      const out: AddInsightOutcome = { action: "added" as const, insight: resurrected, resurrected: true, ...hitTarget };
       // Enforce the top-insights cap — demote one if full. Chosen BEFORE the
       // resurrected lesson joins the list, as for a new lesson below, so the
       // lesson just brought back is never sent straight back to the archive.
@@ -1042,8 +1137,9 @@ export async function addInsight(
         existing.appliesWhen.push(aw);
       }
     }
+    if (previous) existing.previous = previous;
     existing.trend = computeTrend(existing);
-    return { state, result: { action: "merged" as const, insight: existing } };
+    return { state, result: { action: "merged" as const, insight: existing, ...hitTarget } };
   }
   // No twin anywhere (top or archive) → fall through to the "new insight" path below
 
@@ -1061,11 +1157,12 @@ export async function addInsight(
     source_project: newInsight.source_project ?? "_global",
     severity: (newInsight as { severity?: "critical" | "important" | "minor" }).severity,
     trend: "stable",
+    ...(previous ? { previous } : {}),
   };
 
   if (state.topInsights.length < AWARENESS_TOP_INSIGHTS_CAP) {
     state.topInsights.push(insight);
-    return { state, result: { action: "added" as const, insight } };
+    return { state, result: { action: "added" as const, insight, ...hitTarget } };
   }
 
   if (opts.ifRoom) {
@@ -1081,7 +1178,7 @@ export async function addInsight(
   const archived = archiveInsight(demoted);
   state.topInsights.push(insight);
 
-  return { state, result: withDemotion({ action: "replaced" as const, insight }, demoted, archived) };
+  return { state, result: withDemotion({ action: "replaced" as const, insight, ...hitTarget }, demoted, archived) };
   }); // end mutateAwarenessState
 }
 

@@ -33,6 +33,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - the hosted activity records (mapped on read, never rewritten).
 
   `session_start` adds one line when the caller named an old project. The file is read defensively: an entry with an invalid slug is ignored, and a cycle, or a chain longer than 8, resolves to the name as given.
+- `session_end` lessons accept `action` (`new`, `confirm`, `update`, `replace`) and `target`, so the saving agent states how a lesson relates to a stored one instead of leaving it to title similarity. The old text of an updated or replaced lesson is kept in `previous`. Only the project that saved a lesson can update or replace it. Without `action`, matching is unchanged.
 
 ### Changed
 
