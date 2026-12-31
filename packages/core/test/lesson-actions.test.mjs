@@ -343,3 +343,136 @@ describe("review findings", () => {
     assert.ok(staged.includes(PNPM.title));
   });
 });
+
+// Most stored lessons are only in the index: awareness keeps the top 20 and an archive of 50.
+describe("who owns a lesson after another project saved it again (3.8.0 release review)", () => {
+  const as = (project) => async (...insights) => {
+    await new Promise((done) => setTimeout(done, 3)); // the id holds the save time in ms
+    return awarenessUpdate({ insights: insights.map((i) => ({ source: "test", ...i })), ...(project ? { project } : {}) });
+  };
+  const [a, b, c, noProject] = [as("proj-a"), as("proj-b"), as("proj-c"), as(undefined)];
+  const confirm = { ...PNPM, action: "confirm", target: PNPM.title };
+  const awarenessDrops = () => {
+    const state = readAwarenessState();
+    fs.writeFileSync(path.join(root, "awareness-state.json"), JSON.stringify({ ...state, topInsights: [] }));
+  };
+  const indexEvicts = () => writeInsightsIndex({ version: "1.0.0", updated: "", insights: [] });
+
+  /** Who may replace the lesson now: each project tries on a copy of the store. */
+  async function owners() {
+    const files = ["awareness-state.json", "awareness-archive.json", "insights-index.json"].map((n) => path.join(root, n));
+    const before = files.map((f) => (fs.existsSync(f) ? fs.readFileSync(f) : null));
+    const may = [];
+    for (const [name, who] of Object.entries({ a, b, c })) {
+      for (const action of ["update", "replace"]) {
+        const { lessons } = await who({ ...YARN, title: "Install every new package with bun", action, target: PNPM.title });
+        const done = lessons.updated ?? lessons.replaced;
+        assert.notEqual(done === undefined, lessons.target_not_owned === undefined, "either done or refused");
+        if (done) may.push(`${name} ${action}`);
+        files.forEach((f, k) => (before[k] === null ? fs.rmSync(f, { force: true }) : fs.writeFileSync(f, before[k])));
+      }
+    }
+    return may;
+  }
+  const only = (name) => [`${name} update`, `${name} replace`];
+  const anyone = ["a", "b", "c"].flatMap(only);
+
+  const orders = {
+    "a, b": [[() => a(PNPM), () => b(PNPM)], only("a")],
+    "a, b confirms": [[() => a(PNPM), () => b(confirm)], only("a")],
+    "a, index evicts, b": [[() => a(PNPM), indexEvicts, () => b(PNPM)], only("a")],
+    "a, index evicts, b, a again": [[() => a(PNPM), indexEvicts, () => b(PNPM), () => a(PNPM)], only("a")],
+    "a, index evicts, no project": [[() => a(PNPM), indexEvicts, () => noProject(PNPM)], only("a")],
+    "a, awareness drops, b": [[() => a(PNPM), awarenessDrops, () => b(PNPM)], only("a")],
+    "a, awareness drops, b confirms, a again": [[() => a(PNPM), awarenessDrops, () => b(confirm), () => a(confirm)], only("a")],
+    "a, awareness drops, no project": [[() => a(PNPM), awarenessDrops, () => noProject(PNPM)], only("a")],
+    "no project, b": [[() => noProject(PNPM), () => b(PNPM)], anyone],
+    "no project, index evicts, b": [[() => noProject(PNPM), indexEvicts, () => b(PNPM)], anyone],
+  };
+  for (const [order, [steps, expected]] of Object.entries(orders)) {
+    it(`${order}: ${expected === anyone ? "anyone" : "only a"} may change it`, async () => {
+      for (const step of steps) await step();
+      assert.deepEqual(await owners(), expected);
+    });
+  }
+
+  const NOTES = { title: "Keep release notes short and dated", evidence: "Nobody read the long ones", applies_when: ["release"] };
+  for (const gone of ["neither store", "awareness", "the index"]) {
+    it(`rewording an older lesson into proj-b's title does not take that lesson over (missing from ${gone})`, async () => {
+      await a(NOTES);
+      await b(PNPM);
+      if (gone === "awareness") {
+        const state = readAwarenessState();
+        fs.writeFileSync(path.join(root, "awareness-state.json"), JSON.stringify({ ...state, topInsights: state.topInsights.filter((i) => i.title !== PNPM.title) }));
+      }
+      if (gone === "the index") {
+        const index = readInsightsIndex();
+        writeInsightsIndex({ ...index, insights: index.insights.filter((i) => i.title !== PNPM.title) });
+      }
+      const { lessons } = await a({ ...PNPM, action: "update", target: NOTES.title });
+      assert.deepEqual(lessons.updated, [{ title: PNPM.title, from: NOTES.title }]);
+      assert.deepEqual(indexTitles(), [PNPM.title]);
+      assert.deepEqual(top().map((i) => i.title), [PNPM.title]);
+      assert.equal(readInsightsIndex().insights[0].previous.title, NOTES.title);
+      assert.deepEqual(await owners(), only("b"));
+    });
+  }
+
+  it("a lesson whose age the store cannot tell stays closed to both when the stores disagree", async () => {
+    await a(PNPM);
+    const index = readInsightsIndex();
+    writeInsightsIndex({ ...index, insights: index.insights.map((i) => ({ ...i, id: "imported", projects: ["proj-b"] })) });
+    assert.deepEqual(await owners(), []);
+  });
+
+  it("an old awareness entry without a project does not open the lesson to everyone", async () => {
+    await a(PNPM);
+    const state = readAwarenessState();
+    delete state.topInsights[0].source_project;
+    fs.writeFileSync(path.join(root, "awareness-state.json"), JSON.stringify(state));
+    assert.deepEqual(await owners(), only("a"));
+  });
+
+  it("two entries with one title: the older one counts", async () => {
+    await a(PNPM);
+    const [mine] = top();
+    awarenessDrops();
+    fs.writeFileSync(path.join(root, "awareness-archive.json"), JSON.stringify([mine]));
+    const state = readAwarenessState();
+    state.topInsights = [{ ...mine, id: `insight-${Date.now() + 1000}`, source_project: "proj-b" }];
+    fs.writeFileSync(path.join(root, "awareness-state.json"), JSON.stringify(state));
+    assert.deepEqual((await b({ ...YARN, action: "replace", target: PNPM.title })).lessons.target_not_owned?.map((x) => x.project), ["proj-a"]);
+  });
+});
+
+describe("the index keeps what an updated or replaced lesson said before (3.8.0 release review)", () => {
+  const indexed = (title) => readInsightsIndex().insights.find((i) => i.title === title);
+  const before = { title: PNPM.title, applies_when: PNPM.applies_when };
+
+  for (const where of ["none", "top", "archive"]) {
+    for (const action of ["update", "replace"]) {
+      it(`${action}, target in ${where === "none" ? "the index only" : `the index and awareness (${where})`}`, async () => {
+        seed(PNPM, { where });
+        await save({ ...YARN, action, target: PNPM.title });
+        assert.deepEqual(indexed(YARN.title).previous, before);
+        assert.deepEqual(indexed(YARN.title).applies_when, YARN.applies_when, "only the new keywords are searched");
+      });
+    }
+  }
+
+  for (const action of ["update", "replace"]) {
+    it(`${action} into a title a third lesson already has`, async () => {
+      seed(PNPM, { where: "none" });
+      await save({ ...YARN, action: "new" });
+      await save({ ...YARN, action, target: PNPM.title });
+      assert.deepEqual(indexTitles(), [YARN.title]);
+      assert.deepEqual(indexed(YARN.title).previous, before);
+    });
+  }
+
+  it("a plain save or confirmation adds no previous", async () => {
+    seed(PNPM);
+    await save({ ...YARN, action: "new" }, { ...PNPM, action: "confirm", target: PNPM.title });
+    assert.ok(readInsightsIndex().insights.every((i) => !("previous" in i)));
+  });
+});

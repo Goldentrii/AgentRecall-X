@@ -185,29 +185,45 @@ const MIN_CUT_TITLE = 24;
  * equal normalized title, else — for a title cut with "…", as recall prints
  * long ones — the only stored title that starts with it. Null when there is
  * none or more than one, or the cut title is too short to name one lesson: a
- * wrong target would retire a good lesson. `owners` are the projects each
- * store names as its first saver ([] = global); the stores can disagree, since
- * a confirmation re-creates a lesson the other store had dropped.
+ * wrong target would retire a good lesson. `owners` are the projects that may
+ * change it ([] = global, anyone may), see firstSavers.
  */
 function resolveLessonTarget(target: string | undefined): { title: string; owners: string[] } | null {
   const wanted = String(target ?? "").trim();
   const key = lessonKey(wanted);
   if (key === "") return null;
-  const titles = new Map<string, { title: string; owners: string[] }>();
-  const note = (title: string, project: string | undefined) => {
-    const k = lessonKey(title);
+  const titles = new Map<string, { title: string; entries: LessonEntry[] }>();
+  const note = (i: { id: string; title: string }, project: string | undefined) => {
+    const k = lessonKey(i.title);
     if (k === "") return;
-    const entry = titles.get(k) ?? { title: plainTitle(title), owners: [] };
-    if (project && project !== "_global") entry.owners.push(project);
-    titles.set(k, entry);
+    const lesson = titles.get(k) ?? { title: plainTitle(i.title), entries: [] };
+    lesson.entries.push({ project, savedAt: Number(/-(\d{13})$/.exec(String(i.id))?.[1] ?? NaN) });
+    titles.set(k, lesson);
   };
-  for (const i of [...(readAwarenessState()?.topInsights ?? []), ...readAwarenessArchive()]) note(i.title, i.source_project);
-  for (const i of readInsightsIndex().insights) note(i.title, i.projects?.[0]);
-  const exact = titles.get(key);
-  if (exact !== undefined) return exact;
-  if (!/(…|\.\.\.)$/.test(wanted) || key.length < MIN_CUT_TITLE) return null;
+  for (const i of [...(readAwarenessState()?.topInsights ?? []), ...readAwarenessArchive()]) note(i, i.source_project);
+  for (const i of readInsightsIndex().insights) note(i, i.projects?.[0]);
   const starts = [...titles].filter(([k]) => k.startsWith(key));
-  return starts.length === 1 ? starts[0][1] : null;
+  const cut = /(…|\.\.\.)$/.test(wanted) && key.length >= MIN_CUT_TITLE && starts.length === 1;
+  const hit = titles.get(key) ?? (cut ? starts[0][1] : undefined);
+  return hit === undefined ? null : { title: hit.title, owners: firstSavers(hit.entries) };
+}
+
+/** One stored entry of a lesson: its first project, and when it was made (from its id, NaN when that does not say). */
+interface LessonEntry { project: string | undefined; savedAt: number }
+
+/**
+ * The project that saved a lesson first. The stores can name different ones: a
+ * save by another project re-creates the lesson in the store that had dropped
+ * it, under that project's name. The oldest entry was there first, so it
+ * decides (at the same millisecond awareness, which is written first). An
+ * entry without a project says nothing. One without an age could be the oldest,
+ * so its project counts too, and when they differ nobody may change the lesson.
+ */
+function firstSavers(entries: LessonEntry[]): string[] {
+  const known = entries.filter((e) => e.project);
+  const [oldest] = known.filter((e) => !Number.isNaN(e.savedAt)).sort((a, b) => a.savedAt - b.savedAt);
+  const projects = known.filter((e) => e === oldest || Number.isNaN(e.savedAt)).map((e) => e.project as string);
+  return projects.filter((p) => p !== "_global");
 }
 
 /**
@@ -252,7 +268,11 @@ export async function awarenessUpdate(input: AwarenessUpdateInput): Promise<Awar
     const title = confirmed ?? insight.title;
     const action: StoredLessonAction | undefined =
       insight.action === undefined ? undefined : targetMissing || insight.action === "confirm" ? "new" : insight.action;
-    const how = action ? { action, ...(target !== null ? { target } : {}) } : {};
+    // Reworded into a title another lesson already has, in whichever store: the target is retired there. Kept
+    // under its own older id, it would make this project that lesson's first saver (firstSavers).
+    const joins = action === "update" && lessonKey(title) !== lessonKey(target ?? "") &&
+      lessonKey(resolveLessonTarget(title)?.title ?? "") === lessonKey(title);
+    const how = action ? { action: joins ? "replace" as const : action, ...(target !== null ? { target } : {}) } : {};
     const result = await addInsight({
       title,
       evidence: insight.evidence,
