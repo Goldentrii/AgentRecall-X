@@ -68,7 +68,12 @@ const STATE_TEXT = ["goal", "next"];
 const STATE_LISTS = ["success_metrics", "open_decisions", "blockers", "pointers"];
 /** Key under which a plain-text state travels to the handler. */
 const PROSE = "text";
-const flat = (v: unknown): string => (typeof v === "string" ? v.trim() : Array.isArray(v) ? v.map(flat).join("; ") : JSON.stringify(v) ?? "");
+/** Any value as one line of text; "" when it holds none (null, [], {}, blank entries). */
+const flat = (v: unknown): string => {
+  if (typeof v === "string") return v.trim();
+  if (Array.isArray(v)) return v.map(flat).filter(Boolean).join("; ");
+  return v === null || v === undefined || (isObj(v) && Object.keys(v).length === 0) ? "" : JSON.stringify(v);
+};
 
 export function looseState(v: unknown): unknown {
   v = parsed(v);
@@ -78,10 +83,12 @@ export function looseState(v: unknown): unknown {
   for (const [k, x] of Object.entries(v)) {
     if (x === null) continue;
     if (STATE_LISTS.includes(k)) {
-      const items = (Array.isArray(x) ? x : [x]).filter((i) => i !== null).map(flat).filter(Boolean);
+      const items = (Array.isArray(x) ? x : [x]).map(flat).filter(Boolean);
       // Only [] clears a stored list; blank or null entries do not.
       if (items.length > 0 || (Array.isArray(x) && x.length === 0)) out.push([k, items]);
-    } else out.push([k, STATE_TEXT.includes(k) ? flat(x) : x]);
+    } else if (!STATE_TEXT.includes(k)) out.push([k, x]);
+    // Text may blank goal or next, as always; a list or object without text says nothing about them.
+    else if (typeof x === "string" || flat(x)) out.push([k, flat(x)]);
   }
   return Object.fromEntries(out);
 }
@@ -93,7 +100,7 @@ export function looseState(v: unknown): unknown {
 export function splitState(state: Obj | undefined, trajectory?: string): { state: Obj | undefined; notes: string | undefined } {
   if (!state) return { state, notes: undefined };
   const onCard = ([k]: [string, unknown]) => STATE_TEXT.includes(k) || STATE_LISTS.includes(k);
-  const known = Object.entries(state).filter(onCard), rest = Object.entries(state).filter((e) => !onCard(e));
+  const known = Object.entries(state).filter(onCard), rest = Object.entries(state).filter((e) => !onCard(e) && flat(e[1]));
   const prose = known.length === 0 && rest.length === 1 && rest[0][0] === PROSE ? flat(rest[0][1]) : "";
   const notes = prose || rest.map(([k, v]) => `${k}: ${flat(v)}`).join("; ");
   return { state: prose && !trajectory ? { next: prose } : Object.fromEntries(known), notes: notes || undefined };

@@ -131,6 +131,21 @@ describe("session_end accepts loosely formatted saves", () => {
     assert.ok(!(await save({ state: { blockers: [] } }, "loose-carry")).card.includes("## Blockers"), "[] still clears");
   });
 
+  it("lists and objects without any text leave every stored card field alone", async () => {
+    const stored = { goal: "Ship 2.0", next: "Deploy to staging", success_metrics: ["saves: 1 → 2"], open_decisions: ["Which name?"], blockers: ["No token"], pointers: ["docs/plan.md"] };
+    const { card } = await save({ state: stored }, "loose-blank");
+    const fields = (c) => c.slice(c.indexOf("## Goal"));
+    for (const nothing of [[null], [[null]], [""], [["", " "]], {}]) {
+      const s = await save({ state: Object.fromEntries(Object.keys(stored).map((k) => [k, nothing])) }, "loose-blank");
+      assert.equal(fields(s.card), fields(card), JSON.stringify(nothing));
+    }
+    const s = await save({ trajectory: "Tag the release", state: { goal: [], next: [], status: "" } }, "loose-blank");
+    assert.match(s.card, /## Goal\nShip 2\.0\n/);
+    assert.match(s.card, /## Next\nTag the release\n/, "an empty next does not discard the trajectory");
+    assert.ok(!s.journal.includes("## State"), "nothing to keep, so no section");
+    assert.match((await save({ state: { next: ["", "tag it", null, "publish it"] } }, "loose-blank")).card, /## Next\ntag it; publish it\n/);
+  });
+
   it("a huge hostile lesson does not block the server", async () => {
     const { looseInsights } = await import("../dist/lib/loose-save.js");
     const t = performance.now();
