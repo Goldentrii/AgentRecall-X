@@ -7,7 +7,7 @@
  *     creating new ones (the root cause of 198/200 insights stuck at count=1).
  *   - Clearly-different insights create new entries as expected.
  *   - Cap eviction preserves high-confirmed entries (count>=2) when flooding
- *     the 200-entry index with new count-1 entries.
+ *     the full index (INSIGHTS_INDEX_CAP) with new count-1 entries.
  *
  * Run: node benchmark/funnel.mjs
  * Exit 0 = all pass, 1 = any fail.
@@ -210,15 +210,13 @@ console.log("[T4] cap eviction — count>=2 entries survive count-1 flood");
   writeInsightsIndex(idx);
 }
 
-// Flood the index with 200+ count-1 entries via session_end
-// (we need enough unique entries to push past the 200 cap)
-const currentSize = readInsightsIndex().insights.length;
-const needed = 200 - currentSize + 5; // fill past cap
-
-for (let i = 0; i < needed; i++) {
-  // Direct write to index — faster than session_end for flooding
+// Fill the index to exactly its cap with count-1 entries, in one direct write
+// (faster than session_end), so the next new lesson has to evict one.
+const CAP = core.INSIGHTS_INDEX_CAP;
+{
   const idx = readInsightsIndex();
-  if (idx.insights.length < 200) {
+  const needed = CAP - idx.insights.length;
+  for (let i = 0; i < needed; i++) {
     idx.insights.push({
       id: `idx-flood-${i}`,
       title: `Flood insight number ${i} for cap eviction testing with unique content ${Math.random()}`,
@@ -228,8 +226,8 @@ for (let i = 0; i < needed; i++) {
       confirmed_count: 1,
       last_confirmed: new Date(Date.now() - (needed - i) * 1000).toISOString(),
     });
-    writeInsightsIndex(idx);
   }
+  writeInsightsIndex(idx);
 }
 
 // Now trigger addIndexedInsight via session_end which will need to evict
@@ -258,8 +256,9 @@ await sessionEnd({
     `got ${anchorEntry?.confirmed_count}`
   );
   check(
-    "T4: index size stays at or below 200",
-    idx.insights.length <= 200,
+    "T4: the new lesson is in and the index stays at its cap",
+    idx.insights.length === CAP &&
+      idx.insights.some((i) => i.title.startsWith("Cap eviction test insight")),
     `got ${idx.insights.length}`
   );
   // No count-1 entries should have been evicted before count>=2

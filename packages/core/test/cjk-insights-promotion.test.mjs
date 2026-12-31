@@ -5,7 +5,7 @@
  * Root cause: normalizeTitle (palace/insights-index.ts) stripped [^a-z0-9\s],
  * so every Chinese/Japanese/Korean title normalized to the EMPTY set →
  * findSimilarInsight returned null → every CJK insight was stuck at
- * confirmed_count 1 forever and evicted first by the 200-cap count-1 policy.
+ * confirmed_count 1 forever and evicted first by the index cap's count-1 policy.
  * The parallel failure: promoteConfirmedInsights' word-overlap dedup split on
  * whitespace and dropped tokens with length <= 3, discarding all CJK tokens,
  * and awareness addInsight's quality gate counted whitespace-split "words",

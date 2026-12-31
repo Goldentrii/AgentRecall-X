@@ -143,6 +143,7 @@ export {
   readInsightsIndex,
   writeInsightsIndex,
   addIndexedInsight,
+  INSIGHTS_INDEX_CAP,
   recallInsights,
   findSimilarInsight,
   normalizeTitle,
