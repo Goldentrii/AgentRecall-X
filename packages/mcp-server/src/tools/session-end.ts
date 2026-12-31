@@ -1,9 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { projectArg } from "./project-param.js";
-import { sessionEnd, requestSessionRef, usageIsConsistent, PROJECT_SLUG_DESCRIPTION } from "agent-recall-core";
+import { sessionEnd, requestSessionRef, usageIsConsistent, PROJECT_SLUG_DESCRIPTION, type SessionUsageCompact } from "agent-recall-core";
 import { OVERWRITE } from "./annotations.js";
 import { usageCompactSchema } from "./usage-schema.js";
+import { looseInsights, looseState, splitState } from "../lib/loose-save.js";
 
 const TEXT_FIELD = z.string().min(1).max(8192);
 
@@ -37,7 +38,8 @@ const openPhaseSchema = z
 export const STATE_HARD_LIMITS = { text: 1200, item: 640, pointer: 800, items: 20 } as const;
 const stateList = (max: number) => z.array(z.string().max(max)).max(STATE_HARD_LIMITS.items).optional();
 export const stateInputSchema = z
-  .object({ goal: z.string().max(STATE_HARD_LIMITS.text).optional(), success_metrics: stateList(STATE_HARD_LIMITS.item), open_decisions: stateList(STATE_HARD_LIMITS.item), blockers: stateList(STATE_HARD_LIMITS.item), next: z.string().max(STATE_HARD_LIMITS.text).optional(), pointers: stateList(STATE_HARD_LIMITS.pointer) })
+  // looseObject: fields the card does not have reach the handler, which keeps them in the journal.
+  .preprocess(looseState, z.looseObject({ goal: z.string().max(STATE_HARD_LIMITS.text).optional(), success_metrics: stateList(STATE_HARD_LIMITS.item), open_decisions: stateList(STATE_HARD_LIMITS.item), blockers: stateList(STATE_HARD_LIMITS.item), next: z.string().max(STATE_HARD_LIMITS.text).optional(), pointers: stateList(STATE_HARD_LIMITS.pointer) }).optional())
   .optional()
   .describe("Project state card, REWRITTEN every save and loaded by the next session_start. Omitted fields carry forward; [] clears a list. success_metrics format hint: 'metric: baseline → target; guard: <bound>'. Soft caps (overflow truncated with … and listed in state_card.truncated): goal ≤300 chars, success_metrics ≤6×160, open_decisions ≤5×160, blockers ≤5×160, next ≤300 (defaults to trajectory), pointers ≤8×200 (paths/URLs). Hard limits (beyond these the whole save is rejected): goal and next ≤1200 chars; success_metrics, open_decisions and blockers ≤20 items × 640 chars; pointers ≤20 items × 800 chars.");
 
@@ -57,7 +59,7 @@ export function register(server: McpServer): void {
             "What happened this session. Simple session: 2-3 sentences. Multi-phase session: one paragraph per completed phase (e.g. 'Phase 1 — Name: what happened. Phase 2 — Name: what happened. Decisions: X. Blockers: Y.'). Never compress a multi-phase session to 2 sentences — it makes the journal useless.",
           ),
         insights: z
-          .array(
+          .preprocess(looseInsights, z.array(
             z.object({
               title: z.string(),
               evidence: z.string(),
@@ -70,14 +72,20 @@ export function register(server: McpServer): void {
               ),
               target: z.string().max(500).optional().describe("confirm / update / replace: the stored lesson's title. update and replace work only on this project's own or global lessons."),
             }),
-          )
+          ))
           .optional()
           .describe("Insights learned this session."),
         trajectory: z.string().optional().describe("Where is the work heading next."),
         close_phase: closePhaseSchema,
         open_phase: openPhaseSchema,
         state: stateInputSchema,
-        usage: usageCompactSchema
+        // Checked against usageCompactSchema, but not spelled out: written in full it was more than half of this tool's format
+        // (5 KB, with regexes), and agents stopped receiving the format the day after it was added.
+        usage: z
+          .record(z.string(), z.unknown())
+          .superRefine((value, ctx) => {
+            for (const issue of usageCompactSchema.safeParse(value).error?.issues ?? []) ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+          })
           .optional()
           .describe("Optional. ONLY pass an object you actually obtained from the session_usage_report tool or from `ar usage-report <dir> <session-id> --json` (its `usage` field), unchanged. Never estimate, edit or invent these numbers; if you have no such result, omit this field."),
         project: projectArg().default("auto").describe(PROJECT_SLUG_DESCRIPTION),
@@ -87,7 +95,9 @@ export function register(server: McpServer): void {
           .describe("Hosted only: the session_ref value from session_start's header line, to save into that same session. Optional; an unknown or expired value is ignored and the save still happens."),
       },
     },
-    async ({ summary, insights, trajectory, close_phase, open_phase, state, usage, project }) => {
+    async ({ summary, insights, trajectory, close_phase, open_phase, state: rawState, usage: rawUsage, project }) => {
+      const usage = rawUsage as SessionUsageCompact | undefined;
+      const { state, notes } = splitState(rawState, trajectory);
       // An object that does not add up was edited or invented: refuse here with a fix; core also drops it with a warning for SDK/CLI callers.
       if (usage && !usageIsConsistent(usage)) {
         return {
@@ -102,6 +112,7 @@ export function register(server: McpServer): void {
         close_phase,
         open_phase,
         state,
+        state_notes: notes,
         usage,
         project,
         saveType: "arsave",
