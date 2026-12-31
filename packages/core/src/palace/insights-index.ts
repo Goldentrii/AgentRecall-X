@@ -179,6 +179,8 @@ export interface IndexedInsight {
   severity: "critical" | "important" | "minor";
   confirmed_count: number;
   last_confirmed: string;
+  /** What this entry said before an explicit update, or the entry it replaced (last one only). Not searched. */
+  previous?: { title: string; applies_when: string[] };
 }
 
 export interface InsightsIndex {
@@ -271,7 +273,7 @@ export interface AddIndexedInsightOptions {
 }
 
 export async function addIndexedInsight(
-  insight: Omit<IndexedInsight, "id" | "confirmed_count" | "last_confirmed">,
+  insight: Omit<IndexedInsight, "id" | "confirmed_count" | "last_confirmed" | "previous">,
   opts: AddIndexedInsightOptions = {},
 ): Promise<IndexedInsight | null> {
   return withLock("insights-index", () => {
@@ -282,9 +284,14 @@ export async function addIndexedInsight(
     const key = lessonKey(t);
     return key === "" ? undefined : index.insights.find((i) => lessonKey(i.title) === key);
   };
+  let previous: IndexedInsight["previous"];
   if ((opts.action === "update" || opts.action === "replace") && opts.target) {
     const old = byTitle(opts.target);
-    if (old) opts.onTarget?.();
+    if (old) {
+      opts.onTarget?.();
+      // Kept here too: most lessons are no longer in awareness, whose own `previous` then has nothing to keep.
+      previous = { title: old.title, applies_when: old.applies_when };
+    }
     if (old && opts.action === "update" && [undefined, old].includes(byTitle(insight.title))) {
       // The same entry reworded: the confirm branch below bumps its count.
       old.title = insight.title;
@@ -300,6 +307,7 @@ export async function addIndexedInsight(
   const existing = opts.action ? byTitle(insight.title) : findSimilarInsight(insight.title, index.insights);
 
   if (existing) {
+    if (previous) existing.previous = previous;
     existing.confirmed_count++;
     existing.last_confirmed = now;
     // Merge applies_when (union, cap at 10 keywords)
@@ -355,6 +363,7 @@ export async function addIndexedInsight(
     ...insight,
     confirmed_count: 1,
     last_confirmed: now,
+    ...(previous ? { previous } : {}),
   };
 
   index.insights.push(newInsight);
