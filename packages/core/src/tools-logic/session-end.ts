@@ -93,6 +93,8 @@ export interface SessionEndInput {
    * defaults to `trajectory` when absent. Ignored on `hook-end` saves.
    */
   state?: StateCardInput;
+  /** State text the card has no field for: written to the journal entry as "## State", never to the card. */
+  state_notes?: string;
   /**
    * Optional token/cache/rate summary of the session (the `usage` object of session_usage_report / `ar usage-report --json`).
    * Appends a "## Usage" section after "## Next" in the journal entry. Part of the idempotency fingerprint.
@@ -362,6 +364,7 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
         open_phase: input.open_phase ?? null,
         deferConsolidation: input.deferConsolidation ?? false,
         state: input.state ?? null,
+        state_notes: input.state_notes,
         usage: input.usage ?? null,
       }),
     )
@@ -411,6 +414,7 @@ export async function sessionEnd(input: SessionEndInput): Promise<SessionEndResu
       input.summary,
       "",
       input.trajectory ? `## Next\n${input.trajectory}` : "",
+      input.state_notes ? `## State\n${input.state_notes}` : "",
       usageToWrite ? `## Usage\n${renderUsageSection(usageToWrite)}` : "",
     ].filter(Boolean).join("\n");
 
