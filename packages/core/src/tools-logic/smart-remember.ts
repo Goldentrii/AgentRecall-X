@@ -19,6 +19,7 @@ import { isUnclaimedProject } from "../storage/paths.js";
 import { getSessionId } from "../storage/session.js";
 import { recordLifecycleEvent } from "../storage/lifecycle-telemetry.js";
 import { cloudEmbeddingsEnabled } from "../vector/embedding.js";
+import { scrubForCloud } from "../storage/content-guard.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -148,6 +149,10 @@ export async function smartRemember(input: SmartRememberInput): Promise<SmartRem
       result: { error: "Content too short (minimum 5 characters). Memory not saved." },
     };
   }
+
+  // Everything below derives from this text: name, tags, lesson title and
+  // keywords, links, and the optional embedding request.
+  input = { ...input, content: scrubForCloud(input.content) };
 
   // C2 (2026-07-26): resolve the project slug once here for lifecycle
   // telemetry. Downstream sub-tool calls below still receive input.project

@@ -2397,7 +2397,7 @@ async function main(): Promise<void> {
           }
 
           // Semantic dedup: skip if >60% keyword overlap with a recent correction
-          const promptKeywords = core.extractKeywords(prompt, 8);
+          const promptKeywords = core.extractKeywords(core.scrubForCloud(prompt), 8); // stored below
           if (promptKeywords.length > 0) {
             for (const entry of seenEntries) {
               if (entry.keywords.length === 0) continue;
@@ -2447,7 +2447,10 @@ async function main(): Promise<void> {
           // trigger sentence too. Falls back to the raw prompt only if
           // scoping ever returns empty (defensive; should not happen given
           // `detection.captured` is already true).
-          const scopedText = scopeToTriggerSentences(core.splitSentences(prompt), detection) || prompt;
+          // Secrets go before the cuts below; tags stay, the noise gate in check() needs them.
+          const scopedText = core.scrubSecretContent(
+            scopeToTriggerSentences(core.splitSentences(prompt), detection) || prompt,
+          ).content;
 
           await core.check({
             goal: lastGoal || "Unknown — see correction",
@@ -2686,8 +2689,10 @@ async function main(): Promise<void> {
         // precision floor below). Extended with the CJK-aware tokenizer's
         // output so Chinese prompts also contribute real keywords instead of
         // extractKeywords' empty set (it strips all non-ASCII input).
-        const currentKeywords = core.extractKeywords(prompt, 6);
-        const topicKeywords = extractTopicKeywords(prompt);
+        // Scrubbed first: the keywords are stored and form the recall query.
+        const keywordText = core.scrubForCloud(prompt).replace(/\[REDACTED[^\]\n]*\]/g, " ");
+        const currentKeywords = core.extractKeywords(keywordText, 6);
+        const topicKeywords = extractTopicKeywords(keywordText);
         const combinedCurrentKeywords = Array.from(new Set([...currentKeywords, ...topicKeywords]));
 
         const priorTopicProfileFile = loadTopicProfile(storeRoot, topicSessionKey);
