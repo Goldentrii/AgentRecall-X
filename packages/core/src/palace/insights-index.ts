@@ -18,6 +18,15 @@ import { withLock } from "../storage/filelock.js";
 import { pickFairShareVictim, GLOBAL_OWNER } from "./fair-share.js";
 import { lessonKey, type StoredLessonAction } from "./awareness.js";
 import { tokenizeWords, NON_ASCII_RE } from "../helpers/tokenize.js";
+import { stem } from "../helpers/normalize.js";
+
+/**
+ * Most lessons the index holds, over all projects. Was 200 until 2026-12-30:
+ * about 40 projects filled it, and at least 245 lessons were evicted in five
+ * weeks. The whole file is read and written per save, so the limit is what
+ * keeps a save fast (about 0.1 s per lesson at 2,000).
+ */
+export const INSIGHTS_INDEX_CAP = 2000;
 
 // ── Stopwords for title normalization ────────────────────────────────────────
 const STOPWORDS = new Set([
@@ -57,7 +66,7 @@ const TITLE_STRIP_RE = /[^\p{L}\p{N}\s]+/gu;
  *
  * Pre-fix, the strip class was `[^a-z0-9\s]`: every CJK title normalized to
  * the EMPTY set, findSimilarInsight could never match it, and every CJK
- * insight was stuck at confirmed_count 1 — evicted first by the 200-cap
+ * insight was stuck at confirmed_count 1 — evicted first by the cap's
  * count-1 policy and never promotion-eligible. ASCII-only titles normalize
  * byte-identically to the pre-fix algorithm.
  *
@@ -229,7 +238,7 @@ export function writeInsightsIndex(index: InsightsIndex): void {
   const serialized = scrubForCloud(JSON.stringify(index, null, 2));
   // 3.5.4 P0-5a: tmp + rename. A plain writeFileSync could leave a torn file,
   // which readInsightsIndex reads as EMPTY — and the next save then wrote that
-  // empty index back, dropping up to 200 lessons. The Private variant uses a
+  // empty index back, dropping every lesson. The Private variant uses a
   // pid+random tmp removed on a failed rename (writeTextAtomic's pid-only tmp
   // leaks on win32 EPERM) and writes mode 0o600, so the index is owner-only on
   // POSIX like the session cards.
@@ -315,7 +324,7 @@ export async function addIndexedInsight(
   }
 
   // New insight — check cap before admitting
-  if (index.insights.length >= 200) {
+  if (index.insights.length >= INSIGHTS_INDEX_CAP) {
     // Eviction: only an entry with confirmed_count == 1 may go — NEVER one with
     // confirmed_count >= 2 to admit a count-1 entry. Among those, fair share:
     // the project owning the most entries gives one up, the saving project on a
@@ -355,79 +364,94 @@ export async function addIndexedInsight(
 }
 
 /**
- * Recall insights relevant to a given context.
+ * Words of a lesson or a query for recall. As normalizeTitle, but two-letter
+ * words stay ("CI", "UI", "DB" are queries), and a Latin word written against
+ * kana or hangul ("APIのキー") is a word of its own. A lone hiragana letter is
+ * a particle and is dropped, like an English stopword.
+ */
+function recallWords(text: string): Set<string> {
+  const cleaned = text.normalize("NFKC").replace(TITLE_STRIP_RE, " ").replace(/[\p{Script=Latin}\p{N}]+/gu, " $& ");
+  const words = tokenizeWords(cleaned, { minLength: 0, stopwords: STOPWORDS });
+  return new Set(words.filter((w) => w.length >= 2 || (NON_ASCII_RE.test(w) && !/\p{Script=Hiragana}/u.test(w))));
+}
+
+/**
+ * How far two words count as the same: 1 when equal but for a plural s, 0.5
+ * when one begins with the other (4+ letters, or 2+ characters outside ASCII:
+ * "배포" in "배포할"), else 0. Half, because "server" also begins like "service".
+ */
+function wordMatch(a: string, b: string): number {
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short === long || `${short}s` === long) return 1;
+  return short.length >= (NON_ASCII_RE.test(short) ? 2 : 4) && long.startsWith(short) ? 0.5 : 0;
+}
+
+/** Most distinct query words used: each is compared with every word of the store. */
+const MAX_QUERY_WORDS = 100;
+
+const SEVERITY_BOOST: Record<string, number> = { critical: 1.2, important: 1.1, minor: 1 };
+
+/**
+ * Recall insights relevant to a given context, best first.
  *
- * Matching layers (v2):
- *   1. applies_when keywords (existing)
- *   2. skill_tags (new — matches skill patterns like "caching", "api-design")
- *   3. project correlation (new — insights from similar projects score higher)
+ * BM25 over each lesson's title, applies_when and skill_tags: a query word
+ * counts more the fewer lessons hold it, and a long lesson does not win by
+ * length alone. Severity (up to 1.2x), the asking project (1.2x) and
+ * confirmations (+10 % per doubling) then order lessons that match about
+ * equally well.
  *
- * Relevance = (keyword_matches + skill_matches × 1.5) × severity × log2(confirmations + 1)
- * Skill matches weighted 1.5x because they indicate transferable knowledge.
+ * Before 2026-12-30 the title was not searched, words matched by substring, a
+ * common word counted as much as a rare one, and severity multiplied the score
+ * by up to 3.
  */
 export function recallInsights(
   context: string,
   limit: number = 5,
   currentProject?: string
 ): Array<IndexedInsight & { relevance: number }> {
-  const index = readInsightsIndex();
-  if (index.insights.length === 0) return [];
+  const query = [...recallWords(context)].slice(0, MAX_QUERY_WORDS).map((word) => ({ word, stem: stem(word) }));
+  if (query.length === 0) return [];
+  const { insights } = readInsightsIndex();
 
-  // CJK-aware (P0-b, 2026-08-18): shared tokenizer — an unspaced Chinese/
-  // Japanese context used to collapse into one giant token (2026-08-18 L1
-  // eval: CJK hit@5 = 0/6). Default minLength=3 preserves the original
-  // `length > 2` floor for ASCII.
-  const contextWords = tokenizeWords(context);
-  const severityWeight: Record<string, number> = { critical: 3, important: 2, minor: 1 };
-
-  const scored = index.insights.map((insight) => {
-    // Layer 1: applies_when keyword matching
-    let keywordMatches = 0;
-    for (const keyword of insight.applies_when) {
-      // CJK-aware (P0-b): same tokenizer as contextWords above. minLength:0
-      // reproduces the original no-length-filter behavior exactly for ASCII
-      // (this site never filtered short words) while still segmenting Han
-      // runs into real words instead of one giant token.
-      const kwWords = tokenizeWords(keyword, { minLength: 0 });
-      for (const kw of kwWords) {
-        if (contextWords.some((cw) => cw.includes(kw) || kw.includes(cw))) {
-          keywordMatches++;
-        }
-      }
+  // Every distinct word of the store, with the lessons that hold it.
+  const holders = new Map<string, number[]>();
+  const sizes = insights.map((i, n) => {
+    const words = recallWords([i.title, ...(i.applies_when ?? []), ...(i.skill_tags ?? [])].join(" "));
+    for (const w of words) {
+      const list = holders.get(w);
+      if (list) list.push(n);
+      else holders.set(w, [n]);
     }
+    return words.size;
+  });
+  const averageSize = sizes.reduce((a, b) => a + b, 0) / Math.max(sizes.length, 1) || 1;
 
-    // Layer 2: skill_tags matching (weighted 1.5x — transferable knowledge is more valuable)
-    let skillMatches = 0;
-    if (insight.skill_tags) {
-      for (const tag of insight.skill_tags) {
-        const tagWords = tag.toLowerCase().split(/[\s\-_]+/);
-        for (const tw of tagWords) {
-          if (tw.length > 2 && contextWords.some((cw) => cw.includes(tw) || tw.includes(cw))) {
-            skillMatches++;
-          }
-        }
-      }
+  // The lessons each query word is in, with how well it matches there ("rules" / "rule" 1, "caching" / "cache" 0.5).
+  const found = query.map(() => new Map<number, number>());
+  for (const [w, list] of holders) {
+    const s = stem(w);
+    query.forEach((q, k) => {
+      const match = Math.max(wordMatch(q.word, w), wordMatch(q.stem, s));
+      if (match > 0) for (const n of list) found[k].set(n, Math.max(match, found[k].get(n) ?? 0));
+    });
+  }
+  const current = currentProject?.toLowerCase();
+
+  const scored = insights.map((insight, n) => {
+    let score = 0;
+    for (const lessons of found) {
+      const match = lessons.get(n);
+      if (match) score += match * Math.log(1 + (insights.length - lessons.size + 0.5) / (lessons.size + 0.5));
     }
+    // BM25 with k1 = 1.2, b = 0.75 and each word counted once per lesson.
+    score *= 2.2 / (1 + 1.2 * (0.25 + (0.75 * sizes[n]) / averageSize));
 
-    // Layer 3: project correlation boost (insights from projects the user works on get a small boost)
-    let projectBoost = 1.0;
-    if (currentProject && insight.projects?.length) {
-      const current = currentProject.toLowerCase();
-      if (insight.projects.some((p) => p.toLowerCase() === current)) {
-        projectBoost = 1.2; // 20% boost for same-project insights
-      } else if (insight.projects.length > 1) {
-        projectBoost = 1.1; // 10% boost for multi-project insights (proven transferable)
-      }
-    }
-
-    const totalMatches = keywordMatches + (skillMatches * 1.5);
-    const relevance =
-      totalMatches *
-      (severityWeight[insight.severity] || 1) *
-      Math.log2(insight.confirmed_count + 1) *
-      projectBoost;
-
-    return { ...insight, relevance };
+    const projects = insight.projects ?? [];
+    const projectBoost = current && projects.some((p) => p.toLowerCase() === current)
+      ? 1.2 // this project's own lesson
+      : current && projects.length > 1 ? 1.1 : 1; // held in several projects: proven transferable
+    const confirmationBoost = 1 + 0.1 * Math.log2(Math.max(insight.confirmed_count || 1, 1));
+    return { ...insight, relevance: score * (SEVERITY_BOOST[insight.severity] ?? 1) * confirmationBoost * projectBoost };
   });
 
   return scored

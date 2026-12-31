@@ -1505,7 +1505,7 @@ function scoreInsightTier(
 ): QueryMemoryItem[] {
   const limit = opts.perTierLimit ?? 20;
   const rawInsights = recallInsights(query, limit, project);
-  const maxRelevance = Math.max(1, ...rawInsights.map((i) => i.relevance));
+  const maxRelevance = rawInsights[0]?.relevance || 1; // best first
 
   const items: QueryMemoryItem[] = rawInsights.map((i) => {
     const id = stableId("insight", i.title);

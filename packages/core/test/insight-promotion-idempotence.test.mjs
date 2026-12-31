@@ -330,7 +330,7 @@ describe("promoteConfirmedInsights — idempotence / fixed point (fix-promotion-
     await core.initAwareness("idempotence tester");
 
     // A: genuinely new to BOTH awareness and insights-index. The index is
-    // saturated (200 entries, all confirmed_count >= 2, none evictable) and
+    // saturated (at its cap, all confirmed_count >= 2, none evictable) and
     // A matches none of them — addIndexedInsight returns null on A's FIRST
     // key, so dream-admission takes the capBlocked DIRECT addInsight branch
     // (~L408) for A.
@@ -367,12 +367,12 @@ describe("promoteConfirmedInsights — idempotence / fixed point (fix-promotion-
     ]);
     assert.equal(indexMatch, null, "PROOF: A and B must NOT match under the index's own containment matcher");
 
-    const padding = Array.from({ length: 199 }, (_, i) =>
+    const padding = Array.from({ length: core.INSIGHTS_INDEX_CAP - 1 }, (_, i) =>
       indexEntry({ title: `Synthetic unrelated deployment pipeline pattern number ${i}`, confirmed_count: 2, applies_when: ["deployment"] }),
     );
     const bEntry = indexEntry({ title: B_TITLE, confirmed_count: 2, applies_when: ["review"] });
     core.writeInsightsIndex({ version: "1.0.0", updated: new Date().toISOString(), insights: [...padding, bEntry] });
-    assert.equal(core.readInsightsIndex().insights.length, 200, "fixture must saturate the index for capBlocked");
+    assert.equal(core.readInsightsIndex().insights.length, core.INSIGHTS_INDEX_CAP, "fixture must saturate the index for capBlocked");
 
     const runDate = new Date("2026-10-19T02:00:00.000Z");
     const d = (n) => new Date(runDate.getTime() - n * 86_400_000).toISOString().slice(0, 10);
@@ -397,7 +397,7 @@ describe("promoteConfirmedInsights — idempotence / fixed point (fix-promotion-
 
     const report = await core.runDreamAdmission(candidates, { runDate, threshold: 3 });
     assert.deepEqual(report.errors, []);
-    assert.equal(core.readInsightsIndex().insights.length, 200, "A must never have entered the index (capBlocked all the way)");
+    assert.equal(core.readInsightsIndex().insights.length, core.INSIGHTS_INDEX_CAP, "A must never have entered the index (capBlocked all the way)");
 
     const landed = core.readAwarenessState().topInsights.filter((i) => i.title === A_TITLE || i.title === B_TITLE);
     assert.equal(landed.length, 1, "exactly ONE awareness entry must exist for this topic, not two");

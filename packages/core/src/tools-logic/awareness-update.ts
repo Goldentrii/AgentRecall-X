@@ -12,7 +12,7 @@ import {
   type LessonRef,
   type StoredLessonAction,
 } from "../palace/awareness.js";
-import { addIndexedInsight, readInsightsIndex, type IndexedInsight } from "../palace/insights-index.js";
+import { addIndexedInsight, readInsightsIndex, INSIGHTS_INDEX_CAP, type IndexedInsight } from "../palace/insights-index.js";
 import { getRoot } from "../types.js";
 
 /** How a saved lesson relates to a stored one: StoredLessonAction, or "confirm" (the target held again). */
@@ -157,7 +157,7 @@ export function formatLessonWarnings(r: LessonSaveReport): string[] {
   for (const x of r.replaced ?? []) lines.push(`Lesson ${q(x.replaced)} retired, replaced by ${q(x.title)}`);
   for (const x of r.target_not_found ?? []) lines.push(`Lesson ${q(x.title)} saved as new: no stored lesson matches target ${q(x.target)} (use its exact title, as recall shows it)`);
   for (const x of r.target_not_owned ?? []) lines.push(`Lesson ${q(x.title)} saved as new: target ${q(x.target)} belongs to project ${x.project}, so only that project can update or replace it`);
-  for (const t of r.not_indexed) lines.push(`Lesson store full: ${q(t)} not indexed (all 200 indexed lessons are confirmed 2+ times)`);
+  for (const t of r.not_indexed) lines.push(`Lesson store full: ${q(t)} not indexed (all ${INSIGHTS_INDEX_CAP} indexed lessons are confirmed 2+ times)`);
   for (const x of r.rejected) lines.push(`Lesson ${q(x.title)} rejected by the awareness quality gate (${x.reason})`);
   for (const e of r.evicted) {
     const owner = e.projects.length > 0 ? `of project ${e.projects.join(", ")}` : "with no project";

@@ -305,12 +305,12 @@ describe("runDreamAdmission — admit-then-vote against a real (temp) store", ()
   });
 
   it("errors and cap blocks surface as reasons, never as silence", async () => {
-    // Fill the index to the 200 cap with confirmed (count-2) entries so a new
+    // Fill the index to its cap with confirmed (count-2) entries so a new
     // below-bar candidate cannot be admitted.
     const index = core.readInsightsIndex();
     const now = new Date().toISOString();
     const filler = [];
-    for (let i = index.insights.length; i < 200; i++) {
+    for (let i = index.insights.length; i < core.INSIGHTS_INDEX_CAP; i++) {
       filler.push({
         id: `idx-filler-${i}`,
         title: `distinct filler insight number ${i} about topic ${i}`,

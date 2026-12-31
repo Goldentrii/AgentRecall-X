@@ -1,7 +1,7 @@
 // packages/core/test/lesson-fair-share.test.mjs
 //
 // All projects of one memory share the capped lesson stores (insights index
-// 200, awareness top list 20, awareness archive 50). A full store used to give
+// INSIGHTS_INDEX_CAP, awareness top list 20, awareness archive 50). A full store used to give
 // up the oldest lowest-tier lesson of ANY project (index, archive) or the
 // NEWEST one (top list), so:
 //   - 3.5.3 memory test: project A kept 19 of 60 lessons after project B saved 240;
@@ -16,8 +16,12 @@ import * as path from "node:path";
 import { tmpdir } from "node:os";
 
 import { pickFairShareVictim } from "../dist/palace/fair-share.js";
-import { addIndexedInsight, readInsightsIndex } from "../dist/palace/insights-index.js";
+import { addIndexedInsight, readInsightsIndex, INSIGHTS_INDEX_CAP as CAP } from "../dist/palace/insights-index.js";
 import { addInsight, readAwarenessState, readAwarenessArchive } from "../dist/palace/awareness.js";
+
+// Title number no seeded entry has.
+const NEW = CAP + 500;
+const HALF = CAP / 2;
 
 let root;
 
@@ -118,22 +122,26 @@ describe("pickFairShareVictim", () => {
   });
 });
 
-describe("insights index (cap 200)", () => {
-  it("project A keeps all 60 lessons after project B saves 240", async () => {
-    for (let i = 0; i < 60; i++) await addIndexedInsight({ title: title(i), source: "a", applies_when: ["x"], projects: ["proj-a"], severity: "minor" });
-    for (let i = 0; i < 240; i++) await addIndexedInsight({ title: title(1000 + i), source: "b", applies_when: ["x"], projects: ["proj-b"], severity: "minor" });
+describe("insights index (INSIGHTS_INDEX_CAP)", () => {
+  it("project A keeps all 60 lessons after project B fills the index past its limit", async () => {
+    // Seeded up to 5 below the limit (a save rewrites the whole file, so thousands of saves would be slow); 40 real saves cross it.
+    const xs = [];
+    for (let i = 0; i < 60; i++) xs.push(indexEntry(i, "proj-a", i));
+    for (let i = 60; i < CAP - 5; i++) xs.push(indexEntry(i, "proj-b", 100 + i));
+    writeIndex(xs);
+    for (let i = 0; i < 40; i++) await addIndexedInsight({ title: title(NEW + i), source: "b", applies_when: ["x"], projects: ["proj-b"], severity: "minor" });
     const counts = countBy(readInsightsIndex().insights, (e) => e.projects[0]);
-    assert.deepEqual(counts, { "proj-a": 60, "proj-b": 140 });
+    assert.deepEqual(counts, { "proj-a": 60, "proj-b": CAP - 60 });
   });
 
   it("a small project's save evicts the biggest project's oldest lesson, not the oldest lesson overall", async () => {
     const xs = [];
     for (let i = 0; i < 20; i++) xs.push(indexEntry(i, "proj-a", i));          // the oldest lessons
-    for (let i = 20; i < 200; i++) xs.push(indexEntry(i, "proj-b", 100 + i));
+    for (let i = 20; i < CAP; i++) xs.push(indexEntry(i, "proj-b", 100 + i));
     writeIndex(xs);
     const evicted = [];
     await addIndexedInsight(
-      { title: title(500), source: "c", applies_when: ["x"], projects: ["proj-c"], severity: "minor" },
+      { title: title(NEW), source: "c", applies_when: ["x"], projects: ["proj-c"], severity: "minor" },
       { onEvict: (e) => evicted.push(e.title) },
     );
     assert.deepEqual(evicted, [title(20)], "proj-b's oldest goes, not proj-a's");
@@ -142,11 +150,11 @@ describe("insights index (cap 200)", () => {
   it("the biggest project saving evicts its own oldest lesson", async () => {
     const xs = [];
     for (let i = 0; i < 50; i++) xs.push(indexEntry(i, "proj-a", i));
-    for (let i = 50; i < 200; i++) xs.push(indexEntry(i, "proj-b", 100 + i));
+    for (let i = 50; i < CAP; i++) xs.push(indexEntry(i, "proj-b", 100 + i));
     writeIndex(xs);
     const evicted = [];
     await addIndexedInsight(
-      { title: title(500), source: "b", applies_when: ["x"], projects: ["proj-b"], severity: "minor" },
+      { title: title(NEW), source: "b", applies_when: ["x"], projects: ["proj-b"], severity: "minor" },
       { onEvict: (e) => evicted.push(e.title) },
     );
     assert.deepEqual(evicted, [title(50)]);
@@ -154,29 +162,29 @@ describe("insights index (cap 200)", () => {
 
   it("a lesson saved without a project counts as global, so the global lessons give one up on a tie", async () => {
     const xs = [];
-    for (let i = 0; i < 100; i++) xs.push(indexEntry(i, "proj-b", i));        // the oldest
-    for (let i = 100; i < 200; i++) xs.push(indexEntry(i, null, 100 + i));
+    for (let i = 0; i < HALF; i++) xs.push(indexEntry(i, "proj-b", i));        // the oldest
+    for (let i = HALF; i < CAP; i++) xs.push(indexEntry(i, null, 100 + i));
     writeIndex(xs);
     const evicted = [];
     await addIndexedInsight(
-      { title: title(500), source: "g", applies_when: ["x"], severity: "minor" },
+      { title: title(NEW), source: "g", applies_when: ["x"], severity: "minor" },
       { onEvict: (e) => evicted.push(e.title) },
     );
-    // _global: 100 + incoming = 101 > proj-b 100 → the oldest global lesson.
-    assert.deepEqual(evicted, [title(100)]);
+    // _global: half + incoming > proj-b's half → the oldest global lesson.
+    assert.deepEqual(evicted, [title(HALF)]);
   });
 
   it("confirmed lessons are still never evicted, whoever owns most", async () => {
     const xs = [];
-    for (let i = 0; i < 190; i++) xs.push(indexEntry(i, "proj-b", i, 2));
-    for (let i = 190; i < 200; i++) xs.push(indexEntry(i, "proj-a", i));
+    for (let i = 0; i < CAP - 10; i++) xs.push(indexEntry(i, "proj-b", i, 2));
+    for (let i = CAP - 10; i < CAP; i++) xs.push(indexEntry(i, "proj-a", i));
     writeIndex(xs);
     const evicted = [];
     await addIndexedInsight(
-      { title: title(500), source: "c", applies_when: ["x"], projects: ["proj-c"], severity: "minor" },
+      { title: title(NEW), source: "c", applies_when: ["x"], projects: ["proj-c"], severity: "minor" },
       { onEvict: (e) => evicted.push(e.title) },
     );
-    assert.deepEqual(evicted, [title(190)], "only a count-1 lesson can go");
+    assert.deepEqual(evicted, [title(CAP - 10)], "only a count-1 lesson can go");
   });
 });
 
