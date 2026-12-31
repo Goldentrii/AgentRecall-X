@@ -70,7 +70,7 @@ function autoCloseActive(
 
 export async function pipelineOpen(input: PipelineOpenInput): Promise<PipelineOpenResult> {
   const slug = await resolveProject(input.project);
-  const phaseName = (input.phase_name ?? "").trim();
+  const phaseName = scrubForCloud((input.phase_name ?? "").trim()); // also the file name
   const goal = (input.goal ?? "").trim();
   if (!phaseName) {
     return {

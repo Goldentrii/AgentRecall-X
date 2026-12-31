@@ -32,6 +32,9 @@ export interface JournalCaptureResult {
 }
 
 export async function journalCapture(input: JournalCaptureInput): Promise<JournalCaptureResult> {
+  // Scrub before the tags and the file name are derived, and before the length
+  // caps below, which could cut a secret in two.
+  input = { ...input, question: scrubForCloud(input.question), answer: scrubForCloud(input.answer) };
   const slug = await resolveProject(input.project);
   const date = todayISO();
   const dir = journalDir(slug);
@@ -79,9 +82,7 @@ export async function journalCapture(input: JournalCaptureInput): Promise<Journa
     let entry = `### Q${num} (${timestamp})${tagStr}\n\n`;
     entry += `**Q:** ${question}\n\n`;
     entry += `**A:** ${answer}\n\n`;
-    // Scrub BEFORE the local write — remember()'s capture path feeds recall();
-    // this log had no scrub of any kind previously.
-    entry = scrubForCloud(entry);
+    entry = scrubForCloud(entry); // tags passed by the caller
 
     if (!fs.existsSync(lp)) {
       // Obsidian-compatible frontmatter for new capture logs
@@ -119,7 +120,7 @@ export async function journalCapture(input: JournalCaptureInput): Promise<Journa
       const targetPath = path.join(pd, "rooms", safeRoom, "captures.md");
       ensureDir(path.dirname(targetPath));
 
-      const captureEntry = scrubForCloud(`\n### Q${entryNum} (${date})\n**Q:** ${input.question}\n**A:** ${input.answer}\n`);
+      const captureEntry = `\n### Q${entryNum} (${date})\n**Q:** ${input.question}\n**A:** ${input.answer}\n`;
       if (fs.existsSync(targetPath)) {
         fs.appendFileSync(targetPath, captureEntry, "utf-8");
       } else {

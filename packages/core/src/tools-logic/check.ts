@@ -12,6 +12,7 @@ import { resolveProject } from "../storage/project.js";
 import { USER_SCOPE_PROJECT, isUserScopeProject, userScopeEnabled } from "../storage/paths.js";
 import { todayISO } from "../storage/fs-utils.js";
 import { extractKeywords, generateSlug } from "../helpers/auto-name.js";
+import { scrubForCloud } from "../storage/content-guard.js";
 import { generateTags } from "../helpers/tag-generator.js";
 import { writeCorrection, readCorrections, splitSentences, detectSeverity, WHY_SEPARATOR, RULE_STORE_MAX } from "../storage/corrections.js";
 import {
@@ -694,7 +695,8 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
           // to 100 characters, which dropped instructions after the cut). Length
           // is bounded by RULE_STORE_MAX above.
           // One line: a line break inside a rule could forge lines in the HARD RULES block.
-          const corrRule = rule.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+          // Scrubbed here, not only in writeCorrection: the id below is cut from it.
+          const corrRule = scrubForCloud(rule.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim());
           // Severity from the RULE sentence ONLY — evidence text must never
           // escalate a p1 preference into a p0 override. Shared classifier
           // (corrections.ts detectSeverity) — see the module-level note above.
@@ -808,13 +810,16 @@ export async function check(input: CheckInput, origin: CheckOrigin = {}): Promis
   // follow this rule strictly") and, after three repeats, an auto-promoted
   // insight: the same always-loaded text the gate exists to stop.
   const deltaAllowed = !agentCorrectionsStaged() && (input.human_correction === undefined || activatedRule !== undefined);
+  //
+  // Scrubbed field by field, not only as the serialized log line, where a tab is
+  // an escape sequence that hides a secret: step 4 takes lesson keywords from it.
   const record: AlignmentRecord = {
     date: todayISO(),
-    goal: input.goal,
+    goal: scrubForCloud(input.goal),
     confidence: input.confidence,
-    assumptions: input.assumptions ?? [],
-    corrections: activatedRule ? [activatedRule] : undefined,
-    delta: deltaAllowed ? input.delta : undefined,
+    assumptions: (input.assumptions ?? []).map((a) => scrubForCloud(a)),
+    corrections: activatedRule ? [scrubForCloud(activatedRule)] : undefined,
+    delta: deltaAllowed && input.delta ? scrubForCloud(input.delta) : undefined,
   };
 
   // fix6-locks: alignment-log.json is PER-PROJECT and appended by every

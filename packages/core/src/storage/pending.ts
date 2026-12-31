@@ -383,11 +383,14 @@ function proposalId(date: string, scrubbedRule: string, digest: string): string 
  */
 export async function stagePendingCorrection(project: string, input: StagePendingInput): Promise<StagePendingResult> {
   const contextRaw = (input.text ?? "").trim();
-  const ruleRaw = input.keepWholeRule && input.rule !== undefined
-    ? input.rule.trim()
-    : (input.rule ?? (splitSentences(contextRaw)[0] ?? contextRaw)).slice(0, 100).trim();
+  const wholeRule = input.keepWholeRule && input.rule !== undefined;
+  const cut = (s: string): string => (wholeRule ? s : s.slice(0, 100)).trim();
+  const source = input.rule ?? splitSentences(contextRaw)[0] ?? contextRaw;
 
-  const rule = scrubForCloud(ruleRaw);
+  // The noise gate below judges the original text; the stored rule is scrubbed
+  // BEFORE the cut, because half a secret is no longer recognised as one.
+  const ruleRaw = cut(source);
+  const rule = cut(scrubForCloud(source));
   const context = scrubForCloud(contextRaw);
 
   if (!dropHardNoise(ruleRaw) && !dropHardNoise(contextRaw)) {

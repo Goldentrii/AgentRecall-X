@@ -7,6 +7,7 @@
  */
 
 import { coOccurs } from "./journal-sig-theme.js";
+import { scrubForCloud } from "../storage/content-guard.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -156,9 +157,10 @@ const STOPWORDS = new Set([
 // Keyword extraction
 // ---------------------------------------------------------------------------
 
-/** Remove markdown syntax from text. */
+/** Remove markdown syntax and the markers scrubForCloud leaves ("[REDACTED:secret-value]", "[stripped tag]"). */
 function stripMarkdown(text: string): string {
   return text
+    .replace(/\[(?:REDACTED|stripped)[^\]\n]*\]/g, " ")
     .replace(/```[\s\S]*?```/g, " ")     // code blocks
     .replace(/`[^`]+`/g, " ")            // inline code
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // links → text
@@ -208,6 +210,10 @@ function getPositionWeights(content: string): Map<string, number> {
 /**
  * Extract top keywords from content by weighted frequency.
  * Pure text analysis — no LLM, no stemming library.
+ *
+ * Does not scrub (it runs in comparison loops). A keyword has lost the
+ * "password:" that identifies it as a secret, so no later scrub can catch it:
+ * pass text through scrubForCloud first when the keywords are stored.
  */
 export function extractKeywords(content: string, limit: number = 3): string[] {
   const posWeights = getPositionWeights(content);
@@ -268,8 +274,12 @@ function slugify(text: string): string {
  *
  * Format: `{contentType}-{keyword1}-{keyword2}-{keyword3}`
  * Max 60 characters. Unique against existingSlugs (appends -2, -3, etc.).
+ *
+ * Scrubs first: the slug becomes a file name, a heading and an index entry,
+ * where a secret can no longer be recognised.
  */
-export function generateSlug(content: string, context?: SlugContext): SlugResult {
+export function generateSlug(rawContent: string, context?: SlugContext): SlugResult {
+  const content = scrubForCloud(rawContent);
   const contentType = context?.type ?? detectContentType(content);
   let keywords = extractKeywords(content, 3);
 
@@ -321,7 +331,8 @@ export function generateSlug(content: string, context?: SlugContext): SlugResult
  * Generate a human-readable topic name from content.
  * Title-case, max 4 words. For display purposes.
  */
-export function generateTopicName(content: string): string {
+export function generateTopicName(rawContent: string): string {
+  const content = scrubForCloud(rawContent);
   const keywords = extractKeywords(content, 4);
 
   if (keywords.length === 0) {

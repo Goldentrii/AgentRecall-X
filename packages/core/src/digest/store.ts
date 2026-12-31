@@ -79,6 +79,13 @@ function estimateTokens(content: string): number {
  * Store a new digest or refresh an existing one if title overlaps.
  */
 export async function createDigest(input: DigestStoreInput): Promise<DigestStoreResult> {
+  // Title, scope and query go into index.json, and the keywords come from them.
+  input = {
+    ...input,
+    title: scrubForCloud(input.title),
+    scope: scrubForCloud(input.scope),
+    source_query: input.source_query && scrubForCloud(input.source_query),
+  };
   // fix5 review INFO-11 (2026-09-11): the fallback used to be the literal
   // "unknown" — a VALID slug, so a future direct caller omitting `project`
   // would mint `projects/unknown/digest`. Every shipped entry point resolves
