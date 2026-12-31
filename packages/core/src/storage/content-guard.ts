@@ -1035,6 +1035,17 @@ export function scrubForCloud(content: string): string {
   }
 }
 
+/**
+ * JSON.stringify with scrubForCloud, for every store that keeps JSON on disk.
+ * Strings are scrubbed BEFORE they are escaped: afterwards a tab reads `\t`, a
+ * line break `\n` and a backslash is doubled, which hides a secret from the
+ * rules. The text is scrubbed once more for the secrets only the property name
+ * gives away (`"api_key": "…"`). The rules are JSON-safe, so it still parses.
+ */
+export function stringifyScrubbed(value: unknown, space?: number): string {
+  return scrubForCloud(JSON.stringify(value, (_key, v) => (typeof v === "string" ? scrubForCloud(v) : v), space));
+}
+
 // ---------------------------------------------------------------------------
 // Fail-CLOSED export scrub — for deliberate egress (e.g. `ar corrections export`)
 // ---------------------------------------------------------------------------

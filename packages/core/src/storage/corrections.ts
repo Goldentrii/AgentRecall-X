@@ -12,7 +12,7 @@ import { ensureDir, renameAtomic, readTextFileTolerant } from "./fs-utils.js";
 import { byteCap, sanitizeName } from "./sanitize.js";
 import { journalDir, projectSubPath, isUserScopeProject } from "./paths.js";
 import { withLock, LockContentionError } from "./filelock.js";
-import { scrubForCloud } from "./content-guard.js";
+import { scrubForCloud, stringifyScrubbed } from "./content-guard.js";
 import { tokenizeWords, HAN_RUN_RE } from "../helpers/tokenize.js";
 import { credentialKeyOf, type Confidence, type CredentialRef, type DecayClass } from "../types.js";
 import {
@@ -590,7 +590,7 @@ export function writeRecordAtomic(filepath: string, record: unknown): void {
   // writeCorrection, retractCorrection, and recordOutcome — the single choke
   // point for every persisted correction record.
   const tmp = `${filepath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, scrubForCloud(JSON.stringify(record, null, 2)), { encoding: "utf-8", mode: 0o600 });
+  fs.writeFileSync(tmp, stringifyScrubbed(record, 2), { encoding: "utf-8", mode: 0o600 });
   renameAtomic(tmp, filepath); // win32 transient-EPERM retry — see fs-utils.ts
 }
 
@@ -1901,7 +1901,8 @@ export async function recordOutcome(outcome: CorrectionOutcome): Promise<void> {
   // Append jsonl event (audit trail). recorded_at is the forensic wall-clock
   // stamp — always NOW, regardless of what the caller put in `at`.
   const stamped: CorrectionOutcome = { ...outcome, recorded_at: new Date().toISOString() };
-  const line = JSON.stringify(stamped) + "\n";
+  // Scrubbed: evidence can quote a transcript sentence or the described action.
+  const line = stringifyScrubbed(stamped) + "\n";
   fs.appendFileSync(outcomesPath(outcome.project), line, "utf-8");
 
   // C3: triggered / not_triggered / unknown are LEDGER-ONLY events — they change

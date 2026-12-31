@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { getRoot } from "../types.js";
 import { ensureDir, readTextFileTolerant, writeTextAtomicPrivate } from "../storage/fs-utils.js";
 import { syncToSupabase } from "../supabase/sync.js";
-import { scrubForCloud } from "../storage/content-guard.js";
+import { stringifyScrubbed } from "../storage/content-guard.js";
 import { withLock } from "../storage/filelock.js";
 import { pickFairShareVictim, GLOBAL_OWNER } from "./fair-share.js";
 import { lessonKey, type StoredLessonAction } from "./awareness.js";
@@ -235,7 +235,7 @@ export function writeInsightsIndex(index: InsightsIndex): void {
   // session_start, so an unscrubbed insight.title carried only the cloud-sync
   // copy was clean while the on-disk (and therefore every downstream reader's)
   // copy stayed raw.
-  const serialized = scrubForCloud(JSON.stringify(index, null, 2));
+  const serialized = stringifyScrubbed(index, 2);
   // 3.5.4 P0-5a: tmp + rename. A plain writeFileSync could leave a torn file,
   // which readInsightsIndex reads as EMPTY — and the next save then wrote that
   // empty index back, dropping every lesson. The Private variant uses a
