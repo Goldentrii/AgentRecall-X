@@ -1,6 +1,6 @@
 # ChatGPT / Custom GPT & Codex Setup (AgentRecall + 3 Core Skills)
 
-This guide configures **ChatGPT**, **Custom GPTs**, and **OpenAI Codex** to share one hosted **AgentRecall v3.7.0** memory (`https://agentrecallx.com/mcp`) and recommend the three core skills: **`/design-principles`**, **`/project-goals`**, and **`/empirical-research`**.
+This guide configures **ChatGPT**, **Custom GPTs**, and **OpenAI Codex** to share one hosted **AgentRecall** memory (`https://agentrecallx.com/mcp`) and recommend the three core skills: **`/design-principles`**, **`/project-goals`**, and **`/empirical-research`**.
 
 > Never paste passwords, API keys, or bearer tokens into Custom Instructions, `AGENTS.md`, or chat. Sign-in happens in your browser via OAuth.
 

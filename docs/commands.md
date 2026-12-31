@@ -234,6 +234,7 @@ ar project unalias <name> [--force] [--json]
 ar project aliases [--json]
 ```
 
+- **First update every program that uses the store to 3.8.0 or newer and restart it:** the CLI, MCP servers and hooks. Older versions ignore aliases: under the old name they find an empty project, without its rules, and write into it. Before going back to an older version, run `merge-undo`.
 - **Dry-run by default.** Without `--apply` it prints every operation, the collisions, renamed correction ids, any blockers and the size of the backup it will take (bytes and file count), ends with `(dry-run — pass --apply to merge; nothing was changed)`, and writes nothing. File names in the plan are printed with control and invisible characters escaped.
 - **`--apply`:**
   1. Copies both projects, and each top-level file it will rewrite, to `<root>/_merge-backups/<merge-id>/` and checks the copy byte for byte. If the copy does not match (something wrote during the copy), it copies once more; if that fails too, it deletes this unverified copy and stops with `backup_mismatch`, having changed nothing.
