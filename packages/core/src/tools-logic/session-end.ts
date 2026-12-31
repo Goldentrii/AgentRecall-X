@@ -150,7 +150,7 @@ export interface SessionEndResult {
   insights_archive_dropped?: Array<{ title: string; project: string }>;
   /** Lessons evicted from the full insights index — of any project. */
   insights_evicted?: Array<{ title: string; projects: string[]; other_project: boolean }>;
-  /** Lessons the full index refused (all 200 entries confirmed 2+ times). */
+  /** Lessons the full index refused (every entry confirmed 2+ times). */
   insights_not_indexed?: string[];
   /** Lessons the awareness quality gate rejected. */
   insights_rejected?: Array<{ title: string; reason: string }>;

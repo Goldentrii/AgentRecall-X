@@ -127,7 +127,7 @@ describe("local resolution keeps the case it was given", () => {
 });
 
 describe("lesson index: one project, two spellings", () => {
-  const seedIndex = (projects, count = 200) => {
+  const seedIndex = (projects, count = core.INSIGHTS_INDEX_CAP) => {
     const old = new Date(Date.UTC(2026, 0, 1)).toISOString();
     core.writeInsightsIndex({
       version: "1.0.0",

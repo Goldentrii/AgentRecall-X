@@ -44,7 +44,7 @@
  * the same pattern in two projects on the same day is TWO.
  */
 
-import { addIndexedInsight, findSimilarInsight, readInsightsIndex, normalizeTitle, titleMatchScore } from "../palace/insights-index.js";
+import { addIndexedInsight, INSIGHTS_INDEX_CAP, findSimilarInsight, readInsightsIndex, normalizeTitle, titleMatchScore } from "../palace/insights-index.js";
 import { addInsight, readAwarenessState, readAwarenessArchive, findAwarenessTwin, type Insight } from "../palace/awareness.js";
 import {
   promoteConfirmedInsights,
@@ -391,7 +391,7 @@ export async function runDreamAdmission(
             severity: candidate.severity ?? "important",
           });
           if (res === null) {
-            // Index at cap (200 entries, all ≥2 confirmations). Policy: never
+            // Index at cap (all ≥2 confirmations). Policy: never
             // evict a confirmed entry for a count-1 candidate.
             capBlocked = true;
             break;
@@ -429,7 +429,7 @@ export async function runDreamAdmission(
               ...base,
               outcome: "rejected",
               new_observations: 0,
-              reason: `insights-index at cap (200 entries, all ≥2 confirmations) — below-bar candidate not recorded; evidence NOT counted (will retry when the cap clears)`,
+              reason: `insights-index at cap (${INSIGHTS_INDEX_CAP} entries, all ≥2 confirmations) — below-bar candidate not recorded; evidence NOT counted (will retry when the cap clears)`,
             });
           }
           continue;

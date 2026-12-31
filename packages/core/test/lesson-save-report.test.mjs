@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 
 import { sessionEnd } from "../dist/tools-logic/session-end.js";
 import { smartRemember } from "../dist/tools-logic/smart-remember.js";
-import { readInsightsIndex, writeInsightsIndex, addIndexedInsight } from "../dist/palace/insights-index.js";
+import { readInsightsIndex, writeInsightsIndex, addIndexedInsight, INSIGHTS_INDEX_CAP } from "../dist/palace/insights-index.js";
 
 let root;
 
@@ -71,7 +71,7 @@ function distinctTitle(i) {
 
 function fullIndex(project, count) {
   const insights = [];
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < INSIGHTS_INDEX_CAP; i++) {
     insights.push({
       id: `idx-${i}`,
       title: distinctTitle(i),
@@ -144,7 +144,7 @@ describe("session_end reports what happened to each lesson (P0-4a)", () => {
     assert.ok(r.card.includes(distinctTitle(0)), "the evicted title is named");
     assert.match(r.card, /proj-b/);
     assert.match(r.card, /another project/i);
-    assert.equal(readInsightsIndex().insights.length, 200);
+    assert.equal(readInsightsIndex().insights.length, INSIGHTS_INDEX_CAP);
   });
 
   it("evicted from the same project is not called 'another project'", async () => {
@@ -194,8 +194,8 @@ describe("session_end reports what happened to each lesson (P0-4a)", () => {
   it("evicting a global lesson (no projects) is not called 'another project'", async () => {
     fullIndex("proj-b", 1);
     const idx = JSON.parse(fs.readFileSync(path.join(root, "insights-index.json"), "utf-8"));
-    // Fair share: the biggest owner gives a lesson up, so make the global lessons the biggest (100 of 200).
-    for (let i = 0; i < 100; i++) delete idx.insights[i].projects;
+    // Fair share: the biggest owner gives a lesson up, so make the global lessons the biggest (half of them).
+    for (let i = 0; i < INSIGHTS_INDEX_CAP / 2; i++) delete idx.insights[i].projects;
     fs.writeFileSync(path.join(root, "insights-index.json"), JSON.stringify(idx));
     const r = await sessionEnd({ summary: "Shipped the limiter today", insights: [NEW_LESSON], project: "proj-a" });
     assert.deepEqual(r.insights_evicted, [{ title: distinctTitle(0), projects: [], other_project: false }]);
