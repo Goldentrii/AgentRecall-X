@@ -49,7 +49,7 @@ import { byteCap, sanitizeName } from "./sanitize.js";
 import { projectSubPath, isUserScopeProject } from "./paths.js";
 import { toCredentialRef, credentialKeyOf, type CredentialRef } from "../types.js";
 import { withLock } from "./filelock.js";
-import { scrubForCloud } from "./content-guard.js";
+import { scrubForCloud, stringifyScrubbed } from "./content-guard.js";
 import {
   detectSeverity,
   distillRuleIdentity,
@@ -194,7 +194,7 @@ function resolvedLogPath(project: string): string {
 function appendAuditLine(logPath: string, row: Record<string, unknown>): void {
   try {
     ensureDir(path.dirname(logPath));
-    fs.appendFileSync(logPath, scrubForCloud(JSON.stringify(row)) + "\n", "utf-8");
+    fs.appendFileSync(logPath, stringifyScrubbed(row) + "\n", "utf-8");
     // Best-effort rotation, mirroring corrections.ts's _rejected.jsonl cap.
     const raw = fs.readFileSync(logPath, "utf-8");
     const lines = raw.split("\n").filter(Boolean);

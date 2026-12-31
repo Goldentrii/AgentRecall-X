@@ -21,6 +21,7 @@ import { readActiveCorrections, readCorrections, recordOutcome, readOutcomesForT
 import { readBehaviorPolicies, type BehaviorRule } from "../storage/behavior-policies.js";
 import { readAwarenessState } from "../palace/awareness.js";
 import { tokenize as sharedTokenize } from "../helpers/tokenize.js";
+import { scrubForCloud } from "../storage/content-guard.js";
 
 export interface CheckActionInput {
   /** What you're about to do — one sentence. Be specific. */
@@ -460,7 +461,7 @@ export async function checkAction(input: CheckActionInput): Promise<CheckActionR
           project: slug,
           kind: "triggered",
           at: nowISO,
-          evidence: `check-action consulted before "${action.slice(0, 60)}" (tokens: ${c.matched_tokens.join(", ")})`,
+          evidence: `check-action consulted before "${scrubForCloud(action).slice(0, 60)}" (tokens: ${c.matched_tokens.join(", ")})`,
         });
       }
     } catch {

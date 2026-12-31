@@ -24,7 +24,7 @@ import { tokenizeWords, NON_ASCII_RE } from "../helpers/tokenize.js";
 import { withLock } from "../storage/filelock.js";
 import { pickFairShareVictim, GLOBAL_OWNER } from "./fair-share.js";
 import { syncToSupabase } from "../supabase/sync.js";
-import { scrubForCloud } from "../storage/content-guard.js";
+import { scrubForCloud, stringifyScrubbed } from "../storage/content-guard.js";
 import { readSupabaseConfig } from "../supabase/config.js";
 
 const MAX_LINES = 200;
@@ -199,17 +199,15 @@ function writeAwarenessStateUnlocked(state: AwarenessState): void {
   const p = AWARENESS_JSON_PATH();
   ensureDir(path.dirname(p));
   state.lastUpdated = new Date().toISOString();
-  // Scrub the serialized JSON before it touches disk. session-start.ts reads
+  // Scrub the state before it touches disk. session-start.ts reads
   // this file DIRECTLY (readAwarenessState()) to build its briefing — not just
   // via the rendered awareness.md — so an unscrubbed insight.evidence/title,
   // compound-insight pattern, trajectory, or blind-spot string here reaches
   // session_start injection even if the markdown render path is clean.
-  // scrubForCloud's replacement placeholders are plain ASCII with no quote/
-  // brace characters, so scrubbing the full JSON string is JSON-safe.
   // Atomic (tmp+rename): readers are lock-free, so a truncate-then-write here
   // could tear under a concurrent read — and a torn readAwarenessState()
   // returning null makes awareness-update's init path WIPE the whole state.
-  writeTextAtomic(p, scrubForCloud(JSON.stringify(state, null, 2)));
+  writeTextAtomic(p, stringifyScrubbed(state, 2));
 }
 
 export async function writeAwarenessState(state: AwarenessState): Promise<void> {
@@ -270,7 +268,7 @@ function writeAwarenessArchiveUnlocked(archive: Insight[]): void {
   // evidence/title back into the live topInsights list (and therefore back into
   // session_start injection) without ever passing through writeAwareness's render.
   // Atomic for the same torn-lock-free-reader reason as writeAwarenessStateUnlocked.
-  writeTextAtomic(p, scrubForCloud(JSON.stringify(archive.slice(0, MAX_ARCHIVE), null, 2)));
+  writeTextAtomic(p, stringifyScrubbed(archive.slice(0, MAX_ARCHIVE), 2));
 }
 
 export async function writeAwarenessArchive(archive: Insight[]): Promise<void> {
@@ -999,6 +997,9 @@ export async function addInsight(
   if (titleKey(title) === "") return { accepted: false, reason: "title_no_words" };
   if (/^test\s+insight/i.test(title)) return { accepted: false, reason: "test_fixture" };
   if (!newInsight.evidence || newInsight.evidence.trim().length < 5) return { accepted: false, reason: "no_evidence" };
+  // Scrubbed here, not only on write: the merge below and renderAwareness cut the
+  // evidence to a length, and half a secret is no longer recognised as one.
+  newInsight = { ...newInsight, evidence: scrubForCloud(newInsight.evidence) };
 
   // fix6-locks: the ENTIRE read→merge→write span runs under the state lock
   // via mutateAwarenessState — the old shape (unlocked read, locked write)

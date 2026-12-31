@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { projectSubPath, roomDir } from "../storage/paths.js";
 import { extractKeywords } from "./auto-name.js";
 import { ensureDir, writeTextAtomic, isLegacyJsonArrayFile } from "../storage/fs-utils.js";
-import { scrubForCloud } from "../storage/content-guard.js";
+import { stringifyScrubbed } from "../storage/content-guard.js";
 
 export interface AlignmentRecord {
   date: string;
@@ -90,7 +90,7 @@ export function readAlignmentLog(project: string): AlignmentRecord[] {
  * newline the scrub could conceivably introduce is flattened so one record
  * stays one line. */
 function toLine(record: AlignmentRecord): string {
-  return scrubForCloud(JSON.stringify(record)).replace(/[\r\n]+/g, " ");
+  return stringifyScrubbed(record).replace(/[\r\n]+/g, " ");
 }
 
 /**
