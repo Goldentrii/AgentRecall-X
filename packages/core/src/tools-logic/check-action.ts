@@ -17,7 +17,7 @@
 
 import { resolveProject } from "../storage/project.js";
 import { USER_SCOPE_PROJECT, userScopeEnabled } from "../storage/paths.js";
-import { readActiveCorrections, readCorrections, recordOutcome, readOutcomesForToday, displayRule, distillRuleIdentity, fullRuleOf, type CorrectionRecord, type FailureClass } from "./../storage/corrections.js";
+import { readActiveCorrections, readCorrections, recordOutcome, readOutcomesForToday, displayRule, distillRuleIdentity, fullRuleOf, WHY_SEPARATOR, type CorrectionRecord, type FailureClass } from "./../storage/corrections.js";
 import { readBehaviorPolicies, type BehaviorRule } from "../storage/behavior-policies.js";
 import { readAwarenessState } from "../palace/awareness.js";
 import { tokenize as sharedTokenize } from "../helpers/tokenize.js";
@@ -85,6 +85,15 @@ const STOPWORDS = new Set([
   "they", "them", "their", "what", "which", "who", "whom", "whose", "as", "if",
   "my", "your", "our", "let", "lets", "going", "make", "made", "go", "want", "need",
 ]);
+
+/**
+ * Words that say who spoke or how, not what an action is about. They count toward the overlap, but a correction that
+ * shares ONLY these is no match: a note such as "the owner said ..." blocked every action that mentioned the owner.
+ * Dropping a match can lift a block, so keep both lists short.
+ */
+const FILLER = new Set(["said", "says", "told", "asked", "via", "just", "now", "always", "never"]);
+/** Filler in the note saved beside a rule, but a topic in the rule itself ("Never delete a user ..."). */
+const PEOPLE = new Set(["owner", "user", "human"]);
 
 // Latin-only strip: unchanged from the original grammar — collapses anything
 // that isn't a-z0-9/space/hyphen to whitespace. Applied AFTER NFKD so accented
@@ -333,7 +342,10 @@ export async function checkAction(input: CheckActionInput): Promise<CheckActionR
   for (const c of corrections) {
     const cTokens = tokenize(`${c.rule} ${c.context} ${(c.tags ?? []).join(" ")}`);
     const matched = overlap(actionTokens, cTokens);
-    if (matched.length >= minOverlap) {
+    // The note starts at WHY_SEPARATOR. Older records have none and may keep part of the rule only in context: all of it counts as rule.
+    const ownWords = tokenize(`${c.rule} ${(c.context ?? "").split(WHY_SEPARATOR)[0]} ${(c.tags ?? []).join(" ")}`);
+    const hasTopic = matched.some((t) => !FILLER.has(t) && (!PEOPLE.has(t) || ownWords.has(t)));
+    if (matched.length >= minOverlap && hasTopic) {
       correctionMatches.push({
         id: c.id,
         rule: displayRule(c),
