@@ -345,7 +345,7 @@ describe("review findings", () => {
 });
 
 // Most stored lessons are only in the index: awareness keeps the top 20 and an archive of 50.
-describe("who owns a lesson after another project saved it again (3.8.0 release review)", () => {
+describe("who owns a lesson after another project saved it again (3.7.1 release review)", () => {
   const as = (project) => async (...insights) => {
     await new Promise((done) => setTimeout(done, 3)); // the id holds the save time in ms
     return awarenessUpdate({ insights: insights.map((i) => ({ source: "test", ...i })), ...(project ? { project } : {}) });
@@ -445,7 +445,7 @@ describe("who owns a lesson after another project saved it again (3.8.0 release 
   });
 });
 
-describe("the index keeps what an updated or replaced lesson said before (3.8.0 release review)", () => {
+describe("the index keeps what an updated or replaced lesson said before (3.7.1 release review)", () => {
   const indexed = (title) => readInsightsIndex().insights.find((i) => i.title === title);
   const before = { title: PNPM.title, applies_when: PNPM.applies_when };
 
