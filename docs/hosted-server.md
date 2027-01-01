@@ -101,7 +101,7 @@ Tests: `bash deploy/hosted/domain-switch.test.sh` (stubs, no server) and `bash d
 Run the smoke check from any machine with Node 18+ (no install, no dependencies). It only reads, plus one unauthenticated `POST /mcp` that must be refused:
 
 ```bash
-node deploy/hosted/smoke.mjs --base https://agentrecallx.com --expect-version 3.8.0
+node deploy/hosted/smoke.mjs --base https://agentrecallx.com --expect-version 3.7.1
 node deploy/hosted/smoke.mjs --base https://agentrecallx.com --alias https://recall.aiakada.com   # also checks the alias
 ```
 
@@ -442,7 +442,7 @@ The same process serves a small website at `<AR_PUBLIC_URL>/`, so a person who o
    - If the apply output says `projects/<from>` was kept, it lists the files still in it. Run the same command again to sweep them in.
    - If an agent writes to the old name before it sees the alias, run the same command again too.
 5. **Undo, if needed:** `agent-recall-server project merge-undo <uid> <merge-id>`.
-   - Do this before you roll the server back to a version older than 3.8.0. Older versions ignore the alias, so agents that still use the old name find an empty project.
+   - Do this before you roll the server back to a version older than 3.7.1. Older versions ignore the alias, so agents that still use the old name find an empty project.
    - It restores the memory exactly only when both project folders still hold exactly the files recorded when the merge finished (same names, same SHA-256) and the rewritten top-level files are unchanged.
    - If the user wrote memory since, it refuses and names what changed.
    - `--force` restores both projects anyway. The newer files move into the backup folder (never deleted), and the top-level files (insights, awareness, habits, recency) stay as they are and are listed.
